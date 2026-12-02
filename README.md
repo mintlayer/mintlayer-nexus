@@ -442,6 +442,7 @@ docker compose restart web-gui
 
 ## Security
 
+- Security policy and vulnerability reporting: see [SECURITY.md](SECURITY.md). Bug bounty rewards apply only to `mintlayer-core` - this repository is out of bounty scope; critical issues in this component go to security@mintlayer.org (PGP key linked there).
 - Run `./init.sh` or set strong passwords in `.env` before exposing this to any network.
 - Wallet RPC credentials are never sent to the browser - all calls are proxied server-side by the Astro app.
 - Only a fixed allowlist of RPC methods is callable through the `/api/rpc` endpoint.
