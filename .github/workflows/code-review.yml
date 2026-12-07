@@ -1,0 +1,54 @@
+name: Pull request review
+
+on:
+  # Keep the workflow and checkout on the base branch. Do not check out or run PR code in this job.
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  review:
+    name: Review changes
+    if: >-
+      vars.NEXUS_REVIEW_ENABLED == 'true' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.event.pull_request.draft == false &&
+      (vars.NEXUS_REVIEW_PR_NUMBER == '' || vars.NEXUS_REVIEW_PR_NUMBER == format('{0}', github.event.pull_request.number))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write # Publish comments on the current pull request.
+    concurrency:
+      group: pr-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Check provider credential
+        shell: bash
+        env:
+          OPENAI_API_KEY: ${{ secrets.PR_REVIEW_OPENAI_API_KEY }}
+        run: |
+          if [[ -z "$OPENAI_API_KEY" ]]; then
+            echo '::error::Set the PR_REVIEW_OPENAI_API_KEY Actions secret before enabling this job.'
+            exit 1
+          fi
+
+      - name: Review changes
+        uses: alibaba/open-code-review@494bf1c8d7a19196ab166960a06fef38d69a1d16 # v1.12.0
+        with:
+          ocr_version: '1.12.0'
+          llm_url: https://api.openai.com/v1
+          llm_auth_token: ${{ secrets.PR_REVIEW_OPENAI_API_KEY }}
+          llm_model: gpt-6.2-sol
+          llm_use_anthropic: 'false'
+          llm_extra_body: '{}'
+          llm_reasoning_effort: low
+          llm_timeout: '180'
+          max_tokens_budget: '100000'
+          review_task_timeout: '15'
+          upload_artifacts: 'false'
+          incremental: 'true'
+          route_severity_below: low
