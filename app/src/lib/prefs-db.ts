@@ -37,6 +37,10 @@ export function setPref<T>(key: string, value: T): void {
   db().prepare('INSERT OR REPLACE INTO prefs (key, value) VALUES (?, ?)').run(key, JSON.stringify(value));
 }
 
+export function withPrefsTransaction<T>(fn: () => T): T {
+  return db().transaction(fn).immediate();
+}
+
 export function getStringPref(key: string): string {
   return getPref<string>(key) ?? '';
 }

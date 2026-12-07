@@ -15,6 +15,7 @@
 import crypto from 'node:crypto';
 import type { AuthenticatorTransport } from '@simplewebauthn/server';
 import { getPref, setPref } from '@/lib/prefs-db';
+import { getRequestSessionId } from '@/lib/auth';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -53,11 +54,18 @@ interface ChallengeEntry {
   challenge: string; // base64url
   expiresAt: number;
   purpose: ChallengePurpose;
+  binding?: string;
 }
 
 const pendingChallenges = new Map<string, ChallengeEntry>();
 
-export function createChallenge(challenge: string, purpose: ChallengePurpose): string {
+export function getEnrollmentBinding(request: Request): string | null {
+  const version = getPref<number>('auth.session_version') ?? 0;
+  const id = getRequestSessionId(request, version);
+  return id ? `${version}.${id}` : null;
+}
+
+export function createChallenge(challenge: string, purpose: ChallengePurpose, binding?: string): string {
   // Prune expired entries
   const now = Date.now();
   for (const [key, entry] of pendingChallenges) {
@@ -65,11 +73,11 @@ export function createChallenge(challenge: string, purpose: ChallengePurpose): s
   }
 
   const token = crypto.randomBytes(16).toString('hex');
-  pendingChallenges.set(token, { challenge, expiresAt: now + CHALLENGE_TTL_MS, purpose });
+  pendingChallenges.set(token, { challenge, expiresAt: now + CHALLENGE_TTL_MS, purpose, binding });
   return token;
 }
 
-export function consumeChallenge(token: string, expectedPurpose: ChallengePurpose): string | null {
+export function consumeChallenge(token: string, expectedPurpose: ChallengePurpose, binding?: string): string | null {
   const entry = pendingChallenges.get(token);
   if (!entry) return null;
   pendingChallenges.delete(token);
@@ -79,6 +87,7 @@ export function consumeChallenge(token: string, expectedPurpose: ChallengePurpos
   // (no 2FA step-up), while registration challenges only exist behind a
   // burned TOTP code in register-options. Delete the entry either way.
   if (entry.purpose !== expectedPurpose) return null;
+  if (expectedPurpose === 'registration' && (!binding || entry.binding !== binding)) return null;
   return entry.challenge;
 }
 
@@ -145,9 +154,10 @@ export function clearChallengeCookieHeader(): string {
 export function consumeChallengeFromRequest(
   request: Request,
   expectedPurpose: ChallengePurpose,
+  binding?: string,
 ): string | null {
   const cookieHeader = request.headers.get('cookie') ?? '';
   const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${PASSKEY_CHALLENGE_COOKIE}=([^;]+)`));
   const token = match?.[1] ?? '';
-  return token ? consumeChallenge(token, expectedPurpose) : null;
+  return token ? consumeChallenge(token, expectedPurpose, binding) : null;
 }

@@ -15,6 +15,7 @@ import QRCode from 'qrcode';
 import type { TelegramUpdate } from './telegram';
 import { sendTelegramMessage, sendTelegramPhoto, deleteTelegramMessage } from './telegram';
 import { getPref, getStringPref } from './prefs-db';
+import { telegramStakingGrant } from './telegram-controls';
 import { verifyAndBurnTotpCode, TOTP_ERRORS } from './step-up';
 import { escapeHtml } from './telegram-notifications';
 import {
@@ -215,7 +216,8 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
 
   // ── Write: /staking on <totp> / /staking off <totp> ───────────────────────
   if (subCmd === 'on' || subCmd === 'off') {
-    if (!(getPref<boolean>('telegram.staking.controls') ?? false)) {
+    const grant = telegramStakingGrant(botToken, chatId);
+    if (!grant) {
       await sendTelegramMessage(botToken, chatId,
         '🔒 Staking controls are disabled.\n\nEnable them in Management → Settings → Telegram notifications.');
       return;
@@ -254,6 +256,7 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
       await deleteTelegramMessage(botToken, chatId, messageId);
     }
 
+    if (telegramStakingGrant(botToken, chatId) !== grant) return;
     if (subCmd === 'on') {
       try {
         await startStaking(0);

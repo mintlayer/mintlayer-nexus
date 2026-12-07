@@ -1,8 +1,9 @@
 ---
 import ManagementLayout from '@/layouts/ManagementLayout.astro';
-import { listUtxos, newAddress, showAddresses, sweepSpendable, isWalletNotOpenError, WalletRpcError, type UtxoEntry, type UtxoOutput, type SweepResult } from '@/lib/wallet-rpc';
-
-const SWEEP_BATCH = 20;
+import { listUtxos, isWalletNotOpenError, WalletRpcError, type UtxoEntry, type UtxoOutput, type SweepResult } from '@/lib/wallet-rpc';
+import { consolidateWallet } from '@/lib/consolidate-wallet';
+import { readFormWithinLimit, LOGIN_BODY_LIMIT } from '@/lib/api-utils';
+import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 
 let utxos: UtxoEntry[] = [];
 let error: string | null = null;
@@ -12,25 +13,14 @@ let sweepTxCount = 0;
 let actionError: string | null = null;
 
 if (Astro.request.method === 'POST') {
-  const form = await Astro.request.formData();
+  const form = await readFormWithinLimit(Astro.request, LOGIN_BODY_LIMIT);
+  if (!form) return new Response('Invalid form submission.', { status: 400 });
   if (form.get('action') === 'consolidate') {
-    try {
-      const allAddrs = await showAddresses(0, true);
-      const funded = allAddrs.filter(a => a.coins.decimal !== '0').map(a => a.address);
-      const dest = await newAddress(0);
-      sweepDest = dest.address;
-      if (funded.length === 0) {
-        sweepResult = await sweepSpendable(dest.address, [], 0);
-        sweepTxCount = 1;
-      } else {
-        for (let i = 0; i < funded.length; i += SWEEP_BATCH) {
-          sweepResult = await sweepSpendable(dest.address, funded.slice(i, i + SWEEP_BATCH), 0);
-          sweepTxCount++;
-        }
-      }
-    } catch (err) {
-      actionError = err instanceof WalletRpcError ? err.message : (err as Error).message;
-    }
+    const result = await consolidateWallet(form.get('totp_code'), Astro.request, Astro.clientAddress);
+    sweepDest = result.destination;
+    sweepResult = result.last;
+    sweepTxCount = result.count;
+    actionError = result.error;
   }
 }
 
@@ -71,12 +61,13 @@ function isLocked(output: UtxoOutput): boolean {
 <ManagementLayout title="UTXOs" activeTab="utxos">
   <div class="flex items-center justify-between mb-6">
     <h1 class="text-2xl font-bold text-gray-100">UTXOs</h1>
-    <form method="POST">
+    <form method="POST" class="space-y-2">
       <input type="hidden" name="action" value="consolidate" />
+      <AuthenticatorCode id="consolidate-utxos-code" />
       <button
         type="submit"
         class="rounded-lg bg-gray-700 hover:bg-gray-600 px-4 py-2 text-sm text-white font-medium transition-colors"
-        title="Sweep all UTXOs into a single new address"
+        title="Combine funded addresses into one new address; network fees apply"
       >
         Consolidate
       </button>
@@ -86,7 +77,7 @@ function isLocked(output: UtxoOutput): boolean {
   {sweepResult && sweepDest && (
     <div class="rounded-lg border border-mint-700 bg-mint-900/30 p-4 mb-5 space-y-1">
       <p class="text-xs text-mint-400 uppercase tracking-wider">
-        Consolidation submitted{sweepTxCount > 1 ? ` · ${sweepTxCount} transactions` : ''}
+        {actionError ? 'Consolidation partially submitted' : 'Consolidation submitted'} · {sweepTxCount} {sweepTxCount === 1 ? 'transaction' : 'transactions'}
       </p>
       <p class="text-xs text-gray-400">Destination: <span class="font-mono text-gray-300 break-all">{sweepDest}</span></p>
       <p class="text-xs text-gray-400">Last tx: <span class="font-mono text-gray-300 break-all">{sweepResult.tx_id}</span></p>

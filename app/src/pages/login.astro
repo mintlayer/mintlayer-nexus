@@ -1,11 +1,9 @@
 ---
 import '@/styles/global.css';
-import { randomUUID } from 'node:crypto';
 import {
   verifyPassword,
   passwordNeedsRehash,
   hashPassword,
-  verifyTOTP,
   generateSessionToken,
   makeSessionCookieHeader,
   checkLoginRateLimit,
@@ -13,11 +11,12 @@ import {
   checkBootstrapRateLimit,
   recordBootstrapAttempt,
   SESSION_COOKIE_NAME,
-  verifySessionToken, getClientAddress, generateTotpSecret } from '@/lib/auth';
+  verifySessionToken, getClientAddress } from '@/lib/auth';
+import { BOOTSTRAP_COOKIE, BOOTSTRAP_TTL_MS, finishBootstrap, pendingBootstrap, restartBootstrap, stageBootstrap } from '@/lib/bootstrap';
 import { verifyAndBurnTotpCode } from '@/lib/step-up';
 import { safeRelativePath } from '@/lib/safe-uri';
-import { getStringPref, getPref, setPref, deletePref } from '@/lib/prefs-db';
-import { readFormData, readFormWithinLimit, LOGIN_BODY_LIMIT } from '@/lib/api-utils';
+import { getStringPref, getPref, setPref, withPrefsTransaction } from '@/lib/prefs-db';
+import { readFormWithinLimit, LOGIN_BODY_LIMIT } from '@/lib/api-utils';
 import TotpQrCode from '@/components/TotpQrCode';
 import { getCredentials, isValidRpId, getRpId } from '@/lib/passkey';
 
@@ -25,55 +24,25 @@ import { getCredentials, isValidRpId, getRpId } from '@/lib/passkey';
 // Must match middleware.ts, which checks the same value on every request.
 const sessionVersion = getPref<number>('auth.session_version') ?? 0;
 
-// If already authenticated, go home
-const existingToken = Astro.cookies.get(SESSION_COOKIE_NAME)?.value ?? '';
-if (verifySessionToken(existingToken, sessionVersion)) {
-  return Astro.redirect('/', 302);
-}
-
-// Fail-safe: ensure auth is configured
 const passwordHash = getStringPref('auth.password_hash');
 const totpSecret   = getStringPref('auth.totp_secret');
 const unconfigured = !passwordHash || !totpSecret;
-
-// ── First-run credential bootstrap ──────────────────────────────────────────
-// The /setup wizard only creates the WALLET - its password field encrypts the
-// wallet file for the daemon, not the web login. On a fresh install there is
-// no web credential source (init.sh only ships secrets for deployments), so
-// the login page bootstraps them in two steps: (1) choose a password,
-// (2) scan the staged TOTP secret and confirm a first code. Pending state
-// lives in prefs so reloads and restarts keep it, but it is bound to the
-// browser session that staged it (auth_boot cookie) and expires after 15
-// minutes - a third party on the network can neither complete someone
-// else's half-finished setup nor stage credentials for the owner to
-// confirm. Public only until both factors exist (see middleware.ts).
-const BOOTSTRAP_TTL_MS = 15 * 60 * 1000;
-const BOOTSTRAP_COOKIE = 'auth_boot';
-const stagedAt = getPref<number>('auth.bootstrap_staged_at') ?? 0;
-if (Date.now() - stagedAt > BOOTSTRAP_TTL_MS) {
-  // Stale half-finished setup: drop it so the page falls back to step 1.
-  deletePref('auth.password_pending');
-  deletePref('auth.totp_secret_pending');
-  deletePref('auth.bootstrap_token');
-  deletePref('auth.bootstrap_staged_at');
+const existingToken = Astro.cookies.get(SESSION_COOKIE_NAME)?.value ?? '';
+if (!unconfigured && verifySessionToken(existingToken, sessionVersion)) {
+  return Astro.redirect('/', 302);
 }
-const pendingHash   = getStringPref('auth.password_pending');
-const pendingSecret = getStringPref('auth.totp_secret_pending');
-const stagedToken   = getStringPref('auth.bootstrap_token');
-const bootstrapping = unconfigured && Boolean(pendingHash) && Boolean(pendingSecret);
-// The staged TOTP secret is shown only to the browser that staged it: while
-// setup is pending the secret IS the future second factor, so rendering it
-// to every /login visitor during the staging window would hand a network
-// peer a permanent step-up code (they could pre-burn codes or pair the
-// secret themselves once the owner completes setup).
-const stagedForViewer =
-  stagedToken !== null &&
-  (Astro.cookies.get(BOOTSTRAP_COOKIE)?.value ?? '') === stagedToken;
+Astro.response.headers.set('Cache-Control', 'no-store');
+
+const pending = unconfigured ? pendingBootstrap() : null;
+const bootstrapping = pending !== null;
+const bootCookie = Astro.cookies.get(BOOTSTRAP_COOKIE)?.value ?? '';
+const stagedForViewer = pending !== null && pending.token === bootCookie;
+const pendingSecret = stagedForViewer ? pending?.secret : '';
 
 // Passkeys: only show if at least one is enrolled AND the RP ID is valid
 const passkeys = getCredentials();
 const rpId = getRpId(Astro.request.url);
-const hasPasskeys = passkeys.length > 0 && isValidRpId(rpId);
+const hasPasskeys = !unconfigured && passkeys.length > 0 && isValidRpId(rpId);
 
 // Same-origin relative redirect target only (safeRelativePath rejects
 // protocol-relative '//host' and WHATWG backslash forms like '/\\evil.com').
@@ -97,12 +66,7 @@ if (Astro.request.method === 'POST' && unconfigured) {
       // "Start over" discards the staged state, but only for the browser
       // that staged it - an unauthenticated POST would let anyone on the
       // network keep resetting the owner's in-progress setup.
-      const bootCookie = Astro.cookies.get(BOOTSTRAP_COOKIE)?.value ?? '';
-      if (stagedToken && bootCookie === stagedToken) {
-        deletePref('auth.password_pending');
-        deletePref('auth.totp_secret_pending');
-        deletePref('auth.bootstrap_token');
-        deletePref('auth.bootstrap_staged_at');
+      if (restartBootstrap(bootCookie)) {
         const clear = new Headers({ Location: '/login' });
         clear.append(
           'Set-Cookie',
@@ -111,12 +75,8 @@ if (Astro.request.method === 'POST' && unconfigured) {
         return new Response(null, { status: 302, headers: clear });
       }
       errorMessage = 'Only the browser that started the setup can discard it.';
-    } else {
-      const stagedHash = getStringPref('auth.password_pending');
-      if (!stagedHash) {
-      // Step 1: stage the chosen password and a fresh TOTP secret, bound to
-      // this browser via a short-lived cookie so nobody else can finish (or
-      // overwrite) the setup from another session.
+    } else if (!pendingBootstrap()) {
+      // Stage credentials only after the operator confirms ownership.
       const rawPassword = form.get('password');
       const rawConfirm  = form.get('password_confirm');
       const password = typeof rawPassword === 'string' ? rawPassword : '';
@@ -130,45 +90,34 @@ if (Astro.request.method === 'POST' && unconfigured) {
         // never trips: count every staged attempt against its own limiter
         // or the 210k-iteration KDF below is free CPU for anyone on the
         // network while the node sits unconfigured.
-        const bootstrapKey = getClientAddress(Astro.request, Astro.clientAddress as string | undefined);
-        if (!checkBootstrapRateLimit(bootstrapKey)) {
+        if (!checkBootstrapRateLimit(ip)) {
           errorMessage = 'Too many setup attempts. Try again later.';
         } else {
-        recordBootstrapAttempt(bootstrapKey);
-        const bootstrapToken = randomUUID();
-        setPref('auth.password_pending', await hashPassword(password));
-        setPref('auth.totp_secret_pending', generateTotpSecret());
-        setPref('auth.bootstrap_token', bootstrapToken);
-        setPref('auth.bootstrap_staged_at', Date.now());
-        return new Response(null, {
-          status: 302,
-          headers: {
-            Location: `/login?next=${encodeURIComponent(nextParam)}`,
-            'Set-Cookie': `${BOOTSTRAP_COOKIE}=${bootstrapToken}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=${Math.floor(BOOTSTRAP_TTL_MS / 1000)}`,
-          },
-        });
+          recordBootstrapAttempt(ip);
+          const staged = await stageBootstrap(password, form.get('setup_code'));
+          if (staged.ok) {
+            return new Response(null, {
+              status: 302,
+              headers: {
+                Location: `/login?next=${encodeURIComponent(nextParam)}`,
+                'Set-Cookie': `${BOOTSTRAP_COOKIE}=${staged.token}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=${Math.floor(BOOTSTRAP_TTL_MS / 1000)}`,
+              },
+            });
+          }
+          errorMessage = staged.error;
         }
       }
     } else {
       // Step 2: enroll the authenticator by confirming a first code. Only
       // the browser that staged the credentials holds the matching cookie,
       // so a code from another session is rejected before it is checked.
-      const bootCookie = Astro.cookies.get(BOOTSTRAP_COOKIE)?.value ?? '';
       const totpRaw = form.get('totp_code');
       const totpCode = typeof totpRaw === 'string' ? totpRaw.trim() : '';
-      if (!stagedToken || bootCookie !== stagedToken) {
-        errorMessage = 'Setup session expired. Use "Start over" to begin again.';
-      } else if (
-        /^\d{6}$/.test(totpCode) &&
-        verifyTOTP(totpCode, getStringPref('auth.totp_secret_pending'))
-      ) {
-        setPref('auth.password_hash', stagedHash);
-        setPref('auth.totp_secret', getStringPref('auth.totp_secret_pending'));
-        deletePref('auth.password_pending');
-        deletePref('auth.totp_secret_pending');
-        deletePref('auth.bootstrap_token');
-        deletePref('auth.bootstrap_staged_at');
-        const token = generateSessionToken(sessionVersion);
+      const version = stagedForViewer && /^\d{6}$/.test(totpCode) ? finishBootstrap(bootCookie, totpCode) : null;
+      if (!stagedForViewer) {
+        errorMessage = 'Setup session expired. Reload and try again.';
+      } else if (version !== null) {
+        const token = generateSessionToken(version);
         const headers = new Headers({ Location: nextParam });
         headers.append('Set-Cookie', makeSessionCookieHeader(token));
         headers.append(
@@ -181,7 +130,6 @@ if (Astro.request.method === 'POST' && unconfigured) {
         // Artificial delay to slow brute-force before lockout kicks in
         await new Promise((r) => setTimeout(r, 500));
         errorMessage = 'Invalid authenticator code.';
-      }
       }
     }
   }
@@ -218,7 +166,10 @@ if (Astro.request.method === 'POST' && !unconfigured) {
       // Transparently upgrade hashes created with the old 100k iteration
       // count now that we have the plaintext in hand.
       if (passwordNeedsRehash(passwordHash)) {
-        setPref('auth.password_hash', await hashPassword(password));
+        const updatedHash = await hashPassword(password);
+        withPrefsTransaction(() => {
+          if (getStringPref('auth.password_hash') === passwordHash) setPref('auth.password_hash', updatedHash);
+        });
       }
       const token = generateSessionToken(sessionVersion);
       return new Response(null, {
@@ -265,8 +216,7 @@ if (Astro.request.method === 'POST' && !unconfigured) {
 
       {unconfigured && !bootstrapping && (
         <div class="mb-4 px-4 py-3 rounded-lg border border-amber-800 bg-amber-950/50 text-amber-300 text-sm">
-          First-time setup: create the login credentials for this web UI below.
-          (Wallet creation lives at <a href="/setup" class="underline hover:text-amber-200">/setup</a>.)
+          First-time setup: enter the setup code from the server operator and choose your login password.
         </div>
       )}
 
@@ -282,6 +232,12 @@ if (Astro.request.method === 'POST' && !unconfigured) {
           class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-xl space-y-4"
         >
           <p class="text-xs text-gray-500">Choose a password of at least 8 characters; you'll enroll two-factor authentication next.</p>
+          <div>
+            <label for="setup_code" class="block text-sm font-medium text-gray-400 mb-1.5">Setup code</label>
+            <input id="setup_code" name="setup_code" type="password" required minlength="64" maxlength="64"
+              autocomplete="off" spellcheck="false"
+              class="w-full px-3 py-2 rounded-lg bg-gray-800 border border-gray-700 text-gray-100" />
+          </div>
           <div>
             <label for="password" class="block text-sm font-medium text-gray-400 mb-1.5">New password</label>
             <input id="password" name="password" type="password" required minlength="8"

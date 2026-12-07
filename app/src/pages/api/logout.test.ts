@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('@/lib/prefs-db', () => ({
   getPref: vi.fn().mockReturnValue(0),
   setPref: vi.fn(),
+  withPrefsTransaction: (fn: () => unknown) => fn(),
 }));
 
 import { POST } from '@/pages/api/logout';

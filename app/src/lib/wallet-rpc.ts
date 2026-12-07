@@ -348,11 +348,12 @@ export async function sweepSpendable(
   fromAddresses: string[],
   account = 0,
 ): Promise<SweepResult> {
+  if (fromAddresses.length === 0) throw new Error('Select at least one source address.');
   return rpcCall('address_sweep_spendable', {
     account,
     destination_address: destinationAddress,
     from_addresses: fromAddresses,
-    all: fromAddresses.length === 0,
+    all: false,
     options: {},
   });
 }

@@ -612,6 +612,7 @@ services:
       BITCOIN_RPC_PASSWORD: "${BITCOIN_RPC_PASSWORD}"
       WALLET_HTTP_USERNAME: "${BITCOIN_WALLET_HTTP_USERNAME}"
       WALLET_HTTP_PASSWORD: "${BITCOIN_WALLET_HTTP_PASSWORD}"
+      BITCOIN_WALLET_SEED_KEY: "${BITCOIN_WALLET_SEED_KEY:-}"
       DATA_DIR: "/data"
       RUST_LOG: "${RUST_LOG:-info}"
     profiles:
@@ -1006,6 +1007,16 @@ Divider-ML
 # ─────────────────────────────────────────────────────────────────────────────
 # Write .env
 # ─────────────────────────────────────────────────────────────────────────────
+$existingEnvPath = Join-Path $script:InstallDir '.env'
+$BitcoinWalletSeedKey = ''
+if (Test-Path $existingEnvPath) {
+    $savedKey = Get-Content -LiteralPath $existingEnvPath | Where-Object { $_ -clike 'BITCOIN_WALLET_SEED_KEY=*' } | Select-Object -First 1
+    if ($savedKey) { $BitcoinWalletSeedKey = $savedKey.Substring('BITCOIN_WALLET_SEED_KEY='.Length) }
+}
+if (!$BitcoinWalletSeedKey) { $BitcoinWalletSeedKey = New-SessionSecret }
+if ($BitcoinWalletSeedKey -notmatch '^[0-9a-fA-F]{64}$') {
+    Die-ML 'Invalid BITCOIN_WALLET_SEED_KEY in .env; restore the original key before continuing.'
+}
 $MlUserId  = 1000; $MlGroupId = 1000
 if ($script:NonInteractive) {
     if ($env:ML_USER_ID) {
@@ -1087,6 +1098,7 @@ BITCOIN_RPC_USERNAME=bitcoin_user
 BITCOIN_RPC_PASSWORD=
 BITCOIN_WALLET_HTTP_USERNAME=
 BITCOIN_WALLET_HTTP_PASSWORD=
+BITCOIN_WALLET_SEED_KEY=$BitcoinWalletSeedKey
 BITCOIN_TXINDEX=1
 BITCOIN_PRUNE=0
 BITCOIN_EXPLORER_URL=

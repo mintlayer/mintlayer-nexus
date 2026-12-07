@@ -15,7 +15,7 @@ use bdk::wallet::AddressIndex;
 use bdk::{FeeRate, SignOptions, SyncOptions, TransactionDetails, Wallet};
 use bdk::bitcoin::{bip32::ExtendedPrivKey, Address, Network};
 use bip39::{Language, Mnemonic};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use std::{
     fs,
@@ -29,6 +29,9 @@ use std::{
 use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
 use tracing::{error, info, warn};
 
+mod seed_store;
+use seed_store::{SeedFile, SeedKey};
+
 // ── Configuration (env) ────────────────────────────────────────────────────────
 
 struct Config {
@@ -39,6 +42,7 @@ struct Config {
     rpc_pass: String,
     http_user: String,
     http_pass: String,
+    seed_key: Option<SeedKey>,
 }
 
 impl Config {
@@ -67,6 +71,11 @@ impl Config {
             rpc_pass: require_env("BITCOIN_RPC_PASSWORD")?,
             http_user: require_env("WALLET_HTTP_USERNAME")?,
             http_pass: require_env("WALLET_HTTP_PASSWORD")?,
+            seed_key: match std::env::var("BITCOIN_WALLET_SEED_KEY") {
+                Ok(value) if !value.is_empty() => Some(SeedKey::parse(&value)?),
+                Ok(_) | Err(std::env::VarError::NotPresent) => None,
+                Err(e) => return Err(e).context("reading Bitcoin wallet storage key"),
+            },
         })
     }
 
@@ -169,13 +178,6 @@ impl AppState {
 
 // ── Seed persistence ───────────────────────────────────────────────────────────
 
-#[derive(Serialize, Deserialize)]
-struct SeedFile {
-    mnemonic: String,
-    network: String,
-    created_at: u64,
-}
-
 fn now_unix() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -183,33 +185,27 @@ fn now_unix() -> u64 {
         .as_secs()
 }
 
-fn save_seed(path: &PathBuf, mnemonic: &str, network: Network, created_at: u64) -> Result<()> {
-    let file = SeedFile {
-        mnemonic: mnemonic.to_string(),
-        network: network_name(network).to_string(),
-        created_at,
+async fn load_persisted_wallet(state: &Arc<AppState>) -> Result<bool> {
+    let path = state.seed_path();
+    let key = state.config.seed_key.as_ref();
+    let Some((seed, legacy)) = seed_store::load(&path, key)? else {
+        return Ok(false);
     };
-    // create_new + 0600 from the start: no window where the mnemonic sits on
-    // disk with default (world-readable) permissions before the chmod lands.
-    // sync_all before returning: the only copy of the wallet's key material
-    // must not sit in a page cache that a crash/power-loss can lose - a seed
-    // file that exists but reads back empty truncates the wallet into
-    // unrecoverable.
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)?;
-        f.write_all(serde_json::to_string_pretty(&file)?.as_bytes())?;
-        f.sync_all()?;
+    let network = network_name(state.config.network);
+    if seed.network != network {
+        bail!("Bitcoin wallet belongs to '{}'; restore that network instead of '{network}'", seed.network);
     }
-    #[cfg(not(unix))]
-    fs::write(path, serde_json::to_string_pretty(&file)?)?;
-    Ok(())
+    open_wallet(state, &seed.mnemonic, seed.created_at).await?;
+    if legacy {
+        match key {
+            Some(key) => match seed_store::save(&path, key, &seed, true) {
+                Ok(()) => info!("Bitcoin wallet seed storage upgraded"),
+                Err(e) => warn!("Bitcoin wallet seed upgrade could not be confirmed: {e:#}"),
+            },
+            None => warn!("Set BITCOIN_WALLET_SEED_KEY and restart to upgrade Bitcoin seed storage"),
+        }
+    }
+    Ok(true)
 }
 
 fn network_name(n: Network) -> &'static str {
@@ -239,9 +235,7 @@ fn build_wallet(config: &Config, mnemonic: &str) -> Result<BdkWallet> {
         path: config.data_dir.join("wallet.sqlite").display().to_string(),
     }))?;
 
-    // The sqlite db (plus its WAL/SHM sidecars) holds the full xprv - tighten
-    // to owner-only. bdk creates the file with the process umask, which in
-    // typical container images leaves it 0644 (world-readable).
+    // Keep wallet metadata and SQLite sidecars owner-only.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -541,13 +535,28 @@ async fn create_wallet(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateWalletReq>,
 ) -> Response {
-    if state.seed_path().exists() {
-        return (
+    match state.seed_path().try_exists() {
+        Ok(true) => return (
             axum::http::StatusCode::CONFLICT,
             Json(json!({ "ok": false, "error": "wallet already exists" })),
-        )
-            .into_response();
+        ).into_response(),
+        Ok(false) => (),
+        Err(e) => return internal_error(anyhow!(e).context("checking existing seed file")),
     }
+    match state.config.data_dir.join("wallet.sqlite").try_exists() {
+        Ok(true) => return (
+            axum::http::StatusCode::CONFLICT,
+            Json(json!({ "ok": false, "error": "Existing Bitcoin wallet data found without its seed file. Restore the matching backup before continuing." })),
+        ).into_response(),
+        Ok(false) => (),
+        Err(e) => return internal_error(anyhow!(e).context("checking existing wallet database")),
+    }
+    let Some(key) = state.config.seed_key.as_ref() else {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Configure BITCOIN_WALLET_SEED_KEY before creating or restoring a Bitcoin wallet." })),
+        ).into_response();
+    };
 
     let mnemonic = match req.seed {
         Some(ref s) => {
@@ -613,19 +622,15 @@ async fn create_wallet(
         }
     }
 
-    if let Err(e) = save_seed(&state.seed_path(), &mnemonic, state.config.network, created_at) {
-        // A failed write can leave a truncated seed.json behind; without
-        // this cleanup every retry 409s on "wallet already exists" and the
-        // wallet is unrecoverable through the API (shell-only fix).
-        // BUT a "file already exists" failure proves a CONCURRENT create
-        // won the race and owns that file - removing it would delete the
-        // winner's only seed record (link-seed seeds are never shown to
-        // anyone). Only clean up when we were the creator.
-        if !e.downcast_ref::<std::io::Error>().map_or(false, |io| io.kind() == std::io::ErrorKind::AlreadyExists) {
-            let _ = tokio::fs::remove_file(&state.seed_path()).await;
-        }
+    let seed = SeedFile {
+        mnemonic,
+        network: network_name(state.config.network).into(),
+        created_at,
+    };
+    if let Err(e) = seed_store::save(&state.seed_path(), key, &seed, false) {
         return internal_error(e.context("persisting seed"));
     }
+    let mnemonic = seed.mnemonic;
 
     match open_wallet(&state, &mnemonic, created_at).await {
         Ok(()) => {
@@ -1149,53 +1154,17 @@ async fn main() -> Result<()> {
             .context("failed to build bitcoind HTTP client")?,
     });
 
-    // Auto-load the wallet if a seed was previously persisted.
-    match fs::read_to_string(state.seed_path()) {
-        Ok(raw) => match serde_json::from_str::<SeedFile>(&raw) {
-            Ok(file) => {
-                if file.network != network_name(state.config.network) {
-                    // seed.json records the network it was created on: opening
-                    // the same seed under another network would silently
-                    // re-derive the other coin path (84'/1'/... vs 84'/0'/...)
-                    // over the same address cache - a wallet that shows 0.00
-                    // forever. Refuse to load and say how to recover.
-                    error!(
-                        "seed.json was created for network '{}' but BITCOIN_NETWORK is '{}' - not loading; restore the previous network or delete the bitcoin-wallet-data dir to start over",
-                        file.network,
-                        network_name(state.config.network)
-                    );
-                    *state
-                        .load_error
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()) = Some(format!(
-                        "seed.json was created for network '{}' but BITCOIN_NETWORK is '{}' - switch back or delete the bitcoin-wallet-data dir to start over",
-                        file.network,
-                        network_name(state.config.network)
-                    ));
-                } else {
-                    match open_wallet(&state, &file.mnemonic, file.created_at).await {
-                        Ok(()) => {
-                            info!("wallet loaded from persisted seed");
-                            *state.load_error.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                            // Boot-time scan so balances and history are current
-                            // without manual action after a restart.
-                            spawn_sync(&state);
-                        }
-                        Err(e) => {
-                            error!("failed to load persisted wallet: {e:#}");
-                            *state.load_error.lock().unwrap_or_else(|p| p.into_inner()) =
-                                Some(format!("persisted wallet failed to load: {e:#}"));
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                error!("seed file unreadable: {e}");
-                *state.load_error.lock().unwrap_or_else(|p| p.into_inner()) =
-                    Some(format!("seed file unreadable: {e}"));
-            }
-        },
-        Err(_) => info!("no seed found - POST /wallet to create or restore"),
+    match load_persisted_wallet(&state).await {
+        Ok(true) => {
+            info!("wallet loaded from persisted seed");
+            spawn_sync(&state);
+        }
+        Ok(false) => info!("no seed found - POST /wallet to create or restore"),
+        Err(e) => {
+            error!("Bitcoin wallet could not be loaded: {e:#}");
+            *state.load_error.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(format!("Bitcoin wallet could not be loaded: {e:#}"));
+        }
     }
 
     let app = Router::new()

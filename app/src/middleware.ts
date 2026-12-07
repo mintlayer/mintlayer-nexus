@@ -2,7 +2,7 @@ import '@/lib/settings-migration';
 import '@/lib/telegram-bot';
 import { defineMiddleware } from 'astro:middleware';
 import {
-  verifySessionToken,
+  getSessionId,
   generateSessionToken,
   makeSessionCookieHeader,
   SESSION_COOKIE_NAME,
@@ -69,26 +69,14 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return response;
   }
 
-  // First-run bootstrap: /setup is the page that CREATES the login password
-  // and 2FA, so it must be reachable while authentication is still
-  // unconfigured. Once both exist, /setup is session-gated like every other
-  // page - otherwise anyone could re-run setup on an installed wallet.
-  if (pathname === '/setup') {
-    const authConfigured =
-      Boolean(getPref('auth.password_hash')) && Boolean(getPref('auth.totp_secret'));
-    if (!authConfigured) {
-      const response = await next();
-      applySecurityHeaders(response);
-      return response;
-    }
-  }
-
+  const authConfigured = Boolean(getPref('auth.password_hash')) && Boolean(getPref('auth.totp_secret'));
   const cookieHeader = context.request.headers.get('cookie') ?? '';
   const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE_NAME}=([^;]+)`));
   const token = match?.[1] ?? '';
 
   const sessionVersion = getPref<number>('auth.session_version') ?? 0;
-  if (!verifySessionToken(token, sessionVersion)) {
+  const sessionId = authConfigured ? getSessionId(token, sessionVersion) : null;
+  if (!sessionId) {
     if (pathname.startsWith('/api/')) {
       // fetch() follows 302s silently, so API consumers would read login
       // HTML as a 200 and report "Wallet service error (HTTP 200)" instead
@@ -124,7 +112,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     !contentType.includes('text/event-stream') &&
     !alreadySetsCookie
   ) {
-    const newToken = generateSessionToken(sessionVersion);
+    const newToken = generateSessionToken(sessionVersion, sessionId);
     response.headers.set('Set-Cookie', makeSessionCookieHeader(newToken));
   }
 

@@ -11,7 +11,7 @@ import {
   clearChallengeCookieHeader,
 } from '@/lib/passkey';
 import { generateSessionToken, makeSessionCookieHeader } from '@/lib/auth';
-import { getPref } from '@/lib/prefs-db';
+import { getPref, withPrefsTransaction } from '@/lib/prefs-db';
 import { json, readJsonWithinLimit, PASSKEY_BODY_LIMIT } from '@/lib/api-utils';
 import { checkRpcRateLimit, getClientAddress } from '@/lib/auth';
 
@@ -28,6 +28,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ error: 'Passkeys require a DNS hostname.' }, 400);
   }
 
+  const sessionVersion = getPref<number>('auth.session_version') ?? 0;
   const expectedChallenge = consumeChallengeFromRequest(request, 'authentication');
 
   if (!expectedChallenge) {
@@ -49,8 +50,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ error: 'Invalid request body.' }, 400);
   }
 
-  const creds = getCredentials();
-  const storedCred = creds.find((c) => c.id === body.id);
+  const storedCred = getCredentials().find((c) => c.id === body.id);
 
   if (!storedCred) {
     return json({ error: 'Passkey not registered.' }, 400, {
@@ -84,12 +84,20 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     });
   }
 
-  // Update counter (anti-replay)
-  storedCred.counter = verification.authenticationInfo.newCounter;
-  saveCredentials(creds);
-
-  // Issue session at the current version (matches middleware's session-version check)
-  const sessionVersion = getPref<number>('auth.session_version') ?? 0;
+  // Only update the verified credential, and never restore a credential
+  // removed while verification was running.
+  const { newCounter } = verification.authenticationInfo;
+  const saved = withPrefsTransaction(() => {
+    if ((getPref<number>('auth.session_version') ?? 0) !== sessionVersion) return false;
+    const credentials = getCredentials();
+    const current = credentials.find(c => c.id === storedCred.id);
+    if (!current || current.createdAt !== storedCred.createdAt || current.publicKey !== storedCred.publicKey || current.counter !== storedCred.counter) return false;
+    saveCredentials(credentials.map(c => c === current ? { ...c, counter: newCounter } : c));
+    return true;
+  });
+  if (!saved) return json({ error: 'Authentication state changed. Please try again.' }, 401, {
+    'Set-Cookie': clearChallengeCookieHeader(),
+  });
   const sessionToken = generateSessionToken(sessionVersion);
 
   const headers = new Headers({ 'Content-Type': 'application/json' });

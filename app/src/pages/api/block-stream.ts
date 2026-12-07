@@ -8,19 +8,19 @@
 
 import type { APIRoute } from 'astro';
 import WebSocket from 'ws';
-import { verifySessionToken, SESSION_COOKIE_NAME } from '@/lib/auth';
+import { getRequestSessionId } from '@/lib/auth';
 import { getPref } from '@/lib/prefs-db';
 import { getWalletRpcWsUrl } from '@/lib/wallet-rpc';
 
 export const GET: APIRoute = async ({ request }) => {
-  // Auth check - browsers send cookies with same-origin EventSource (per spec)
-  const cookieHeader = request.headers.get('cookie') ?? '';
-  const sessionToken =
-    cookieHeader.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE_NAME}=([^;]+)`))?.[1] ?? '';
-  // Verify against the CURRENT session version - hardcoding 0 let pre-password-
-  // change tokens stay valid here after revocation (and broke new tokens).
-  const sessionVersion = getPref<number>('auth.session_version') ?? 0;
-  if (!verifySessionToken(sessionToken, sessionVersion)) {
+  const isAuthorized = () => {
+    try {
+      return getRequestSessionId(request, getPref<number>('auth.session_version') ?? 0) !== null;
+    } catch {
+      return false;
+    }
+  };
+  if (!isAuthorized()) {
     return new Response('Unauthorized', { status: 401 });
   }
 
@@ -39,16 +39,26 @@ export const GET: APIRoute = async ({ request }) => {
   // cancel() covers runtimes that drop the response body without firing
   // request.signal (otherwise the upstream ws + heartbeat leak per viewer).
   const teardown = () => {
+    request.signal.removeEventListener('abort', teardown);
     if (heartbeat !== undefined) {
       clearInterval(heartbeat);
       heartbeat = undefined;
     }
-    upstream?.close();
+    const ws = upstream;
+    upstream = null;
+    ws?.close();
   };
 
   const body = new ReadableStream({
     start(controller) {
+      const authorize = () => {
+        if (!request.signal.aborted && isAuthorized()) return true;
+        teardown();
+        try { controller.close(); } catch { /* already closed */ }
+        return false;
+      };
       const send = (data: Record<string, unknown>) => {
+        if (!authorize()) return;
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
         } catch {
@@ -56,19 +66,22 @@ export const GET: APIRoute = async ({ request }) => {
         }
       };
 
+      if (!authorize()) return;
       let ws: WebSocket;
       try {
         ws = new WebSocket(wsUrl, {
           headers: { Authorization: `Basic ${auth}` },
         });
       } catch (err) {
-        send({ type: 'error', message: String(err) });
-        controller.close();
+        console.error('[block-stream] could not connect to upstream:', err);
+        send({ type: 'error', message: 'Event stream error. Try reloading the page.' });
+        try { controller.close(); } catch { /* already closed */ }
         return;
       }
       upstream = ws;
 
       ws.on('open', () => {
+        if (!authorize()) return;
         ws.send(JSON.stringify({
           jsonrpc: '2.0',
           id: 1,
@@ -107,11 +120,12 @@ export const GET: APIRoute = async ({ request }) => {
       // Comment-style heartbeat: keeps intermediaries from idling out the
       // connection; ignored by EventSource (nit - low impact, but free).
       heartbeat = setInterval(() => {
+        if (!authorize()) return;
         try { controller.enqueue(encoder.encode(': ping\n\n')); } catch { /* closed */ }
       }, 30_000);
 
       ws.on('error', (err) => {
-        clearInterval(heartbeat);
+        teardown();
         // Generic message only: raw ws errors embed the daemon host/port,
         // which must not reach the browser (same redaction rule as rpc.ts).
         console.error('[block-stream] upstream error:', err.message);
@@ -120,12 +134,13 @@ export const GET: APIRoute = async ({ request }) => {
       });
 
       ws.on('close', () => {
-        clearInterval(heartbeat);
+        teardown();
         try { controller.close(); } catch { /* already closed */ }
       });
 
       // Clean up when the browser disconnects
-      request.signal.addEventListener('abort', teardown);
+      if (request.signal.aborted) teardown();
+      else request.signal.addEventListener('abort', teardown, { once: true });
     },
 
     cancel() {

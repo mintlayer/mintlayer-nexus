@@ -4,6 +4,8 @@ import TotpQrCode from '@/components/TotpQrCode';
 import { generateTotpSecret, getClientAddress } from '@/lib/auth';
 import { verifyAndBurnTotpCode } from '@/lib/step-up';
 import { getPref, getStringPref, setPref } from '@/lib/prefs-db';
+import { saveTelegramChannel, setTelegramStakingControls, telegramStakingGrant } from '@/lib/telegram-controls';
+import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import { sendTelegramMessage, getUpdates } from '@/lib/telegram';
 import { getCredentials, saveCredentials, isValidRpId, getRpId } from '@/lib/passkey';
 import { resolveMcpSettings } from '@/lib/mcp-settings';
@@ -52,8 +54,9 @@ if (Astro.request.method === 'POST') {
 
     if (!decision.ok) {
       result = { action: 'error', section, message: decision.error + '.' };
+    } else if (!applyPasswordChange(decision)) {
+      result = { action: 'error', section, message: 'Credentials or session changed. Sign in and try again.' };
     } else {
-      applyPasswordChange(decision.newHash); // invalidates all existing sessions
       // The user's own session dies too (by design). Say it up front so the
       // next navigation to /login reads as expected, not as a bug.
       result = { action: 'success', section, message: 'Password updated. For security you have been signed out everywhere - sign in with your new password.' };
@@ -147,6 +150,14 @@ if (Astro.request.method === 'POST') {
       }
     }
 
+  } else if (section === 'telegram_controls') {
+    const enable = form.get('enable') === '1';
+    const step = setTelegramStakingControls(enable, form.get('totp_code'), Astro.request, Astro.clientAddress);
+    if (!step.ok) {
+      result = { action: 'error', section, message: step.error };
+    } else {
+      result = { action: 'success', section, message: enable ? 'Staking commands enabled.' : 'Staking commands disabled.' };
+    }
   } else if (section === 'telegram_notif') {
     const notifKeys = ['received', 'confirmed', 'staking', 'sync', 'offline', 'large_send'];
     for (const key of notifKeys) {
@@ -166,7 +177,6 @@ if (Astro.request.method === 'POST') {
         : '100';
     setPref('telegram.notify.large_send_threshold', threshold);
     setPref('telegram.staking.status',   form.get('staking_status')   === '1');
-    setPref('telegram.staking.controls', form.get('staking_controls') === '1');
     result = { action: 'success', section, message: 'Notification preferences saved.' };
 
   } else if (section === 'telegram') {
@@ -199,8 +209,7 @@ if (Astro.request.method === 'POST') {
           // Every save sends a test message - a typo'd token must not go live
           // silently with a bot that never answers.
           const botToken = postedToken || currentToken;
-          setPref('telegram.bot_token', botToken);
-          setPref('telegram.chat_id',   chatId);
+          saveTelegramChannel(botToken, chatId);
           try {
             await sendTelegramMessage(botToken, chatId, '✅ Test message from <b>Mintlayer Nexus</b> - Telegram notifications are working.');
             result = { action: 'success', section, message: 'Settings saved and test message delivered. The bot answers /help within about a minute.' };
@@ -271,7 +280,7 @@ const notifOffline       = notifPref('offline',        true);
 const notifLargeSend     = notifPref('large_send',     false);
 const largeSendThreshold = getStringPref('telegram.notify.large_send_threshold') || '100';
 const stakingStatus      = getPref<boolean>('telegram.staking.status')   ?? true;
-const stakingControls    = getPref<boolean>('telegram.staking.controls')  ?? false;
+const stakingControls    = Boolean(telegramStakingGrant(telegramBotToken, telegramChatId));
 
 // MCP server prefs (default: everything off)
 const mcpEnabled      = getPref<boolean>('mcp.enabled')       ?? false;
@@ -1629,20 +1638,11 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
         <div class="pt-3 border-t border-gray-800 space-y-2">
           <p class="text-xs font-medium text-gray-400">Bot commands</p>
-          {[
-            { key: 'staking_status',   label: '/staking - show status (read-only)',      checked: stakingStatus   },
-            { key: 'staking_controls', label: '/staking on|off - toggle staking (write, requires TOTP)', checked: stakingControls },
-          ].map(({ key, label, checked }) => (
-            <label class="flex items-center gap-3 cursor-pointer group">
-              <input
-                type="checkbox" name={key} value="1"
-                checked={checked}
-                class="w-4 h-4 rounded border-gray-600 bg-gray-800 text-mint-600
-                       focus:ring-mint-500 focus:ring-offset-gray-900"
-              />
-              <span class="text-sm text-gray-300 group-hover:text-gray-100 transition-colors">{label}</span>
-            </label>
-          ))}
+          <label class="flex items-center gap-3 cursor-pointer">
+            <input type="checkbox" name="staking_status" value="1" checked={stakingStatus}
+              class="w-4 h-4 rounded border-gray-600 bg-gray-800 text-mint-600 focus:ring-mint-500" />
+            <span class="text-sm text-gray-300">/staking - show status (read-only)</span>
+          </label>
         </div>
 
         <div>
@@ -1664,6 +1664,19 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                  transition-colors focus:outline-none focus:ring-2 focus:ring-mint-500 focus:ring-offset-2 focus:ring-offset-gray-900"
         >
           Save Notification Preferences
+        </button>
+      </form>
+      <form method="post" action="/management/settings#telegram" class="mt-6 pt-6 border-t border-gray-800 space-y-3 max-w-md">
+        <input type="hidden" name="section" value="telegram_controls" />
+        <input type="hidden" name="enable" value={stakingControls ? '0' : '1'} />
+        <h3 class="text-sm font-medium text-gray-300">Telegram Staking Commands</h3>
+        <p class="text-xs text-gray-500">Allow staking changes from the configured chat. Changing the bot or chat disables this permission.</p>
+        {result.action !== 'none' && result.section === 'telegram_controls' && (
+          <p role={result.action === 'error' ? 'alert' : 'status'} class={result.action === 'error' ? 'text-red-300 text-sm' : 'text-emerald-300 text-sm'}>{result.message}</p>
+        )}
+        {!stakingControls && <AuthenticatorCode id="telegram-controls-code" />}
+        <button type="submit" class="py-2 px-4 rounded-lg bg-gray-700 hover:bg-gray-600 text-white text-sm font-medium">
+          {stakingControls ? 'Disable Staking Commands' : 'Enable Staking Commands'}
         </button>
       </form>
     </section>

@@ -7,6 +7,7 @@ vi.mock('@simplewebauthn/server', () => ({
 vi.mock('@/lib/passkey', () => ({
   getCredentials: vi.fn(),
   createChallenge: vi.fn(),
+  getEnrollmentBinding: vi.fn(),
   getRpId: vi.fn(),
   isValidRpId: vi.fn(),
   makeChallengeCookieHeader: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock('@/lib/step-up', () => ({
 
 import { POST } from '@/pages/api/passkey/register-options';
 import { generateRegistrationOptions } from '@simplewebauthn/server';
-import { getCredentials, createChallenge, getRpId, isValidRpId, makeChallengeCookieHeader } from '@/lib/passkey';
+import { getCredentials, createChallenge, getEnrollmentBinding, getRpId, isValidRpId, makeChallengeCookieHeader } from '@/lib/passkey';
 import { requireStepUp } from '@/lib/step-up';
 
 const mockStepUp = vi.mocked(requireStepUp);
@@ -40,6 +41,7 @@ beforeEach(() => {
   vi.mocked(isValidRpId).mockReturnValue(true);
   vi.mocked(getCredentials).mockReturnValue([]);
   vi.mocked(createChallenge).mockReturnValue('regtoken');
+  vi.mocked(getEnrollmentBinding).mockReturnValue('1.test-session');
   vi.mocked(makeChallengeCookieHeader).mockReturnValue('pk_chal=regtoken; HttpOnly');
   vi.mocked(generateRegistrationOptions).mockResolvedValue({ challenge: 'regch', timeout: 60000 } as never);
 });
@@ -51,6 +53,7 @@ describe('POST /api/passkey/register-options', () => {
     const body = await res.json();
     expect(body).toMatchObject({ challenge: 'regch' });
     expect(mockStepUp).toHaveBeenCalledWith('123456', expect.any(Request), undefined);
+    expect(createChallenge).toHaveBeenCalledWith('regch', 'registration', '1.test-session');
   });
 
   it('rejects with 401 and no challenge cookie when the code is invalid', async () => {

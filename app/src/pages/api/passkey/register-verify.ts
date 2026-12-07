@@ -5,12 +5,15 @@ import {
   getCredentials,
   saveCredentials,
   consumeChallengeFromRequest,
+  getEnrollmentBinding,
   getRpId,
   getOrigin,
   isValidRpId,
   clearChallengeCookieHeader,
+  type StoredCredential,
 } from '@/lib/passkey';
-import { json } from '@/lib/api-utils';
+import { json, PASSKEY_BODY_LIMIT, readJsonWithinLimit } from '@/lib/api-utils';
+import { withPrefsTransaction } from '@/lib/prefs-db';
 
 export const POST: APIRoute = async ({ request }) => {
   const rpId = getRpId(request);
@@ -20,7 +23,9 @@ export const POST: APIRoute = async ({ request }) => {
     return json({ error: 'Passkeys require a DNS hostname.' }, 400);
   }
 
-  const expectedChallenge = consumeChallengeFromRequest(request, 'registration');
+  const binding = getEnrollmentBinding(request);
+  if (!binding) return json({ error: 'Sign in again to enroll a passkey.' }, 401);
+  const expectedChallenge = consumeChallengeFromRequest(request, 'registration', binding);
 
   if (!expectedChallenge) {
     return json({ error: 'Challenge expired or missing. Please try again.' }, 400, {
@@ -28,23 +33,10 @@ export const POST: APIRoute = async ({ request }) => {
     });
   }
 
-  // Authority note: this endpoint persists a login credential, but it can only
-  // run with a challenge tagged purpose='registration' - register-options
-  // mints those only AFTER a successful 2FA step-up burn, while the public
-  // auth-options route mints 'authentication' challenges that are rejected
-  // here (consumeChallenge deletes the entry either way). The challenge
-  // cookie is single-use and expires in minutes, so no separate TOTP check
-  // is needed here.
-
-  let body: RegistrationResponseJSON & { name?: string };
-  try {
-    body = await request.json();
-  } catch {
-    return json({ error: 'Invalid request body.' }, 400);
-  }
-  // request.json() parses JSON literals like `null` fine; the reads below
-  // need a real object.
-  if (body == null || typeof body !== 'object') {
+  // Registration challenges already carry the successful 2FA confirmation
+  // for this session. Authentication challenges cannot be used here.
+  const body = await readJsonWithinLimit<RegistrationResponseJSON & { name?: string }>(request, PASSKEY_BODY_LIMIT);
+  if (!body || typeof body !== 'object') {
     return json({ error: 'Invalid request body.' }, 400);
   }
 
@@ -72,9 +64,7 @@ export const POST: APIRoute = async ({ request }) => {
   }
 
   const { credential } = verification.registrationInfo;
-
-  const creds = getCredentials();
-  creds.push({
+  const newCredential: StoredCredential = {
     id: credential.id,
     publicKey: Buffer.from(credential.publicKey).toString('base64url'),
     counter: credential.counter,
@@ -89,8 +79,15 @@ export const POST: APIRoute = async ({ request }) => {
       (t): t is AuthenticatorTransport =>
         ['usb', 'nfc', 'ble', 'internal', 'hybrid'].includes(t),
     ),
+  };
+  const saved = withPrefsTransaction(() => {
+    if (getEnrollmentBinding(request) !== binding) return false;
+    saveCredentials([...getCredentials(), newCredential]);
+    return true;
   });
-  saveCredentials(creds);
+  if (!saved) return json({ error: 'Sign in again to enroll a passkey.' }, 401, {
+    'Set-Cookie': clearChallengeCookieHeader(),
+  });
 
   return json({ ok: true }, 200, {
     'Set-Cookie': clearChallengeCookieHeader(),

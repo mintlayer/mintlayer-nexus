@@ -102,42 +102,50 @@ function pbkdf2(
 }
 
 // ── Session token - HMAC-SHA256 ────────────────────────────────────────────────
-// Token format: "<timestamp_ms>.<version>.<hmac_sha256_hex>"
-// version is included in the HMAC payload so incrementing it invalidates all tokens.
-
-export function generateSessionToken(version: number = 0): string {
-  const secret = getSessionSecret();
-  const timestamp = Date.now().toString();
-  const payload = `${timestamp}.${version}`;
-  const hmac = crypto.createHmac('sha256', secret).update(payload).digest('hex');
-  return `${timestamp}.${version}.${hmac}`;
+// Token format: "<timestamp_ms>.<version>.<session_id>.<hmac_sha256_hex>".
+export function generateSessionToken(version = 0, sessionId = crypto.randomBytes(16).toString('hex')): string {
+  const payload = `${Date.now()}.${version}.${sessionId}`;
+  const signature = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('hex');
+  return `${payload}.${signature}`;
 }
 
-export function verifySessionToken(token: string, version: number = 0): boolean {
-  if (!token) return false;
-  let secret: string;
+export function getSessionId(token: string, version = 0): string | null {
+  const parts = token.split('.');
+  if (parts.length !== 3 && parts.length !== 4) return null;
+  const signature = parts.pop()!;
+  const [timestamp, tokenVersion, sessionId] = parts;
+  if (!/^\d+$/.test(timestamp) || tokenVersion !== String(version) || !/^[a-f0-9]{64}$/.test(signature)) return null;
+  if (sessionId !== undefined && !/^[a-f0-9]{32}$/.test(sessionId)) return null;
+  const age = Date.now() - Number(timestamp);
+  if (age < 0 || age > SESSION_MAX_AGE_MS) return null;
   try {
-    secret = getSessionSecret();
+    const expected = crypto.createHmac('sha256', getSessionSecret()).update(parts.join('.')).digest();
+    if (!crypto.timingSafeEqual(Buffer.from(signature, 'hex'), expected)) return null;
+    // A valid legacy cookie keeps a stable identity when renewed in the new format.
+    return sessionId ?? expected.subarray(0, 16).toString('hex');
+  } catch {
+    return null;
+  }
+}
+
+export function verifySessionToken(token: string, version = 0): boolean {
+  return getSessionId(token, version) !== null;
+}
+
+export function getRequestSessionId(request: Request, version: number): string | null {
+  const cookie = request.headers.get('cookie') ?? '';
+  const token = cookie.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE_NAME}=([^;]+)`))?.[1] ?? '';
+  return getSessionId(token, version);
+}
+
+export function setupCodeMatches(value: unknown): boolean {
+  if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value.trim())) return false;
+  try {
+    const expected = crypto.createHmac('sha256', getSessionSecret()).update('mintlayer-nexus:setup:v1').digest();
+    return crypto.timingSafeEqual(Buffer.from(value.trim(), 'hex'), expected);
   } catch {
     return false;
   }
-
-  const parts = token.split('.');
-  if (parts.length !== 3) return false;
-  const [timestamp, tokenVersion, receivedHmac] = parts;
-
-  const ts = parseInt(timestamp, 10);
-  if (isNaN(ts) || Date.now() - ts > SESSION_MAX_AGE_MS) return false;
-
-  if (parseInt(tokenVersion, 10) !== version) return false;
-
-  const payload = `${timestamp}.${tokenVersion}`;
-  const expectedHmac = crypto.createHmac('sha256', secret).update(payload).digest('hex');
-  if (receivedHmac.length !== expectedHmac.length) return false;
-  return crypto.timingSafeEqual(
-    Buffer.from(receivedHmac, 'utf8'),
-    Buffer.from(expectedHmac, 'utf8'),
-  );
 }
 
 // ── TOTP - RFC 6238 ────────────────────────────────────────────────────────────
