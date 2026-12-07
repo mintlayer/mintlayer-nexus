@@ -1,5 +1,6 @@
 import type { APIRoute } from 'astro';
-import { setPref, getStringPref } from '@/lib/prefs-db';
+import { getStringPref } from '@/lib/prefs-db';
+import { saveTelegramChannel } from '@/lib/telegram-controls';
 import { sendTelegramMessage } from '@/lib/telegram';
 import { json, LOGIN_BODY_LIMIT, readFormWithinLimit } from '@/lib/api-utils';
 import { requireStepUp } from '@/lib/step-up';
@@ -39,8 +40,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: stepUp.error }, stepUp.status);
   }
 
-  setPref('telegram.bot_token', effToken);
-  setPref('telegram.chat_id',   effChatId);
+  saveTelegramChannel(effToken, effChatId);
 
   if (test) {
     try {

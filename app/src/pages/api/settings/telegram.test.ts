@@ -2,7 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@/lib/prefs-db', () => ({
   setPref: vi.fn(),
+  deletePref: vi.fn(),
   getStringPref: vi.fn(() => ''),
+  withPrefsTransaction: (fn: () => unknown) => fn(),
 }));
 
 vi.mock('@/lib/telegram', () => ({

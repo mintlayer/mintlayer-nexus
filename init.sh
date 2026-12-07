@@ -1070,6 +1070,19 @@ COMPOSE_PROFILES_LINE=""
 # Build the full wallet-rpc-daemon command (avoids shell expansion tricks in docker-compose)
 WALLET_RPC_CMD="wallet-rpc-daemon ${NETWORK}"
 
+# Keep the Bitcoin storage key across re-runs, including when Bitcoin is disabled.
+BITCOIN_WALLET_SEED_KEY=""
+if [[ -f .env ]]; then
+  BITCOIN_WALLET_SEED_KEY=$(awk '/^BITCOIN_WALLET_SEED_KEY=/{sub(/^[^=]*=/, ""); print; exit}' .env)
+fi
+if [[ -z "$BITCOIN_WALLET_SEED_KEY" ]]; then
+  BITCOIN_WALLET_SEED_KEY=$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+fi
+if [[ ! "$BITCOIN_WALLET_SEED_KEY" =~ ^[a-fA-F0-9]{64}$ ]]; then
+  err "Invalid BITCOIN_WALLET_SEED_KEY in .env; restore the original key before continuing."
+  exit 1
+fi
+
 # .env holds SESSION_SECRET + RPC passwords: create it group/world-readonly
 # from the start (umask 077), and harden any pre-existing file too.
 if [[ -f .env ]]; then
@@ -1174,6 +1187,7 @@ BITCOIN_RPC_USERNAME=${BITCOIN_RPC_USERNAME}
 BITCOIN_RPC_PASSWORD=${BITCOIN_RPC_PASSWORD}
 BITCOIN_WALLET_HTTP_USERNAME=${BITCOIN_WALLET_HTTP_USERNAME}
 BITCOIN_WALLET_HTTP_PASSWORD=${BITCOIN_WALLET_HTTP_PASSWORD}
+BITCOIN_WALLET_SEED_KEY=${BITCOIN_WALLET_SEED_KEY}
 BITCOIN_TXINDEX=${BITCOIN_TXINDEX}
 BITCOIN_PRUNE=${BITCOIN_PRUNE}
 

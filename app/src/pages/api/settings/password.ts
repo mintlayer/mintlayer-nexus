@@ -24,7 +24,9 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: decision.error }, decision.httpStatus);
   }
 
-  applyPasswordChange(decision.newHash);
+  if (!applyPasswordChange(decision)) {
+    return json({ ok: false, error: 'Credentials or session changed. Sign in and try again.' }, 409);
+  }
   // The version bump just invalidated every session - including this one.
   // Tell fetch callers so they can redirect to /login instead of showing a
   // success banner that dies on the next click.

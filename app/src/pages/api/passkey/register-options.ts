@@ -3,6 +3,7 @@ import { generateRegistrationOptions } from '@simplewebauthn/server';
 import {
   getCredentials,
   createChallenge,
+  getEnrollmentBinding,
   getRpId,
   isValidRpId,
   makeChallengeCookieHeader,
@@ -29,6 +30,8 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   if (body === null) {
     return json({ error: 'Invalid request body.' }, 400);
   }
+  const binding = getEnrollmentBinding(request);
+  if (!binding) return json({ error: 'Sign in again to enroll a passkey.' }, 401);
   const stepUp = requireStepUp(totpCode, request, clientAddress);
   if (!stepUp.ok) {
     return json({ error: stepUp.error }, stepUp.status);
@@ -54,7 +57,8 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     },
   });
 
-  const token = createChallenge(options.challenge, 'registration');
+  if (getEnrollmentBinding(request) !== binding) return json({ error: 'Sign in again to enroll a passkey.' }, 401);
+  const token = createChallenge(options.challenge, 'registration', binding);
 
   return json(options, 200, {
     'Set-Cookie': makeChallengeCookieHeader(token),

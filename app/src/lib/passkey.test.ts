@@ -52,11 +52,13 @@ describe('saveCredentials', () => {
 // ── Challenge store ───────────────────────────────────────────────────────────
 
 describe('createChallenge / consumeChallenge', () => {
+  const binding = '4.session-a';
+
   it('stores a challenge and returns it on consume', () => {
-    const token = createChallenge('challenge-abc', 'registration');
+    const token = createChallenge('challenge-abc', 'registration', binding);
     expect(typeof token).toBe('string');
     expect(token.length).toBeGreaterThan(0);
-    const result = consumeChallenge(token, 'registration');
+    const result = consumeChallenge(token, 'registration', binding);
     expect(result).toBe('challenge-abc');
   });
 
@@ -65,18 +67,23 @@ describe('createChallenge / consumeChallenge', () => {
   });
 
   it('is single-use - second consume returns null', () => {
-    const token = createChallenge('one-time', 'registration');
-    consumeChallenge(token, 'registration');
-    expect(consumeChallenge(token, 'registration')).toBeNull();
+    const token = createChallenge('one-time', 'registration', binding);
+    expect(consumeChallenge(token, 'registration', binding)).toBe('one-time');
+    expect(consumeChallenge(token, 'registration', binding)).toBeNull();
   });
 
   it('returns null for expired challenge', () => {
     vi.useFakeTimers();
-    const token = createChallenge('expiring', 'registration');
+    const token = createChallenge('expiring', 'registration', binding);
     // Advance 6 minutes past the 5-minute TTL
     vi.advanceTimersByTime(6 * 60 * 1000);
-    expect(consumeChallenge(token, 'registration')).toBeNull();
+    expect(consumeChallenge(token, 'registration', binding)).toBeNull();
     vi.useRealTimers();
+  });
+
+  it.each(['4.session-b', '5.session-a', undefined])('requires the authorizing session and version (%s)', (other) => {
+    const token = createChallenge('bound-challenge', 'registration', binding);
+    expect(consumeChallenge(token, 'registration', other)).toBeNull();
   });
 
   it('generates unique tokens for different challenges', () => {

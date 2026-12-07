@@ -71,7 +71,10 @@ dev-env:
 	@if [ ! -f .env.dev ]; then \
 		cp env.dev.example .env.dev; \
 		secret=$$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'); \
+		chmod 600 .env.dev; \
 		printf 'SESSION_SECRET=%s\n' "$$secret" >> .env.dev; \
+		seed_key=$$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'); \
+		printf 'BITCOIN_WALLET_SEED_KEY=%s\n' "$$seed_key" >> .env.dev; \
 		printf 'ML_USER_ID=%s\nML_GROUP_ID=%s\n' "$$(id -u)" "$$(id -g)" >> .env.dev; \
 		printf 'PROJECT_DIR_HOST=%s\n' "$$PWD" >> .env.dev; \
 		printf 'ENV_FILE_HOST=%s/.env.dev\n' "$$PWD" >> .env.dev; \

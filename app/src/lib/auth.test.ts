@@ -79,11 +79,23 @@ describe('generateSessionToken / verifySessionToken', () => {
     vi.restoreAllMocks();
   });
 
-  it('generates a token matching <timestamp>.<version>.<64-hex> format', async () => {
+  it('generates a token containing a signed session ID', async () => {
     vi.resetModules();
     const { generateSessionToken } = await import('@/lib/auth');
     const token = generateSessionToken();
-    expect(token).toMatch(/^\d+\.\d+\.[0-9a-f]{64}$/);
+    expect(token).toMatch(/^\d+\.\d+\.[0-9a-f]{32}\.[0-9a-f]{64}$/);
+  });
+
+  it('preserves identity during renewal and separates logins even at the same time', async () => {
+    const { generateSessionToken, getSessionId } = await import('@/lib/auth');
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const id = getSessionId(generateSessionToken(2), 2);
+    expect(id).not.toBeNull();
+    expect(getSessionId(generateSessionToken(2), 2)).not.toBe(id);
+    vi.spyOn(Date, 'now').mockReturnValue(1_001_000);
+    const renewed = generateSessionToken(2, id!);
+    expect(getSessionId(renewed, 2)).toBe(id);
+    expect(getSessionId(renewed, 3)).toBeNull();
   });
 
   it('throws when SESSION_SECRET is missing', async () => {

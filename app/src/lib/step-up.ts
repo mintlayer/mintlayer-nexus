@@ -113,7 +113,7 @@ export function verifyAndBurnTotpCode(
  * @param totpCode 6-digit code from the client (empty string if not supplied)
  */
 export function requireStepUp(
-  totpCode: string,
+  totpCode: unknown,
   request: Request,
   clientAddress?: string,
 ): StepUpResult {

@@ -5,7 +5,7 @@
  * entry points stay in lockstep.
  */
 import { verifyPassword, hashPassword } from '@/lib/auth';
-import { getStringPref, getPref, setPref } from '@/lib/prefs-db';
+import { getStringPref, getPref, setPref, withPrefsTransaction } from '@/lib/prefs-db';
 
 export interface PasswordChangeInput {
   currentPassword: string;
@@ -13,8 +13,15 @@ export interface PasswordChangeInput {
   confirmPassword: string;
 }
 
+interface VerifiedPasswordChange {
+  ok: true;
+  newHash: string;
+  previousHash: string;
+  version: number;
+}
+
 export type PasswordChangeDecision =
-  | { ok: true; newHash: string }
+  | VerifiedPasswordChange
   | { ok: false; error: string; httpStatus: number };
 
 // ── Failed current-password throttle ────────────────────────────────────────
@@ -82,6 +89,7 @@ export async function resolvePasswordChange(
     };
   }
 
+  const version = getPref<number>('auth.session_version') ?? 0;
   const storedHash = getStringPref('auth.password_hash');
   if (!storedHash) {
     return { ok: false, error: 'Password not configured', httpStatus: 400 };
@@ -102,15 +110,19 @@ export async function resolvePasswordChange(
     return { ok: false, error: 'New passwords do not match', httpStatus: 400 };
   }
 
-  return { ok: true, newHash: await hashPassword(input.newPassword) };
+  return { ok: true, newHash: await hashPassword(input.newPassword), previousHash: storedHash, version };
 }
 
 /**
  * Persist a resolved password change: store the new hash and bump the session
  * version so every existing session token is invalidated.
  */
-export function applyPasswordChange(newHash: string): void {
-  setPref('auth.password_hash', newHash);
-  const currentVersion = getPref<number>('auth.session_version') ?? 0;
-  setPref('auth.session_version', currentVersion + 1);
+export function applyPasswordChange(change: VerifiedPasswordChange): boolean {
+  return withPrefsTransaction(() => {
+    const currentVersion = getPref<number>('auth.session_version') ?? 0;
+    if (currentVersion !== change.version || getStringPref('auth.password_hash') !== change.previousHash) return false;
+    setPref('auth.password_hash', change.newHash);
+    setPref('auth.session_version', currentVersion + 1);
+    return true;
+  });
 }

@@ -1,6 +1,9 @@
 ---
 import ManagementLayout from '@/layouts/ManagementLayout.astro';
-import { showAddresses, newAddress, sweepSpendable, isWalletNotOpenError, WalletRpcError, type AddressEntry, type SweepResult } from '@/lib/wallet-rpc';
+import { showAddresses, newAddress, isWalletNotOpenError, WalletRpcError, type AddressEntry, type SweepResult } from '@/lib/wallet-rpc';
+import { consolidateWallet } from '@/lib/consolidate-wallet';
+import { readFormWithinLimit, LOGIN_BODY_LIMIT } from '@/lib/api-utils';
+import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 
 let addresses: AddressEntry[] = [];
 let error: string | null = null;
@@ -9,11 +12,10 @@ let newAddrError: string | null = null;
 let sweepResult: SweepResult | null = null;
 let sweepTxCount = 0;
 
-const SWEEP_BATCH = 20;
-
 // Handle form submissions
 if (Astro.request.method === 'POST') {
-  const form = await Astro.request.formData();
+  const form = await readFormWithinLimit(Astro.request, LOGIN_BODY_LIMIT);
+  if (!form) return new Response('Invalid form submission.', { status: 400 });
   const action = form.get('action');
   if (action === 'new_address') {
     try {
@@ -23,23 +25,11 @@ if (Astro.request.method === 'POST') {
       newAddrError = (err as Error).message;
     }
   } else if (action === 'consolidate') {
-    try {
-      const allAddrs = await showAddresses(0, true);
-      const funded = allAddrs.filter(a => a.coins.decimal !== '0').map(a => a.address);
-      const dest = await newAddress(0);
-      newAddrResult = dest.address;
-      if (funded.length === 0) {
-        sweepResult = await sweepSpendable(dest.address, [], 0);
-        sweepTxCount = 1;
-      } else {
-        for (let i = 0; i < funded.length; i += SWEEP_BATCH) {
-          sweepResult = await sweepSpendable(dest.address, funded.slice(i, i + SWEEP_BATCH), 0);
-          sweepTxCount++;
-        }
-      }
-    } catch (err) {
-      newAddrError = err instanceof WalletRpcError ? err.message : (err as Error).message;
-    }
+    const result = await consolidateWallet(form.get('totp_code'), Astro.request, Astro.clientAddress);
+    newAddrResult = result.last ? result.destination : null;
+    sweepResult = result.last;
+    sweepTxCount = result.count;
+    newAddrError = result.error;
   }
 }
 
@@ -60,12 +50,13 @@ try {
 
     <div class="flex items-center gap-2">
       <!-- Consolidate button -->
-      <form method="POST">
+      <form method="POST" class="space-y-2">
         <input type="hidden" name="action" value="consolidate" />
+        <AuthenticatorCode id="consolidate-addresses-code" />
         <button
           type="submit"
           class="rounded-lg bg-gray-700 hover:bg-gray-600 px-4 py-2 text-sm text-white font-medium transition-colors"
-          title="Sweep all UTXOs into a single new address"
+          title="Combine funded addresses into one new address; network fees apply"
         >
           Consolidate
         </button>
@@ -87,7 +78,7 @@ try {
   {sweepResult && newAddrResult && (
     <div class="rounded-lg border border-mint-700 bg-mint-900/30 p-4 mb-5 space-y-1">
       <p class="text-xs text-mint-400 uppercase tracking-wider">
-        Consolidation submitted{sweepTxCount > 1 ? ` · ${sweepTxCount} transactions` : ''}
+        {newAddrError ? 'Consolidation partially submitted' : 'Consolidation submitted'} · {sweepTxCount} {sweepTxCount === 1 ? 'transaction' : 'transactions'}
       </p>
       <p class="text-xs text-gray-400">Destination: <span class="font-mono text-gray-300 break-all">{newAddrResult}</span></p>
       <p class="text-xs text-gray-400">Last tx: <span class="font-mono text-gray-300 break-all">{sweepResult.tx_id}</span></p>

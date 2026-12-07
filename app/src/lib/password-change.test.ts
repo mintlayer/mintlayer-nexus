@@ -8,6 +8,7 @@ vi.mock('@/lib/prefs-db', () => ({
   getStringPref: vi.fn(),
   getPref: vi.fn(),
   setPref: vi.fn(),
+  withPrefsTransaction: (fn: () => unknown) => fn(),
 }));
 
 import {
@@ -29,6 +30,7 @@ beforeEach(() => {
   mockHash.mockReset();
   mockGetStringPref.mockReset();
   mockGetPref.mockReset();
+  vi.mocked(setPref).mockReset();
   resetPasswordChangeThrottle();
 });
 
@@ -40,7 +42,7 @@ describe('resolvePasswordChange', () => {
     mockVerify.mockResolvedValue(true);
     mockHash.mockResolvedValue('new-hash');
     const d = await resolvePasswordChange(valid);
-    expect(d).toEqual({ ok: true, newHash: 'new-hash' });
+    expect(d).toEqual({ ok: true, newHash: 'new-hash', previousHash: 'stored-hash', version: 0 });
   });
 
   it('rejects when no password is configured (400)', async () => {
@@ -114,16 +116,26 @@ describe('resolvePasswordChange', () => {
 });
 
 describe('applyPasswordChange', () => {
+  const change = { ok: true as const, newHash: 'new-hash', previousHash: 'stored-hash', version: 2 };
   it('stores the new hash and bumps the session version', () => {
     mockGetPref.mockReturnValue(2);
-    applyPasswordChange('new-hash');
+    mockGetStringPref.mockReturnValue('stored-hash');
+    expect(applyPasswordChange(change)).toBe(true);
     expect(setPref).toHaveBeenCalledWith('auth.password_hash', 'new-hash');
     expect(setPref).toHaveBeenCalledWith('auth.session_version', 3);
   });
 
   it('treats a missing session version as 0', () => {
-    mockGetPref.mockReturnValue(undefined);
-    applyPasswordChange('new-hash');
+    mockGetPref.mockReturnValue(null);
+    mockGetStringPref.mockReturnValue('stored-hash');
+    expect(applyPasswordChange({ ...change, version: 0 })).toBe(true);
     expect(setPref).toHaveBeenCalledWith('auth.session_version', 1);
+  });
+
+  it('does not overwrite credentials changed during password verification', () => {
+    mockGetPref.mockReturnValue(3);
+    mockGetStringPref.mockReturnValue('changed-hash');
+    expect(applyPasswordChange(change)).toBe(false);
+    expect(setPref).not.toHaveBeenCalled();
   });
 });

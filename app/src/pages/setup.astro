@@ -1,8 +1,9 @@
 ---
 import Layout from '@/layouts/Layout.astro';
 import { UPLOAD_BODY_LIMIT, readFormWithinLimit } from '@/lib/api-utils';
-import { checkBootstrapRateLimit, recordBootstrapAttempt, getClientAddress } from '@/lib/auth';
-import { openWallet, createWallet, recoverWallet } from '@/lib/wallet-rpc';
+import { requireStepUp } from '@/lib/step-up';
+import { openWallet, createWallet, recoverWallet, walletInfo, isWalletNotOpenError } from '@/lib/wallet-rpc';
+import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import { isBitcoinEnabled, createBitcoinWalletFromSeedWithRetry } from '@/lib/bitcoin-wallet';
 import SeedBackupStep from '@/components/SeedBackupStep';
 import { createRequire } from 'node:module';
@@ -38,8 +39,7 @@ type SetupResult =
   | { action: 'error'; message: string }
   | { action: 'create_success'; mnemonic: string; walletPath: string; btcNote?: string }
   | { action: 'import_success'; btcNote?: string }
-  | { action: 'upload_success' }
-  | { action: 'upload_confirm_needed' };
+  | { action: 'upload_success' };
 
 let result: SetupResult = { action: 'none' };
 
@@ -80,9 +80,8 @@ async function initBtcWalletFromSeed(
 function friendlyWalletError(message: string): string {
   if (/already open/i.test(message)) {
     return (
-      'A wallet file is already open - this usually means the button was clicked twice and the wallet WAS created. ' +
-      'Its seed phrase was shown only once and is not recoverable from this screen. ' +
-      'If you did not save it, stop the stack and delete mintlayer-data/mintlayer.wallet* plus bitcoin-wallet-data/* on the host, then run setup again.'
+      'A wallet is already open. Check its status before trying again. ' +
+      'If this was a new wallet and you missed the backup screen, do not delete any wallet files.'
     );
   }
   return message;
@@ -96,16 +95,11 @@ if (Astro.request.method === 'POST') {
   if (!form) {
     result = { action: 'error', message: 'Invalid form submission — please try again.' };
   } else {
-  // Every branch below runs key derivation or wallet RPC for an
-  // unauthenticated visitor: gate the whole handler behind the bootstrap
-  // limiter (step 1 of /login uses the same counter) so a fresh install
-  // cannot be turned into a free KDF farm before the owner finishes setup.
-  const setupKey = getClientAddress(Astro.request, Astro.clientAddress as string | undefined);
-  if (!checkBootstrapRateLimit(setupKey)) {
-    result = { action: 'error', message: 'Too many setup attempts. Try again later.' };
+  const step = requireStepUp(form.get('totp_code'), Astro.request, Astro.clientAddress);
+  if (!step.ok) {
+    result = { action: 'error', message: step.error };
   } else {
-  recordBootstrapAttempt(setupKey);
-  const action = form.get('action') as string;
+  const action = form.get('action');
 
   // ── Create new wallet (generate seed) ──────────────────────────────────────
   if (action === 'create') {
@@ -155,9 +149,8 @@ if (Astro.request.method === 'POST') {
 
   // ── Upload existing wallet file ─────────────────────────────────────────────
   } else if (action === 'upload') {
-    const fileField       = form.get('wallet_file');
-    const password        = form.get('password')?.toString().trim() || undefined;
-    const confirmOverwrite = form.get('confirm_overwrite') === 'yes';
+    const fileField = form.get('wallet_file');
+    const password  = form.get('password')?.toString().trim() || undefined;
 
     if (!(fileField instanceof File) || fileField.size === 0) {
       result = { action: 'error', message: 'Please select a wallet file.' };
@@ -165,36 +158,31 @@ if (Astro.request.method === 'POST') {
       result = { action: 'error', message: 'Wallet file too large (max 50 MB).' };
     } else {
       try {
-        const destPath   = '/app/uploads/mintlayer.wallet';
-        const daemonPath = '/home/mintlayer/uploads/mintlayer.wallet';
-        const { access } = await import('node:fs/promises');
-
-        let walletExists = false;
-        try { await access(destPath); walletExists = true; } catch {}
-
-        if (walletExists && !confirmOverwrite) {
-          result = { action: 'upload_confirm_needed' };
-        } else {
-          // Write to a temp name and rename into place: a concurrent or
-          // racing POST otherwise opens a window where openWallet runs
-          // against a half-written file, and the fixed path lets a peer
-          // plant bytes between the check and the open.
-          const { writeFile, rename, access, unlink } = await import('node:fs/promises');
-          // randomUUID (not Date.now()): two POSTs in the same millisecond
-          // would otherwise share a temp name and clobber each other.
-          const tmpPath = `${destPath}.${crypto.randomUUID()}.tmp`;
+        const active = await walletInfo().then(() => true).catch((err: unknown) => {
+          if (isWalletNotOpenError(err)) return false;
+          throw err;
+        });
+        if (active) throw new Error('Close the current wallet before opening a backup.');
+        const fileName = `upload-${crypto.randomUUID()}.wallet`;
+        const dest = `/app/uploads/${fileName}`;
+        const { open, unlink } = await import('node:fs/promises');
+        const bytes = Buffer.from(await fileField.arrayBuffer());
+        const handle = await open(dest, 'wx', 0o600);
+        try {
           try {
-            await writeFile(tmpPath, Buffer.from(await fileField.arrayBuffer()));
-            await rename(tmpPath, destPath);
-          } catch (e) {
-            // An aborted write must not leak orphan .tmp files in the
-            // uploads dir (the rename succeeded case consumed it already).
-            await unlink(tmpPath).catch(() => {});
-            throw e;
+            await handle.writeFile(bytes);
+            await handle.sync();
+          } finally {
+            await handle.close();
           }
-          await openWallet(daemonPath, password);
-          result = { action: 'upload_success' };
+        } catch (err) {
+          await unlink(dest).catch(() => {});
+          throw err;
         }
+        // Keep this copy once handed to the daemon: a timeout does not mean
+        // the daemon failed to open it. No upload replaces an existing file.
+        await openWallet(`/home/mintlayer/uploads/${fileName}`, password);
+        result = { action: 'upload_success' };
       } catch (err) {
         result = { action: 'error', message: friendlyWalletError((err as Error).message) };
       }
@@ -282,6 +270,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             onsubmit="if (this.dataset.submitted === '1') { event.preventDefault(); return false; } this.dataset.submitted = '1'; const b = this.querySelector('button[type=submit]'); if (b) b.disabled = true;"
           >
             <input type="hidden" name="action" value="create" />
+            <AuthenticatorCode id="create-wallet-code" />
 
             {/* Password - required by default */}
             <div id="create-pw-section" class="space-y-3">
@@ -392,6 +381,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             onsubmit="if (this.dataset.submitted === '1') { event.preventDefault(); return false; } this.dataset.submitted = '1'; const b = this.querySelector('button[type=submit]'); if (b) b.disabled = true;"
           >
             <input type="hidden" name="action" value="import" />
+            <AuthenticatorCode id="import-wallet-code" />
 
             <div>
               <label for="import-mnemonic" class="block text-xs text-gray-400 mb-1">Seed phrase</label>
@@ -483,9 +473,10 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
         <form method="POST" enctype="multipart/form-data" class="px-6 py-5 space-y-4">
           <input type="hidden" name="action" value="upload" />
+          <AuthenticatorCode id="upload-wallet-code" />
 
           <p class="text-xs text-gray-500">
-            Upload a wallet binary exported from another Mintlayer client.
+            Open a separate copy of a Mintlayer wallet backup. Existing wallet files are not replaced.
           </p>
 
           <div>
@@ -513,22 +504,6 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               class="w-full rounded-lg bg-gray-800 border border-gray-700 text-gray-100 placeholder:text-gray-600
                      px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-mint-600"
             />
-          </div>
-
-          <div id="overwrite-section" class="hidden rounded-lg border border-yellow-700/50 bg-yellow-900/10 px-3 py-3 space-y-2">
-            <p class="text-xs text-yellow-400">
-              A wallet file already exists. Uploading will permanently replace it.
-            </p>
-            <label class="flex items-start gap-2 cursor-pointer">
-              <input
-                id="confirm-overwrite-cb"
-                name="confirm_overwrite"
-                type="checkbox"
-                value="yes"
-                class="accent-yellow-500 w-4 h-4 mt-0.5 shrink-0"
-              />
-              <span class="text-xs text-yellow-300">I understand - overwrite the existing wallet file</span>
-            </label>
           </div>
 
           <div class="flex items-center justify-end gap-3 pt-1">
@@ -581,35 +556,10 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
         // ── Upload modal ──────────────────────────────────────────────────────
         const uploadModal = document.getElementById('upload-modal') as HTMLDialogElement | null;
-        const overwriteSection = document.getElementById('overwrite-section');
-        const confirmCb = document.getElementById('confirm-overwrite-cb') as HTMLInputElement | null;
-
         uploadModal?.addEventListener('click', function (e) {
           if (e.target === this) (this as HTMLDialogElement).close();
         });
-
-        // Validate overwrite checkbox before submit
-        uploadModal?.querySelector('form')?.addEventListener('submit', function (e) {
-          if (overwriteSection && !overwriteSection.classList.contains('hidden')) {
-            if (confirmCb && !confirmCb.checked) {
-              e.preventDefault();
-              confirmCb.setCustomValidity('Please confirm you want to overwrite the existing wallet file.');
-              confirmCb.reportValidity();
-            } else if (confirmCb) {
-              confirmCb.setCustomValidity('');
-            }
-          }
-        });
       </script>
-
-      {result.action === 'upload_confirm_needed' && (
-        <script>
-          const modal = document.getElementById('upload-modal') as HTMLDialogElement | null;
-          const section = document.getElementById('overwrite-section');
-          modal?.showModal();
-          section?.classList.remove('hidden');
-        </script>
-      )}
     </>
   )}
 

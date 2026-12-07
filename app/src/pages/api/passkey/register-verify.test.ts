@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+vi.mock('@/lib/prefs-db', () => ({ withPrefsTransaction: (fn: () => unknown) => fn() }));
+
 vi.mock('@simplewebauthn/server', () => ({
   verifyRegistrationResponse: vi.fn(),
 }));
@@ -8,6 +10,7 @@ vi.mock('@/lib/passkey', () => ({
   getCredentials: vi.fn(),
   saveCredentials: vi.fn(),
   consumeChallengeFromRequest: vi.fn(),
+  getEnrollmentBinding: vi.fn(),
   getRpId: vi.fn(),
   getOrigin: vi.fn(),
   isValidRpId: vi.fn(),
@@ -17,7 +20,7 @@ vi.mock('@/lib/passkey', () => ({
 
 import { POST } from '@/pages/api/passkey/register-verify';
 import { verifyRegistrationResponse } from '@simplewebauthn/server';
-import { getCredentials, saveCredentials, consumeChallengeFromRequest, getRpId, getOrigin, isValidRpId, clearChallengeCookieHeader } from '@/lib/passkey';
+import { getCredentials, saveCredentials, consumeChallengeFromRequest, getEnrollmentBinding, getRpId, getOrigin, isValidRpId, clearChallengeCookieHeader } from '@/lib/passkey';
 
 const MOCK_CRED = { id: 'newcred', publicKey: new Uint8Array([1, 2, 3]), counter: 0 };
 
@@ -37,6 +40,7 @@ beforeEach(() => {
   vi.mocked(getOrigin).mockReturnValue('http://localhost:4321');
   vi.mocked(isValidRpId).mockReturnValue(true);
   vi.mocked(consumeChallengeFromRequest).mockReturnValue('expected-challenge');
+  vi.mocked(getEnrollmentBinding).mockReturnValue('1.test-session');
   vi.mocked(getCredentials).mockReturnValue([]);
   vi.mocked(saveCredentials).mockReturnValue(undefined);
   vi.mocked(clearChallengeCookieHeader).mockReturnValue('pk_chal=; Max-Age=0');
@@ -76,6 +80,13 @@ describe('POST /api/passkey/register-verify', () => {
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.error).toContain('Challenge');
+  });
+
+  it('does not persist a passkey after the authorizing session is revoked', async () => {
+    vi.mocked(getEnrollmentBinding).mockReturnValueOnce('1.test-session').mockReturnValueOnce(null);
+    const res = await POST(makeCtx({ id: 'newcred' }));
+    expect(res.status).toBe(401);
+    expect(saveCredentials).not.toHaveBeenCalled();
   });
 
   it('returns 400 when verification is not verified', async () => {

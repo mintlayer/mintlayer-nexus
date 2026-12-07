@@ -500,6 +500,7 @@ services:
       BITCOIN_RPC_PASSWORD: "${BITCOIN_RPC_PASSWORD}"
       WALLET_HTTP_USERNAME: "${BITCOIN_WALLET_HTTP_USERNAME}"
       WALLET_HTTP_PASSWORD: "${BITCOIN_WALLET_HTTP_PASSWORD}"
+      BITCOIN_WALLET_SEED_KEY: "${BITCOIN_WALLET_SEED_KEY:-}"
       DATA_DIR: "/data"
       RUST_LOG: "${RUST_LOG:-info}"
     profiles:
@@ -1283,6 +1284,19 @@ ENABLE_HTTPS=$([ "$HTTPS_SETUP" == "yes" ] && echo "true" || echo "false")
 
 WALLET_RPC_CMD="wallet-rpc-daemon ${NETWORK}"
 
+# Keep the Bitcoin storage key when re-running the installer.
+BITCOIN_WALLET_SEED_KEY=""
+if [[ -f .env ]]; then
+  BITCOIN_WALLET_SEED_KEY=$(awk '/^BITCOIN_WALLET_SEED_KEY=/{sub(/^[^=]*=/, ""); print; exit}' .env)
+fi
+if [[ -z "$BITCOIN_WALLET_SEED_KEY" ]]; then
+  BITCOIN_WALLET_SEED_KEY=$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+fi
+if [[ ! "$BITCOIN_WALLET_SEED_KEY" =~ ^[a-fA-F0-9]{64}$ ]]; then
+  err "Invalid BITCOIN_WALLET_SEED_KEY in .env; restore the original key before continuing."
+  exit 1
+fi
+
 # .env holds SESSION_SECRET + RPC passwords: create it group/world-readonly
 # from the start (umask 077), and harden any pre-existing file too.
 if [[ -f .env ]]; then
@@ -1351,6 +1365,7 @@ BITCOIN_RPC_USERNAME=bitcoin_user
 BITCOIN_RPC_PASSWORD=
 BITCOIN_WALLET_HTTP_USERNAME=
 BITCOIN_WALLET_HTTP_PASSWORD=
+BITCOIN_WALLET_SEED_KEY=${BITCOIN_WALLET_SEED_KEY}
 BITCOIN_TXINDEX=1
 BITCOIN_PRUNE=0
 BITCOIN_EXPLORER_URL=

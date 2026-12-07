@@ -10,6 +10,7 @@ vi.mock('@/lib/prefs-db', () => ({
   getStringPref: vi.fn(),
   getPref: vi.fn(),
   setPref: vi.fn(),
+  withPrefsTransaction: (fn: () => unknown) => fn(),
 }));
 
 import { POST } from '@/pages/api/settings/password';

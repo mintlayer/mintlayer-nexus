@@ -62,21 +62,16 @@ fi
 #    embed auth.session_version. The COALESCE falls back to '1' (NOT '0'):
 #    tokens are minted with version 0 by default, so bumping an absent row to
 #    0 would be a no-op - '1' invalidates every existing session.
-DB_OK=false
-printf "INSERT OR REPLACE INTO prefs (key, value) VALUES ('auth.password_hash', '\"%s\"');\n" "$HASH" \
-  | docker run --rm -i -v "$PREFS_DIR:/prefs" alpine \
-      sh -c 'apk add -q --no-progress sqlite >/dev/null 2>&1 && sqlite3 /prefs/mintlayer_prefs.sqlite && chmod 600 /prefs/mintlayer_prefs.sqlite' \
-  && DB_OK=true
-
-if ! $DB_OK; then
-  echo "Error: failed to update the prefs database - the password has NOT been changed." >&2
+if ! {
+  printf 'BEGIN IMMEDIATE;\n'
+  printf "INSERT OR REPLACE INTO prefs (key, value) VALUES ('auth.password_hash', '\"%s\"');\n" "$HASH"
+  printf "INSERT OR REPLACE INTO prefs (key, value) VALUES ('auth.session_version', COALESCE((SELECT CAST(CAST(value AS INTEGER) + 1 AS TEXT) FROM prefs WHERE key = 'auth.session_version'), '1'));\n"
+  printf 'COMMIT;\n'
+} | docker run --rm -i -v "$PREFS_DIR:/prefs" alpine \
+    sh -c 'apk add -q --no-progress sqlite >/dev/null 2>&1 && chmod 600 /prefs/mintlayer_prefs.sqlite && sqlite3 -bail /prefs/mintlayer_prefs.sqlite'; then
+  echo "Error: failed to confirm the password update and session reset." >&2
   exit 1
 fi
-
-printf "INSERT OR REPLACE INTO prefs (key, value) VALUES ('auth.session_version', COALESCE((SELECT CAST(CAST(value AS INTEGER) + 1 AS TEXT) FROM prefs WHERE key = 'auth.session_version'), '1'));\n" \
-  | docker run --rm -i -v "$PREFS_DIR:/prefs" alpine \
-      sh -c 'apk add -q --no-progress sqlite >/dev/null 2>&1 && sqlite3 /prefs/mintlayer_prefs.sqlite && chmod 600 /prefs/mintlayer_prefs.sqlite' \
-  || { echo "Error: failed to revoke existing sessions (session_version bump)." >&2; exit 1; }
 
 # The helper containers run as root; re-tighten ownership to the invoking
 # user (same pattern as init.sh) so the app user keeps write access.

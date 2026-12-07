@@ -123,10 +123,17 @@ Services started:
 
 **4. Create your wallet**
 
-Open <http://localhost:4321/setup> and use the **Create new wallet** form.
+Open <http://localhost:4321/setup> and sign in before creating or restoring a wallet.
+If your installer did not provision a login, run the following on the Docker host
+for the setup code. For `make dev`, use the same Compose files and `--env-file .env.dev`.
 
-- Use `/home/mintlayer/my_wallet` as the path - it appears as `./mintlayer-data/my_wallet` on the host
-- Write down the mnemonic shown - it will not be displayed again
+```bash
+docker compose exec -T web-gui node -e 'process.stdout.write(require("node:crypto").createHmac("sha256", process.env.SESSION_SECRET).update("mintlayer-nexus:setup:v1").digest("hex") + "\n")'
+```
+
+Enter the code on the first-time login screen, then enroll your authenticator.
+Keep the setup code private. After signing in, use **Create new wallet** and
+write down the mnemonic shown; it will not be displayed again.
 
 After creating your wallet at <http://localhost:4321/setup>, the dashboard at <http://localhost:4321> will show your balance and sync status.
 
@@ -257,6 +264,18 @@ How it works:
 - Mainnet chain data is roughly **700 GB** with the default `txindex=1`. The first sync can
   take days. Use `BITCOIN_NETWORK=testnet` (or `regtest`) to try it out cheaply.
 - The BTC wallet is a **hot wallet** - keep only spending amounts on it.
+- The Bitcoin sidecar uses `BITCOIN_WALLET_SEED_KEY` to protect its on-disk seed.
+  New installations generate this key. On an existing or manual installation
+  with no key set, generate a 64-character hex value (`openssl rand -hex 32`),
+  add it to the protected `.env`, and recreate `bdk-wallet` with the updated
+  Compose file. The sidecar upgrades existing seed storage after it opens the
+  wallet successfully. Confirm the upgrade in the sidecar log and check that
+  the wallet opens after a restart. Existing wallets remain usable until the key
+  is configured; new wallets require it.
+  Keep an independent mnemonic backup and a secure copy of the key, separate
+  from the wallet-data backup. Do not regenerate an existing key. The upgrade
+  does not change old backups or snapshots, and an older sidecar cannot open
+  the upgraded seed file.
 - **Storage modes** - `./init.sh` asks; the default is pruned:
   - **Full** (`BITCOIN_PRUNE=0`, `BITCOIN_TXINDEX=1`, ~700 GB): complete history - restoring
     any old seed rescans everything.

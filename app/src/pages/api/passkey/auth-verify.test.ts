@@ -24,6 +24,7 @@ vi.mock('@/lib/auth', () => ({
 
 vi.mock('@/lib/prefs-db', () => ({
   getPref: vi.fn(() => 0),
+  withPrefsTransaction: (fn: () => unknown) => fn(),
 }));
 
 import { POST } from '@/pages/api/passkey/auth-verify';
@@ -45,6 +46,8 @@ function makeCtx(body: unknown, cookie = 'pk_chal=validtoken') {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(getPref).mockReturnValue(0);
   vi.mocked(getRpId).mockReturnValue('localhost');
   vi.mocked(getOrigin).mockReturnValue('http://localhost:4321');
   vi.mocked(isValidRpId).mockReturnValue(true);
@@ -71,11 +74,26 @@ describe('POST /api/passkey/auth-verify', () => {
   });
 
   it('issues the session token at the current DB session_version', async () => {
-    vi.mocked(getPref).mockReturnValueOnce(7 as never);
+    vi.mocked(getPref).mockReturnValue(7);
     await POST(makeCtx({ id: 'cred1', type: 'public-key' }));
     // Regression guard: must use the stored version, not a hardcoded 0, or the
     // token is rejected by middleware after any password change.
     expect(generateSessionToken).toHaveBeenCalledWith(7);
+  });
+
+  it('does not issue a session when revocation occurs during verification', async () => {
+    vi.mocked(getPref).mockReturnValueOnce(7).mockReturnValueOnce(8);
+    const res = await POST(makeCtx({ id: 'cred1' }));
+    expect(res.status).toBe(401);
+    expect(saveCredentials).not.toHaveBeenCalled();
+    expect(generateSessionToken).not.toHaveBeenCalled();
+  });
+
+  it('does not restore a passkey removed during verification', async () => {
+    vi.mocked(getCredentials).mockReturnValueOnce([STORED_CRED]).mockReturnValueOnce([]);
+    const res = await POST(makeCtx({ id: 'cred1' }));
+    expect(res.status).toBe(401);
+    expect(saveCredentials).not.toHaveBeenCalled();
   });
 
   it('returns 400 when RP ID is an IP', async () => {

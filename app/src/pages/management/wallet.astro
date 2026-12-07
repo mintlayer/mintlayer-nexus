@@ -16,7 +16,8 @@ import {
   type SeedPhraseResult,
 } from '@/lib/wallet-rpc';
 import { recoverThenSwapWallet } from '@/lib/wallet-recovery';
-import { verifyAndBurnTotpCode } from '@/lib/step-up';
+import { requireStepUp, verifyAndBurnTotpCode } from '@/lib/step-up';
+import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import { isPasswordChangeThrottled, recordThrottledFailure } from '@/lib/password-change';
 import { getClientAddress } from '@/lib/auth';
 import { getStringPref, getPref, setPref } from '@/lib/prefs-db';
@@ -163,10 +164,15 @@ if (Astro.request.method === 'POST') {
         actionSuccess = `Lookahead size set to ${parsed}.`;
       }
     } else if (action === 'close_wallet') {
-      await walletClose();
-      info = null;
-      sessionState = 'closed';
-      actionSuccess = 'Wallet closed.';
+      const step = requireStepUp(form.get('totp_code'), Astro.request, Astro.clientAddress);
+      if (!step.ok) {
+        actionError = step.error;
+      } else {
+        await walletClose();
+        info = null;
+        sessionState = 'closed';
+        actionSuccess = 'Wallet closed.';
+      }
     } else if (action === 'reopen_wallet') {
       await openWallet(WALLET_RPC_PATH);
       info = await walletInfo().catch(() => null);
@@ -432,16 +438,12 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           Anyone who asks for your wallet file is attempting to steal your funds.
         </p>
       </div>
-      <a
-        href="/api/wallet-download"
-        class="inline-flex items-center gap-2 rounded-lg bg-gray-700 hover:bg-gray-600 px-4 py-2 text-sm font-medium text-gray-100 transition-colors"
-        download
-      >
-        <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-        </svg>
-        Download backup
-      </a>
+      <form method="POST" action="/api/wallet-download" class="space-y-3">
+        <AuthenticatorCode id="wallet-download-code" />
+        <button type="submit" class="rounded-lg bg-gray-700 hover:bg-gray-600 px-4 py-2 text-sm font-medium text-gray-100 transition-colors">
+          Download backup
+        </button>
+      </form>
     </div>
     )}
 
@@ -469,8 +471,9 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       </p>
       <div class="flex gap-2 flex-wrap">
         {sessionState !== 'closed' && (
-          <form method="POST">
+          <form method="POST" class="space-y-3">
             <input type="hidden" name="action" value="close_wallet" />
+            <AuthenticatorCode id="wallet-close-code" />
             <button
               type="submit"
               class="rounded-lg bg-gray-700 hover:bg-gray-600 px-4 py-2 text-sm text-white font-medium transition-colors"

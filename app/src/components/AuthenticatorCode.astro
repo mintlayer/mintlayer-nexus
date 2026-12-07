@@ -1,0 +1,15 @@
+---
+interface Props {
+  id: string;
+  required?: boolean;
+}
+const { id, required = true } = Astro.props;
+---
+<label for={id} class="block text-xs text-gray-400">
+  Authenticator code
+  <input
+    id={id} name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code"
+    pattern="[0-9]{6}" maxlength="6" required={required}
+    class="mt-1 block w-32 rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 font-mono text-sm text-gray-100"
+  />
+</label>
