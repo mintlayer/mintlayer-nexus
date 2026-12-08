@@ -65,6 +65,12 @@ Download the package for your system from the [release assets](https://github.co
 
 Setup is for a **new directory**. For values saved directly in the Compose environment file (RPC/database passwords and the DuckDNS token), use letters, digits, or `._:@+/=%~-` so Compose reads the value as entered. Installing, upgrading or removing the package only changes the wizard files; it does not change a running stack or its wallet data. Back up existing deployments and follow the release notes to upgrade the stack. Do not rerun setup over an existing deployment. To start a fresh deployment after deferring startup, run `bash ./nexus-start.sh` on Linux or `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\nexus-start.ps1` on Windows, from the deployment directory. These helpers use the saved Docker endpoint and refuse to start an incomplete setup or a project that already has resources. If startup partially succeeded, keep the files and credentials and inspect that project before any manual recovery.
 
+### Interactive Linux web installer
+
+The installer at [get.mintlayer.org](https://get.mintlayer.org/) uses an existing Docker Engine when it can. It asks before installing Docker, starting a stopped system service, or granting Docker access. Docker group membership is equivalent to root access on that host. The installer can continue in a fresh process after a group change; if local policy prevents the handoff, it explains how to resume without reinstalling Docker.
+
+If run as root, the installer asks which regular account will run Nexus and can create it with your approval. It does not grant the new account sudo, set a password, or change SSH access. Non-interactive setup never installs Docker or creates accounts; prepare Docker and run setup as a regular user. Package installation and removal stay separate from these interactive steps.
+
 ### Interactive setup from a source checkout
 
 ```bash
