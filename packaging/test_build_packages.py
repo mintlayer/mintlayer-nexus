@@ -117,9 +117,9 @@ exit 1
                    'DOCKER_HOST': 'unix:///test/docker.sock', 'DOCKER_CONTEXT': '', 'NETWORK': 'mainnet',
                    'ML_WEB_GUI_IMAGE': 'synthetic-override', 'COMPOSE_FILE': 'not-the-saved-deployment.yml'}
 
-            def run(directory, proceed, start='y', **overrides):
+            def run(directory, proceed, start='y', tailscale='n', **overrides):
                 answers = [directory, '2', 'y', 'synthetic-test-password', 'synthetic-test-password',
-                           'y', 'n', 'n', 'n', 'n', proceed, start, 'n']
+                           'y', 'n', tailscale, 'n', 'n', 'n', proceed, start, 'n']
                 return subprocess.run(
                     [str(path / 'mintlayer-nexus'), 'setup'], input='\n'.join(answers) + '\n',
                     cwd=path, env={**env, **overrides}, capture_output=True, text=True, timeout=20)
@@ -162,10 +162,13 @@ exit 1
             identities = []
             for folder in ('first/nexus', 'second/nexus'):
                 deferred = folder.startswith('second/')
-                done = run(folder, 'y', start='n' if deferred else 'y')
+                done = run(folder, 'y', start='n' if deferred else 'y', tailscale='y' if deferred else 'n')
                 self.assertEqual(done.returncode, 0, done.stderr)
                 stack = path / folder
+                self.assertEqual((stack / 'nexus-tailnet.sh').exists(), deferred)
                 if deferred:
+                    self.assertIn('COMPOSE_PROFILES=tailscale\n', (stack / '.env').read_text())
+                    self.assertIn('"HTTPS": true', (stack / 'tailscale/serve-config.json').read_text())
                     self.assertFalse(args_file.exists())
                     helper = ['bash', str(Path(folder) / 'nexus-start.sh')]
                     helper_env = {**env, 'DOCKER_HOST': 'tcp://127.0.0.1:2375', 'CDPATH': str(path / 'first')}

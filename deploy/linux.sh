@@ -585,10 +585,62 @@ services:
       - bitcoin
     restart: unless-stopped
 
+  # BEGIN installer:tailscale
+  tailscale:
+    image: "${TAILSCALE_IMAGE:-tailscale/tailscale:stable}"
+    hostname: "${TAILSCALE_HOSTNAME:-nexus}"
+    # Deliberately NOT watchtower-managed (watchtower runs --label-enable):
+    # this sidecar sits on the trust path - TRUST_PROXY=true depends on its
+    # XFF-overwriting behavior - so upgrade it deliberately
+    # (docker compose pull tailscale). Default tag :stable tracks the
+    # Tailscale stable channel (not :latest); override via TAILSCALE_IMAGE.
+    depends_on:
+      - web-gui
+    environment:
+      # State must persist, or the node re-authenticates (new tailnet
+      # identity) on every restart.
+      TS_STATE_DIR: "/state"
+      TS_HOSTNAME: "${TAILSCALE_HOSTNAME:-nexus}"
+      # Empty = interactive login URL in the logs. A tskey-auth-... here
+      # joins headlessly (init.sh stores it in .env, 0600 + gitignored).
+      TS_AUTHKEY: "${TS_AUTHKEY:-}"
+      # Keep existing state across restarts even when TS_AUTHKEY is rotated.
+      TS_AUTH_ONCE: "true"
+      # Never adopt tailnet DNS settings: compose service names (web-gui,
+      # wallet-rpc-daemon, ...) must keep resolving via Docker's DNS.
+      TS_ACCEPT_DNS: "false"
+      TS_USERSPACE: "${NEXUS_TS_USERSPACE:-false}"
+      # Serves the GUI on the tailnet at ${TS_CERT_DOMAIN}:443 - see
+      # ./tailscale/serve-config.json.
+      TS_SERVE_CONFIG: "/config/serve-config.json"
+      # Optional 'tailscale up' extras, e.g. --advertise-tags=tag:nexus
+      # (recommended so a tailnet ACL can scope this device).
+      TS_EXTRA_ARGS: "${TS_EXTRA_ARGS:-}"
+    volumes:
+      - "tailscale-state:/state"
+      - "./tailscale:/config:ro"
+  # END installer:tailscale
+  # BEGIN installer:tailscale-health
+    healthcheck:
+      # --json exits 0 whenever tailscaled answers, including NeedsLogin;
+      # plain status exits 1 ("Logged out.") and would mark the sidecar
+      # unhealthy for the whole login-approval window.
+      test: ["CMD", "tailscale", "status", "--peers=false", "--json"]
+      interval: "30s"
+      timeout: "10s"
+      retries: "5"
+      start_period: "30s"
+    profiles: [tailscale]
+    restart: unless-stopped
+  # END installer:tailscale-health
+
 volumes:
   postgres-data:
   caddy-data:
   caddy-config:
+  # BEGIN installer:tailscale-state
+  tailscale-state:
+  # END installer:tailscale-state
 COMPOSE_EOF
     } > docker-compose.yml
     ok "docker-compose.yml written to ${INSTALL_DIR}"
@@ -900,7 +952,7 @@ assert_new_compose_project() {
   # Check the named volumes in the generated template even if they lack labels.
   while IFS= read -r name; do
     case "$name" in
-      "${project}_postgres-data"|"${project}_caddy-data"|"${project}_caddy-config")
+      "${project}_postgres-data"|"${project}_caddy-data"|"${project}_caddy-config"|"${project}_tailscale-state")
         die "Docker Compose project $project already has a reserved volume. No services were started." ;;
     esac
   done <<< "$volumes"
@@ -926,6 +978,8 @@ validators = {
     'ML_USER_ID': r'[1-9][0-9]{3,9}', 'ML_GROUP_ID': r'[1-9][0-9]{3,9}',
     'INDEXER_ENABLED': r'true|false', 'ENABLE_HTTPS': r'true|false',
     'COMPOSE_PROFILES': r'[a-z,]*', 'DOMAIN': r'[A-Za-z0-9.-]*',
+    'TAILSCALE_ENABLED': r'true|false', 'TAILSCALE_HOSTNAME': r'nexus-[a-f0-9]{8}',
+    'NEXUS_TS_USERSPACE': r'true',
     'DUCKDNS_SUBDOMAIN': r'[A-Za-z0-9-]*', 'DUCKDNS_TOKEN': r'[A-Za-z0-9_.:@+/=%~-]*',
 }
 settings = {}
@@ -959,6 +1013,12 @@ if settings['ENABLE_HTTPS'] == 'true':
         if not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', subdomain) or not settings['DUCKDNS_TOKEN'] or settings['DOMAIN'] != subdomain + '.duckdns.org':
             sys.exit('DuckDNS settings are inconsistent.')
         profiles.append('duckdns')
+if settings['TAILSCALE_ENABLED'] == 'true':
+    if settings['ENABLE_HTTPS'] == 'true' or settings.get('TS_AUTHKEY') or settings.get('TS_EXTRA_ARGS'):
+        sys.exit('Tailscale setup must use browser approval and cannot also enable public HTTPS.')
+    if os.path.islink('tailscale') or os.path.islink('tailscale/serve-config.json') or not os.path.isfile('tailscale/serve-config.json'):
+        sys.exit('Tailscale Serve configuration is missing.')
+    profiles.append('tailscale')
 if settings['COMPOSE_PROFILES'] != ','.join(profiles):
     sys.exit('Saved profiles do not match selected features.')
 identity = (int(settings['ML_USER_ID']), int(settings['ML_GROUP_ID']))
@@ -1003,6 +1063,9 @@ start_fresh_project() (
     die 'Startup failed. Keep the deployment files and credentials. Retry this helper only if no resources were created; otherwise inspect the partial project before any manual recovery.'
   (set -o noclobber; : > .nexus-started)
   printf '%s\n' 'Services started. Open your configured HTTPS address or http://127.0.0.1:4321/setup on this machine.'
+  if grep -qx 'TAILSCALE_ENABLED=true' .env; then
+    printf '%s\n' 'To finish Tailscale enrollment, run bash ./nexus-tailnet.sh in this directory.'
+  fi
   printf '%s\n' 'For a remote host without HTTPS, use an SSH tunnel before opening the localhost address.'
 )
 
@@ -1243,8 +1306,9 @@ divider
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Step 4 - HTTPS / Public access
+# Step 4 - Web access
 # ─────────────────────────────────────────────────────────────────────────────
+ENABLE_TAILSCALE=no
 if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
   step "HTTPS / Public access"
   HTTPS_SETUP="no"
@@ -1307,6 +1371,10 @@ if [[ "$HTTPS_SETUP" == "yes" ]]; then
 
   printf "${CYAN}│${RESET}\n"
   warn "Ensure ports 80 and 443 are open in your firewall / security group."
+else
+  hint 'Tailscale Serve gives approved tailnet devices private HTTPS access to the GUI only.'
+  hint 'Requires a Tailscale account with MagicDNS and HTTPS enabled. Local access stays available.'
+  confirm ENABLE_TAILSCALE 'Set up private access with Tailscale?' 'N'
 fi
 
 divider
@@ -1580,7 +1648,114 @@ if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
 else
 _raw_uid=$(id -u 2>/dev/null || echo "1000")
 fi
+if [[ "${ML_PACKAGED_INSTALL:-}" != 1 ]]; then
+  if grep -qsx 'TAILSCALE_ENABLED=true' "$INSTALL_DIR/.env" ||
+     { [[ "$ENABLE_TAILSCALE" == yes ]] && [[ -e "$INSTALL_DIR/.env" || -L "$INSTALL_DIR/.env" || -e "$INSTALL_DIR/docker-compose.yml" || -L "$INSTALL_DIR/docker-compose.yml" ]]; }; then
+    die 'Tailscale setup requires a new deployment. Keep the existing configuration and use its saved Compose commands.'
+  fi
+fi
 bootstrap_remote
+if [[ "$ENABLE_TAILSCALE" == yes ]]; then
+  mkdir -m 700 -- tailscale || die 'Could not create a new Tailscale configuration directory.'
+  (set -o noclobber; cat > tailscale/serve-config.json <<'SERVE_JSON'
+# BEGIN installer:tailscale-serve
+{
+  "TCP": {
+    "443": {
+      "HTTPS": true
+    }
+  },
+  "Web": {
+    "${TS_CERT_DOMAIN}:443": {
+      "Handlers": {
+        "/": {
+          "Backend": "http://web-gui:4321"
+        }
+      }
+    }
+  }
+}
+# END installer:tailscale-serve
+SERVE_JSON
+  )
+  (set -o noclobber; cat > nexus-tailnet.sh <<'TAILNET_HELPER'
+# BEGIN installer:tailscale-enroll
+#!/usr/bin/env bash
+set -eu
+cd -P -- "$(dirname -- "$0")"
+if [[ ! -f .env ]] || ! grep -qx 'TAILSCALE_ENABLED=true' .env; then
+  printf '%s\n' 'Tailscale is not enabled for this deployment.' >&2
+  exit 1
+fi
+
+# Use the saved local engine for native packages. Never start,
+# recreate or reconfigure a service from this status/enrollment helper.
+python3 - <<'PY'
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+host_file = Path('.nexus-docker-host')
+env = {k: v for k, v in os.environ.items() if not k.startswith('COMPOSE_')}
+if host_file.is_file():
+    endpoint = host_file.read_text().strip()
+    if not re.fullmatch(r'unix:///[A-Za-z0-9./_ -]+', endpoint):
+        raise SystemExit('Invalid saved local Docker endpoint.')
+    env.pop('DOCKER_CONTEXT', None)
+    env['DOCKER_HOST'] = endpoint
+compose = ['docker', 'compose', '--env-file', '.env', '-f', 'docker-compose.yml']
+
+
+def status(*args):
+    try:
+        result = subprocess.run([*compose, 'exec', '-T', 'tailscale', 'tailscale', *args],
+                                capture_output=True, check=True, timeout=5, env=env)
+        data = json.loads(result.stdout)
+        return data if isinstance(data, dict) else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+
+
+if not os.isatty(1):
+    raise SystemExit('Run this helper in your own terminal; it may display a private approval link.')
+
+print('Waiting for Tailscale. Local access remains at http://127.0.0.1:4321/setup.', flush=True)
+deadline = time.monotonic() + 180
+last_url = ''
+unanswered = 0
+while time.monotonic() < deadline:
+    current = status('status', '--json', '--peers=false')
+    if not current:
+        unanswered += 1
+        if unanswered >= 5:
+            break
+    else:
+        unanswered = 0
+    url = current.get('AuthURL', '')
+    if isinstance(url, str) and url != last_url and re.fullmatch(r'https://login\.tailscale\.com/a/[A-Za-z0-9]+', url):
+        print('Approve this node in your browser: ' + url, flush=True)
+        last_url = url
+    if current.get('BackendState') == 'Running':
+        device = current.get('Self') or {}
+        name = str(device.get('DNSName') or '').rstrip('.')
+        if re.fullmatch(r'(?:[a-z0-9-]+\.)+ts\.net', name):
+            serve = status('serve', 'status', '--json')
+            if name + ':443' in (serve.get('Web') or {}) and not any((serve.get('AllowFunnel') or {}).values()):
+                print(f'Tailnet GUI: https://{name}/setup', flush=True)
+                raise SystemExit(0)
+    time.sleep(3)
+
+if unanswered >= 5:
+    raise SystemExit('The sidecar did not answer. Check `docker compose ps tailscale`, then retry this helper.')
+raise SystemExit('Private access is not ready yet. Check device approval, MagicDNS and HTTPS in your tailnet, then retry this helper. Do not rerun setup.')
+PY
+# END installer:tailscale-enroll
+TAILNET_HELPER
+  )
+fi
 if (( _raw_uid < 1000 )); then
   ML_USER_ID=1000
 else
@@ -1663,6 +1838,13 @@ DOMAIN=${DOMAIN}
 DUCKDNS_SUBDOMAIN=${DUCKDNS_SUBDOMAIN}
 DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
 
+# Private Tailscale Serve (browser approval only)
+TAILSCALE_ENABLED=$([[ "$ENABLE_TAILSCALE" == yes ]] && echo true || echo false)
+TAILSCALE_HOSTNAME=nexus-$(python3 -c 'import secrets; print(secrets.token_hex(4))')
+NEXUS_TS_USERSPACE=true
+TS_AUTHKEY=
+TS_EXTRA_ARGS=
+
 # WebAuthn (passkeys): defaults derived from the deployment shape. The app
 # also honors X-Forwarded-* under TRUST_PROXY, but explicit values remove
 # any dependence on header handling. Empty RP_ID/ORIGIN are fine: the app
@@ -1696,6 +1878,7 @@ COMPOSE_PROFILES_LIST=""
 [[ "$ENABLE_INDEXER" == "yes" ]] && COMPOSE_PROFILES_LIST="indexer"
 [[ "$HTTPS_SETUP" == "yes" ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}https"
 [[ "$HTTPS_SETUP" == "yes" && -n "$DUCKDNS_SUBDOMAIN" ]] && COMPOSE_PROFILES_LIST="$COMPOSE_PROFILES_LIST,duckdns"
+[[ "$ENABLE_TAILSCALE" == yes ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}tailscale"
 printf "\nCOMPOSE_PROFILES=%s\n" "$COMPOSE_PROFILES_LIST" >> .env
 ok ".env written"
 
@@ -1818,6 +2001,10 @@ elif [[ "$START" == "yes" ]]; then
     fi
   fi
 
+  if [[ "$ENABLE_TAILSCALE" == yes ]]; then profiles+=(--profile tailscale); fi
+  # The wizard's saved choices, not ambient profiles or enrollment inputs,
+  # decide which optional services start.
+  unset COMPOSE_PROFILES TS_AUTHKEY TS_EXTRA_ARGS NEXUS_TS_USERSPACE TAILSCALE_HOSTNAME TAILSCALE_IMAGE
   if ! "${compose_args[@]}" "${profiles[@]}" pull --quiet; then
     warn "Image pull failed - check your network and the registry; continuing with 'up'"
   fi
@@ -1932,6 +2119,9 @@ printf "  ${YELLOW}1.${RESET} Create your wallet via the web UI:\n"
 if [[ "$HTTPS_SETUP" == "yes" ]]; then
   printf "     ${CYAN}https://${DOMAIN}/setup${RESET}\n\n"
 else
+  if [[ "$ENABLE_TAILSCALE" == yes ]]; then
+    printf '%s\n' '     Complete private enrollment: run bash ./nexus-tailnet.sh in the deployment directory.'
+  fi
   printf "     The web UI binds to localhost only (no TLS). From your laptop, open an SSH tunnel first:\n\n"
   printf "       ${CYAN}ssh -L 4321:localhost:4321 <user>@<your-server-ip>${RESET}\n\n"
   printf "     then browse: ${CYAN}http://localhost:4321/setup${RESET}\n\n"
