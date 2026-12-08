@@ -427,6 +427,7 @@ services:
   # Optional: Indexer stack  (profile: indexer)
   # Start with: docker compose --profile indexer up -d
   # ─────────────────────────────────────────
+  # BEGIN installer:postgres
   postgres:
     image: "postgres:16-alpine"
     volumes:
@@ -439,6 +440,7 @@ services:
       - indexer
     restart: unless-stopped
 
+  # END installer:postgres
   api-blockchain-scanner-daemon:
     <<: *common
     image: "${ML_API_SCANNER_IMAGE:-mintlayer/api-blockchain-scanner-daemon:latest}"

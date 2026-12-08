@@ -13,6 +13,8 @@ import tarfile
 import tempfile
 import zipfile
 
+from render_installer import render_linux
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 REGISTRY = 'ghcr.io/mintlayer/web-gui'
@@ -30,7 +32,7 @@ def validate_version(version):
 def stage(path, version):
     validate_version(version)
     for name in ('linux.sh', 'windows.ps1'):
-        text = (ROOT / 'deploy' / name).read_text(encoding='utf-8-sig')
+        text = render_linux() if name == 'linux.sh' else (ROOT / 'deploy' / name).read_text(encoding='utf-8-sig')
         for image in DOCKERHUB_IMAGES:
             expected = f'mintlayer/{image}:latest'
             if text.count(expected) != 1:
