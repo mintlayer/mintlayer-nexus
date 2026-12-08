@@ -49,3 +49,7 @@ Thumbs.db
 /bitcoin-wallet-data*/
 bdk-wallet/target/
 .ecc/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
