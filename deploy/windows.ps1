@@ -470,21 +470,24 @@ function Assert-TrustedInstallAncestors([string]$Path) {
     $trusted = @($user, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
     $dangerous = [Security.AccessControl.FileSystemRights]'Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership, WriteAttributes, WriteExtendedAttributes'
     for ($parent = [IO.DirectoryInfo]::new($Path).Parent; $parent; $parent = $parent.Parent) {
-        try { $item = Get-Item -LiteralPath $parent.FullName -Force -ErrorAction Stop }
-        catch [System.Management.Automation.ItemNotFoundException] { continue }
-        if ($item -isnot [IO.DirectoryInfo] -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw 'Choose a local directory without junctions or symbolic-link parents.'
+        try { $attributes = [IO.File]::GetAttributes($parent.FullName) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+        if (-not ($attributes -band [IO.FileAttributes]::Directory) -or
+            ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Choose a local directory without junctions or symbolic-link parents. Invalid parent: $($parent.FullName)"
         }
-        $acl = Get-Acl -LiteralPath $item.FullName
+        $acl = Get-Acl -LiteralPath $parent.FullName
         $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-        if ($owner -notin $trusted) { throw 'Choose a directory whose parents are controlled by you or Windows.' }
+        if ($owner -notin $trusted) {
+            throw "Choose a directory whose parents are controlled by you or Windows. Untrusted owner on: $($parent.FullName)"
+        }
         $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
         foreach ($rule in $rules) {
             # Inherit-only entries cannot replace the directory being checked.
             if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted -and
                 -not ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
                 ($rule.FileSystemRights -band $dangerous)) {
-                throw 'The install location has parents that other accounts can modify. Choose a private directory.'
+                throw "The install location has parents that other accounts can modify. Choose a private directory. Check: $($parent.FullName)"
             }
         }
     }
@@ -913,7 +916,7 @@ function Assert-DeploymentEnvironment([string]$Path) {
         DUCKDNS_TOKEN = '^[A-Za-z0-9_.:@+/=%~-]*$'
     }
     $settings = @{}
-    foreach ($line in [IO.File]::ReadLines($Path)) {
+    foreach ($line in [IO.File]::ReadAllLines($Path)) {
         if (-not $line.Trim() -or $line.TrimStart().StartsWith('#')) { continue }
         if ($line -cnotmatch '^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.:@+/=%~,-]*|wallet-rpc-daemon (?:mainnet|testnet))$') {
             throw 'Unsupported syntax in saved deployment settings.'

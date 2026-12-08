@@ -44,6 +44,7 @@ function docker {
     if ($script:ExistingProject -and $args[2] -eq 'volume') { return 'synthetic-volume' }
 }
 
+# The Actions scratch drive is not necessarily owned by a trusted principal.
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('nexus-deployment-test-' + [Guid]::NewGuid().ToString('n'))
 $env:ML_PACKAGED_INSTALL = '1'
 $script:NonInteractive = $true
@@ -65,6 +66,14 @@ try {
     if (-not $rejected -or (Test-Path -LiteralPath (Join-Path $shared 'nexus'))) {
         throw 'An untrusted Windows parent was not rejected before deployment creation'
     }
+    $fileParent = Join-Path $temp 'not a directory [fixture]'
+    [IO.File]::WriteAllText($fileParent, 'synthetic fixture')
+    $rejected = $false
+    try { Assert-TrustedInstallAncestors (Join-Path $fileParent 'nexus') } catch {
+        if ($_.Exception.Message -notlike '*Invalid parent:*') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected) { throw 'A file was accepted as an install parent' }
     $ids = @()
     foreach ($folder in @('first [fixture]\nexus', 'second [fixture]\nexus')) {
         Set-Location -LiteralPath $temp
