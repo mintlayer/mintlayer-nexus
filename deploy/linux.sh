@@ -283,6 +283,8 @@ bootstrap_remote() {
     {
       if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
         printf 'name: %s\n\n' "$NEXUS_PROJECT_NAME"
+      elif [[ "$ENABLE_WATCHTOWER" == yes ]]; then
+        printf 'name: nexus-%s\n\n' "$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
       fi
       cat << 'COMPOSE_EOF'
 x-common: &common
@@ -302,17 +304,25 @@ x-node-rpc-env: &node-rpc-env
   ML_TESTNET_NODE_RPC_USERNAME: "${NODE_RPC_USERNAME}"
   ML_TESTNET_NODE_RPC_PASSWORD: "${NODE_RPC_PASSWORD}"
 
+# BEGIN installer:watchtower-targets
+x-watchtower-targets: &watchtower-targets
+  com.centurylinklabs.watchtower.enable: "${NEXUS_WATCHTOWER_ENABLED:-false}"
+  com.centurylinklabs.watchtower.monitor-only: "true"
+  com.centurylinklabs.watchtower.scope: "nexus-${COMPOSE_PROJECT_NAME}"
+# END installer:watchtower-targets
+
 services:
   # ─────────────────────────────────────────
   # Core: Mintlayer full node
   # ─────────────────────────────────────────
   node-daemon:
     <<: *common
-    # Images update via Watchtower (opt-in, profile "watchtower") or manual pulls.
+    # Watchtower can check for updates; apply updates manually.
     # For strict supply-chain pinning, set ML_*_IMAGE env overrides to a
     # digest-pinned ref, e.g. ML_NODE_DAEMON_IMAGE=mintlayer/node-daemon@sha256:<digest>.
     image: "${ML_NODE_DAEMON_IMAGE:-mintlayer/node-daemon:latest}"
     command: "node-daemon ${NETWORK:-mainnet}"
+    labels: *watchtower-targets
     environment:
       <<: [*common-env, *node-rpc-env]
       RUST_LOG: "${RUST_LOG:-info}"
@@ -452,6 +462,7 @@ services:
     image: "${ML_API_SCANNER_IMAGE:-mintlayer/api-blockchain-scanner-daemon:latest}"
     # No baked-in CMD in the runtime image - pass the binary explicitly.
     command: "/usr/bin/api-blockchain-scanner-daemon"
+    labels: *watchtower-targets
     depends_on:
       - node-daemon
       - postgres
@@ -474,6 +485,7 @@ services:
     image: "${ML_API_WEB_SERVER_IMAGE:-mintlayer/api-web-server:latest}"
     # No baked-in CMD in the runtime image - pass the binary explicitly.
     command: "/usr/bin/api-web-server"
+    labels: *watchtower-targets
     depends_on:
       - postgres
       - node-daemon
@@ -640,6 +652,28 @@ services:
     restart: unless-stopped
   # END installer:tailscale-health
 
+  # BEGIN installer:watchtower
+  watchtower:
+    image: ghcr.io/nicholas-fedor/watchtower:1.25.0@sha256:319ead263bd498962c50c15fa7ba829cbbda002ca59a059847e72b3668c7f907
+    networks: [watchtower-egress]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command:
+      - --monitor-only
+      - --label-enable
+      - --enable-lifecycle-hooks=false
+      - --scope=nexus-${COMPOSE_PROJECT_NAME}
+      - --interval=86400
+    labels:
+      com.centurylinklabs.watchtower.scope: "nexus-${COMPOSE_PROJECT_NAME}"
+      com.centurylinklabs.watchtower.enable: "false"
+    profiles: [watchtower]
+    restart: unless-stopped
+  # END installer:watchtower
+
   # BEGIN installer:kubo
   kubo:
     image: ipfs/kubo:v0.43.2@sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b
@@ -660,6 +694,9 @@ networks:
     internal: true
   ipfs-egress:
 # END installer:kubo-networks
+  # BEGIN installer:watchtower-network
+  watchtower-egress:
+  # END installer:watchtower-network
 
 volumes:
   # BEGIN installer:kubo-state
@@ -1010,6 +1047,7 @@ validators = {
     'COMPOSE_PROFILES': r'[a-z,]*', 'DOMAIN': r'[A-Za-z0-9.-]*',
     'TAILSCALE_ENABLED': r'true|false', 'TAILSCALE_HOSTNAME': r'nexus-[a-f0-9]{8}',
     'NEXUS_TS_USERSPACE': r'true', 'NEXUS_KUBO_ENABLED': r'true|false',
+    'NEXUS_WATCHTOWER_ENABLED': r'true|false',
     'DUCKDNS_SUBDOMAIN': r'[A-Za-z0-9-]*', 'DUCKDNS_TOKEN': r'[A-Za-z0-9_.:@+/=%~-]*',
 }
 settings = {}
@@ -1051,6 +1089,8 @@ if settings['TAILSCALE_ENABLED'] == 'true':
     profiles.append('tailscale')
 if settings['NEXUS_KUBO_ENABLED'] == 'true':
     profiles.append('kubo')
+if settings['NEXUS_WATCHTOWER_ENABLED'] == 'true':
+    profiles.append('watchtower')
 if settings['COMPOSE_PROFILES'] != ','.join(profiles):
     sys.exit('Saved profiles do not match selected features.')
 identity = (int(settings['ML_USER_ID']), int(settings['ML_GROUP_ID']))
@@ -1578,6 +1618,34 @@ divider
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Step - Image update checks (optional, Linux only)
+# ─────────────────────────────────────────────────────────────────────────────
+ENABLE_WATCHTOWER=no
+if [[ "$OS" == linux && "$NONINTERACTIVE_MODE" != yes ]]; then
+  step 'Image update checks (Watchtower)'
+  hint 'Check the node and indexer image tags daily without restarting or replacing any containers.'
+  warn 'Watchtower gets Docker socket access (equivalent to root), even with a read-only mount.'
+  confirm ENABLE_WATCHTOWER 'Enable monitor-only Watchtower for this deployment?' 'N'
+  if [[ "$ENABLE_WATCHTOWER" == yes ]]; then
+    if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
+      watchtower_endpoint=$NEXUS_DOCKER_HOST
+    elif [[ -n "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]]; then
+      watchtower_endpoint=$DOCKER_HOST
+    else
+      watchtower_endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) || watchtower_endpoint=''
+    fi
+    if [[ "$watchtower_endpoint" != unix:///var/run/docker.sock && "$watchtower_endpoint" != unix:///run/docker.sock ]] ||
+       [[ ! -S /var/run/docker.sock ]] || ! docker compose version >/dev/null 2>&1; then
+      warn 'Watchtower was not enabled: it needs Compose v2 and the standard local Linux Docker socket.'
+      ENABLE_WATCHTOWER=no
+    else
+      hint 'Check results later with docker compose logs watchtower. Apply any update yourself.'
+    fi
+  fi
+  divider
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Step 7 - Firewall (optional, Linux only)
 # ─────────────────────────────────────────────────────────────────────────────
 SETUP_FIREWALL="no"
@@ -1691,9 +1759,10 @@ else
 _raw_uid=$(id -u 2>/dev/null || echo "1000")
 fi
 if [[ "${ML_PACKAGED_INSTALL:-}" != 1 ]]; then
-  if grep -qsxE '(TAILSCALE_ENABLED|NEXUS_KUBO_ENABLED)=true' "$INSTALL_DIR/.env" ||
-     { [[ "$ENABLE_TAILSCALE" == yes || "$IPFS_PROVIDER" == kubo ]] && [[ -e "$INSTALL_DIR/.env" || -L "$INSTALL_DIR/.env" || -e "$INSTALL_DIR/docker-compose.yml" || -L "$INSTALL_DIR/docker-compose.yml" ]]; }; then
-    die 'Tailscale and Kubo setup require a new deployment. Keep the existing configuration and use its saved Compose commands.'
+  if grep -qsxE '(TAILSCALE_ENABLED|NEXUS_KUBO_ENABLED|NEXUS_WATCHTOWER_ENABLED)=true' "$INSTALL_DIR/.env" ||
+     { [[ "$ENABLE_TAILSCALE" == yes || "$IPFS_PROVIDER" == kubo || "$ENABLE_WATCHTOWER" == yes ]] &&
+       [[ -e "$INSTALL_DIR/.env" || -L "$INSTALL_DIR/.env" || -e "$INSTALL_DIR/docker-compose.yml" || -L "$INSTALL_DIR/docker-compose.yml" ]]; }; then
+    die 'Tailscale, Kubo and Watchtower setup require a new deployment. Keep the existing configuration and use its saved Compose commands.'
   fi
 fi
 bootstrap_remote
@@ -1885,6 +1954,7 @@ TAILSCALE_ENABLED=$([[ "$ENABLE_TAILSCALE" == yes ]] && echo true || echo false)
 TAILSCALE_HOSTNAME=nexus-$(python3 -c 'import secrets; print(secrets.token_hex(4))')
 NEXUS_TS_USERSPACE=true
 NEXUS_KUBO_ENABLED=$([[ "$IPFS_PROVIDER" == kubo ]] && echo true || echo false)
+NEXUS_WATCHTOWER_ENABLED=$([[ "$ENABLE_WATCHTOWER" == yes ]] && echo true || echo false)
 TS_AUTHKEY=
 TS_EXTRA_ARGS=
 
@@ -1923,6 +1993,7 @@ COMPOSE_PROFILES_LIST=""
 [[ "$HTTPS_SETUP" == "yes" && -n "$DUCKDNS_SUBDOMAIN" ]] && COMPOSE_PROFILES_LIST="$COMPOSE_PROFILES_LIST,duckdns"
 [[ "$ENABLE_TAILSCALE" == yes ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}tailscale"
 [[ "$IPFS_PROVIDER" == kubo ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}kubo"
+[[ "$ENABLE_WATCHTOWER" == yes ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}watchtower"
 printf "\nCOMPOSE_PROFILES=%s\n" "$COMPOSE_PROFILES_LIST" >> .env
 ok ".env written"
 
@@ -2046,9 +2117,14 @@ elif [[ "$START" == "yes" ]]; then
   fi
 
   if [[ "$ENABLE_TAILSCALE" == yes ]]; then profiles+=(--profile tailscale); fi
+  if [[ "$ENABLE_WATCHTOWER" == yes ]]; then
+    unset COMPOSE_PROJECT_NAME COMPOSE_FILE
+    compose_args+=(--env-file .env -f docker-compose.yml)
+    profiles+=(--profile watchtower)
+  fi
   # The wizard's saved choices, not ambient profiles or enrollment inputs,
   # decide which optional services start.
-  unset COMPOSE_PROFILES TS_AUTHKEY TS_EXTRA_ARGS NEXUS_TS_USERSPACE TAILSCALE_HOSTNAME TAILSCALE_IMAGE NEXUS_KUBO_ENABLED
+  unset COMPOSE_PROFILES TS_AUTHKEY TS_EXTRA_ARGS NEXUS_TS_USERSPACE TAILSCALE_HOSTNAME TAILSCALE_IMAGE NEXUS_KUBO_ENABLED NEXUS_WATCHTOWER_ENABLED
   if ! "${compose_args[@]}" "${profiles[@]}" pull --quiet; then
     warn "Image pull failed - check your network and the registry; continuing with 'up'"
   fi

@@ -25,13 +25,10 @@ services:
   # ─────────────────────────────────────────
   node-daemon:
     <<: *common
-    # Images update via Watchtower (opt-in, profile "watchtower") or manual pulls.
     # For strict supply-chain pinning, set ML_*_IMAGE env overrides to a
     # digest-pinned ref, e.g. ML_NODE_DAEMON_IMAGE=mintlayer/node-daemon@sha256:<digest>.
     image: "${ML_NODE_DAEMON_IMAGE:-mintlayer/node-daemon:latest}"
     command: "node-daemon ${NETWORK:-mainnet}"
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
     environment:
       <<: [*common-env, *node-rpc-env]
       RUST_LOG: "${RUST_LOG:-info}"
@@ -51,8 +48,6 @@ services:
     <<: *common
     image: "${ML_WALLET_RPC_DAEMON_IMAGE:-mintlayer/wallet-rpc-daemon:latest}"
     command: "${WALLET_RPC_CMD:-wallet-rpc-daemon mainnet}"
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
     depends_on:
       - node-daemon
     environment:
@@ -116,27 +111,6 @@ services:
     restart: unless-stopped
 
   # ─────────────────────────────────────────
-  # Optional: Watchtower - auto-update Mintlayer images  (profile: watchtower)
-  # Checks Docker Hub daily at 04:00 and restarts any container whose image
-  # has changed. The web-gui (locally built) is intentionally excluded.
-  # Start with: docker compose --profile watchtower up -d
-  # ─────────────────────────────────────────
-  watchtower:
-    image: containrrr/watchtower
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    command: >
-      --schedule "0 0 4 * * *"
-      --cleanup
-      --label-enable
-    environment:
-      WATCHTOWER_NOTIFICATIONS: shoutrrr
-      WATCHTOWER_NOTIFICATION_URL: "${WATCHTOWER_NOTIFICATION_URL:-}"
-    profiles:
-      - watchtower
-    restart: unless-stopped
-
-  # ─────────────────────────────────────────
   # Optional: wallet-cli  (profile: wallet_cli)
   # Usage: docker compose run --rm wallet-cli
   # ─────────────────────────────────────────
@@ -173,8 +147,6 @@ services:
   api-blockchain-scanner-daemon:
     <<: *common
     image: "${ML_API_SCANNER_IMAGE:-mintlayer/api-blockchain-scanner-daemon:latest}"
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
     depends_on:
       - node-daemon
       - postgres
@@ -195,8 +167,6 @@ services:
 
   api-web-server:
     image: "${ML_API_WEB_SERVER_IMAGE:-mintlayer/api-web-server:latest}"
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
     depends_on:
       - postgres
       - node-daemon

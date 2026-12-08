@@ -257,6 +257,20 @@ pages, but some features detect the version and switch off gracefully:
 
 ---
 
+## Optional: image update checks (Linux)
+
+Setup can enable Watchtower in **monitor-only** mode for the Mintlayer node and optional
+indexer images in this Compose project. It does not replace containers or clean up images.
+Docker socket access is equivalent to root even with a read-only bind mount; only enable
+this if you accept that access. Inspect results with `docker compose logs watchtower`.
+Watchtower may download registry layers while checking; apply updates manually. Projects
+on versioned image tags stay on those tags: these checks do not select a newer release.
+
+This replaces the archived automatic updater for newly generated deployments. Existing
+installations do not change automatically; do not rerun setup over an existing data directory.
+
+---
+
 ## Optional: Bitcoin node + BTC wallet
 
 Adds a Bitcoin Core node and a built-in BTC wallet (balance, receive, send) to the web UI.
