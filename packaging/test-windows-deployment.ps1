@@ -67,6 +67,14 @@ try {
     if (-not $rejected -or (Test-Path -LiteralPath (Join-Path $shared 'nexus'))) {
         throw 'An untrusted Windows parent was not rejected before deployment creation'
     }
+    $fileParent = Join-Path $temp 'not a directory [fixture]'
+    [IO.File]::WriteAllText($fileParent, 'synthetic fixture')
+    $rejected = $false
+    try { Assert-TrustedInstallAncestors (Join-Path $fileParent 'nexus') } catch {
+        if ($_.Exception.Message -notlike '*Invalid parent:*') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected) { throw 'A file was accepted as an install parent' }
     $ids = @()
     foreach ($folder in @('first [fixture]\nexus', 'second [fixture]\nexus')) {
         Set-Location -LiteralPath $temp
@@ -76,13 +84,7 @@ try {
         if ($script:InstallDir -ne $expected -or (Test-Path -LiteralPath (Split-Path -Parent $expected))) {
             throw 'Relative location selection must resolve once without creating a directory'
         }
-        try { Invoke-Bootstrap } catch {
-            for ($parent = [IO.DirectoryInfo]::new($expected).Parent; $parent; $parent = $parent.Parent) {
-                $item = Get-Item -LiteralPath $parent.FullName -Force -ErrorAction SilentlyContinue
-                if ($item) { Write-Host "Fixture ancestor: $($item.FullName) [$($item.GetType().Name): $($item.Attributes)]" }
-            }
-            throw
-        }
+        Invoke-Bootstrap
         if ((Get-Location).Path -ne $expected) { throw 'Bootstrap entered the wrong directory' }
         $compose = Get-Content -LiteralPath (Join-Path $expected 'docker-compose.yml') -TotalCount 1
         if ($compose -ne "name: $script:ComposeProject" -or $script:ComposeProject -notmatch '^nexus-[0-9a-f]{32}$') {

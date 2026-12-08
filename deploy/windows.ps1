@@ -470,12 +470,13 @@ function Assert-TrustedInstallAncestors([string]$Path) {
     $trusted = @($user, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
     $dangerous = [Security.AccessControl.FileSystemRights]'Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership, WriteAttributes, WriteExtendedAttributes'
     for ($parent = [IO.DirectoryInfo]::new($Path).Parent; $parent; $parent = $parent.Parent) {
-        try { $item = Get-Item -LiteralPath $parent.FullName -Force -ErrorAction Stop }
-        catch [System.Management.Automation.ItemNotFoundException] { continue }
-        if ($item -isnot [IO.DirectoryInfo] -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw 'Choose a local directory without junctions or symbolic-link parents.'
+        try { $attributes = [IO.File]::GetAttributes($parent.FullName) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+        if (-not ($attributes -band [IO.FileAttributes]::Directory) -or
+            ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Choose a local directory without junctions or symbolic-link parents. Invalid parent: $($parent.FullName)"
         }
-        $acl = Get-Acl -LiteralPath $item.FullName
+        $acl = Get-Acl -LiteralPath $parent.FullName
         $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
         if ($owner -notin $trusted) { throw 'Choose a directory whose parents are controlled by you or Windows.' }
         $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
