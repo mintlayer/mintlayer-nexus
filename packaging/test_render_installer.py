@@ -24,6 +24,15 @@ class RenderInstallerTest(unittest.TestCase):
                 self.assertTrue(script.stat().st_mode & 0o100)
                 subprocess.run(['bash', '-n', script], check=True)
 
+    def test_can_hide_kubo_for_older_default_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            write_installers(path, without_kubo=True)
+            source = (path / 'linux.sh').read_text()
+            self.assertIn('  KUBO_SETUP_AVAILABLE=no #', source)
+            self.assertNotIn('  KUBO_SETUP_AVAILABLE=yes #', source)
+            self.assertEqual((path / 'mac.sh').read_text(), source)
+
     def test_compose_fragments_are_required_once(self):
         for key in ('postgres', 'unknown'):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):

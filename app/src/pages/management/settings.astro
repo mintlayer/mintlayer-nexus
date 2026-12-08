@@ -12,6 +12,7 @@ import { resolveMcpSettings } from '@/lib/mcp-settings';
 import { resolvePasswordChange, applyPasswordChange } from '@/lib/password-change';
 import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
 import { isFeatureEnablerAvailable, isRequestPending, readFeatureResult } from '@/lib/feature-requests';
+import { kuboAvailable, validIpfsProvider } from '@/lib/kubo';
 import pkg from '../../../package.json';
 import { ROOT_CA_PATH, DOWNLOAD_FILENAME } from '@/lib/https-ca';
 
@@ -115,7 +116,7 @@ if (Astro.request.method === 'POST') {
     const pinataJwt     = str(form.get('pinata_jwt'));
     const totpCode      = str(form.get('totp_code'));
 
-    if (!['filebase', 'pinata', ''].includes(provider)) {
+    if (!validIpfsProvider(provider)) {
       result = { action: 'error', section, message: `Invalid provider: ${provider}` };
     } else if (!getStringPref('auth.totp_secret')) {
       // Verify against a configured secret only: burning against an empty
@@ -659,7 +660,9 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             <option value=""  selected={ipfsProvider === ''}>Disabled</option>
             <option value="filebase" selected={ipfsProvider === 'filebase'}>Filebase (5 GB free)</option>
             <option value="pinata"   selected={ipfsProvider === 'pinata'}>Pinata (paid plan required)</option>
+            {kuboAvailable() && <option value="kubo" selected={ipfsProvider === 'kubo'}>Local Kubo (public metadata only)</option>}
           </select>
+          {kuboAvailable() && <p class="mt-2 text-sm text-gray-400">Kubo stores pins on this machine. Add only public metadata: other IPFS peers may retrieve it. Back up the volume and use external pinning if you need redundant availability.</p>}
         </div>
 
         <div id="filebase-fields" class={ipfsProvider !== 'filebase' ? 'hidden' : ''}>

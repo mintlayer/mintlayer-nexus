@@ -38,8 +38,10 @@ def render_linux(source=None):
     return BLOCK.sub(lambda m: m['start'] + shared[m['key']] + m['end'], source)
 
 
-def write_installers(directory):
+def write_installers(directory, *, without_kubo=False):
     text = render_linux()
+    if without_kubo:
+        text = text.replace('  KUBO_SETUP_AVAILABLE=yes #', '  KUBO_SETUP_AVAILABLE=no #')
     directory.mkdir(parents=True, exist_ok=True)
     for name in ('linux.sh', 'mac.sh'):
         path = directory / name
@@ -51,10 +53,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path, nargs='?')
     parser.add_argument('--sync', action='store_true', help='refresh the checked-in script')
+    parser.add_argument('--without-kubo', action='store_true', help='hide the Kubo option for older app images')
     args = parser.parse_args()
-    if args.sync and args.output is None:
+    if args.sync and args.output is None and not args.without_kubo:
         SOURCE.write_text(render_linux())
     elif not args.sync and args.output is not None:
-        write_installers(args.output)
+        write_installers(args.output, without_kubo=args.without_kubo)
     else:
         parser.error('specify either --sync or an output directory')

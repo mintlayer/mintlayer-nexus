@@ -117,9 +117,10 @@ exit 1
                    'DOCKER_HOST': 'unix:///test/docker.sock', 'DOCKER_CONTEXT': '', 'NETWORK': 'mainnet',
                    'ML_WEB_GUI_IMAGE': 'synthetic-override', 'COMPOSE_FILE': 'not-the-saved-deployment.yml'}
 
-            def run(directory, proceed, start='y', tailscale='n', **overrides):
+            def run(directory, proceed, start='y', tailscale='n', kubo=False, **overrides):
+                ipfs = ['y', '3', 'y'] if kubo else ['n']
                 answers = [directory, '2', 'y', 'synthetic-test-password', 'synthetic-test-password',
-                           'y', 'n', tailscale, 'n', 'n', 'n', proceed, start, 'n']
+                           'y', 'n', tailscale, 'n', *ipfs, 'n', proceed, start, 'n']
                 return subprocess.run(
                     [str(path / 'mintlayer-nexus'), 'setup'], input='\n'.join(answers) + '\n',
                     cwd=path, env={**env, **overrides}, capture_output=True, text=True, timeout=20)
@@ -158,6 +159,13 @@ exit 1
             blocked_stack = path / 'blocked-seed/nexus'
             self.assertFalse((blocked_stack / '.nexus-ready').exists())
             self.assertEqual((blocked_stack / 'mintlayer-data/prefs/mintlayer_prefs.sqlite').read_text(), 'preexisting-fixture')
+
+            kubo = run('kubo/nexus', 'y', start='n', kubo=True)
+            self.assertEqual(kubo.returncode, 0, kubo.stderr)
+            kubo_stack = path / 'kubo/nexus'
+            self.assertIn('COMPOSE_PROFILES=kubo\n', (kubo_stack / '.env').read_text())
+            self.assertIn('NEXUS_KUBO_ENABLED=true\n', (kubo_stack / '.env').read_text())
+            self.assertFalse(args_file.exists())
 
             identities = []
             for folder in ('first/nexus', 'second/nexus'):

@@ -126,7 +126,9 @@ jobs:
 
       - name: Package deploy files
         run: |
-          python3 packaging/render_installer.py mintlayer-gui
+          render_flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then render_flags+=(--without-kubo); fi
+          python3 packaging/render_installer.py "${render_flags[@]}" mintlayer-gui
           cp deploy/docker-compose.yml mintlayer-gui/
           tar czf mintlayer-gui.tar.gz mintlayer-gui/
 
@@ -169,12 +171,17 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Prepare Pages content
+        env:
+          NEXUS_PAGES_KUBO_ENABLED: ${{ vars.NEXUS_PAGES_KUBO_ENABLED }}
         run: |
           mkdir _site
           cp deploy/index.html _site/
           cp deploy/CNAME      _site/
           # Installers + agent prompt
-          python3 packaging/render_installer.py _site
+          # The one-liner uses Docker Hub latest, which only changes on release.
+          render_flags=()
+          if [[ "$NEXUS_PAGES_KUBO_ENABLED" != true ]]; then render_flags+=(--without-kubo); fi
+          python3 packaging/render_installer.py "${render_flags[@]}" _site
           # Windows PowerShell 5.1 needs a BOM when running a downloaded file.
           python3 -c "from pathlib import Path; Path('_site/windows.ps1').write_text(Path('deploy/windows.ps1').read_text(encoding='utf-8-sig'), encoding='utf-8-sig', newline='\r\n')"
           cp deploy/agent-prompt.txt _site/agent-prompt.txt

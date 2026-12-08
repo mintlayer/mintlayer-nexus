@@ -3,7 +3,7 @@ import { setPref, getStringPref } from '@/lib/prefs-db';
 import { json, LOGIN_BODY_LIMIT, readFormWithinLimit } from '@/lib/api-utils';
 import { requireStepUp } from '@/lib/step-up';
 
-const VALID_PROVIDERS = new Set(['filebase', 'pinata', '']);
+import { validIpfsProvider } from '@/lib/kubo';
 
 export const POST: APIRoute = async ({ request, clientAddress }) => {
   // Body cap: request.formData() buffers the whole body before validation.
@@ -17,7 +17,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   const pinataJwt     = str(form.get('pinata_jwt'));
   const totpCode      = str(form.get('totp_code'));
 
-  if (!VALID_PROVIDERS.has(provider)) {
+  if (!validIpfsProvider(provider)) {
     return json({ ok: false, error: `Invalid provider: ${provider}` }, 400);
   }
 

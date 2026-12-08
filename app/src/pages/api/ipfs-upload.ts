@@ -5,6 +5,7 @@
  *   filebase - 5 GB free, always public  (FILEBASE_TOKEN)
  *              Bucket-specific API key from https://console.filebase.com/keys (scroll to bottom)
  *   pinata   - requires paid plan for public files  (PINATA_JWT)
+ *   kubo     - installer-managed local node (NEXUS_KUBO_ENABLED)
  *
  * Backward compatibility: if IPFS_PROVIDER is unset but PINATA_JWT is present,
  * Pinata is used automatically.
@@ -14,10 +15,13 @@
 
 import type { APIRoute } from 'astro';
 import { getStringPref } from '@/lib/prefs-db';
-import { json } from '@/lib/api-utils';
+import { json, readFormWithinLimit } from '@/lib/api-utils';
+import { kuboAvailable, pinToKubo } from '@/lib/kubo';
 
 /** Hard cap for a single pinning-provider upload. */
 const UPLOAD_TIMEOUT_MS = 120_000;
+const MAX_UPLOAD_SIZE = 50 * 1024 * 1024;
+const MAX_FORM_SIZE = MAX_UPLOAD_SIZE + 64 * 1024;
 
 export const POST: APIRoute = async ({ request }) => {
   // Read per-request so settings changes take effect without restart
@@ -29,12 +33,11 @@ export const POST: APIRoute = async ({ request }) => {
     return json({ ok: false, error: { message: 'IPFS upload not configured. Set up a provider in Settings.' } }, 503);
   }
 
-  let formData: FormData;
-  try {
-    formData = await request.formData();
-  } catch {
-    return json({ ok: false, error: { message: 'Invalid multipart form data' } }, 400);
+  if (Number(request.headers.get('content-length')) > MAX_FORM_SIZE) {
+    return json({ ok: false, error: { message: 'Upload too large (max 50 MB per file)' } }, 413);
   }
+  const formData = await readFormWithinLimit(request, MAX_FORM_SIZE);
+  if (!formData) return json({ ok: false, error: { message: 'Invalid or oversized upload form' } }, 400);
 
   const file = formData.get('file');
   if (!file || !(file instanceof File)) {
@@ -42,7 +45,6 @@ export const POST: APIRoute = async ({ request }) => {
   }
 
   // Reject oversized uploads early (matches the plugin-install cap)
-  const MAX_UPLOAD_SIZE = 50 * 1024 * 1024; // 50 MB
   if (file.size > MAX_UPLOAD_SIZE) {
     return json({ ok: false, error: { message: 'File too large (max 50 MB)' } }, 413);
   }
@@ -52,6 +54,13 @@ export const POST: APIRoute = async ({ request }) => {
       return uploadToFilebase(file, getStringPref('ipfs.filebase_token'));
     case 'pinata':
       return uploadToPinata(file, getStringPref('ipfs.pinata_jwt'));
+    case 'kubo': {
+      if (!kuboAvailable()) return json({ ok: false, error: { message: 'Local Kubo is not enabled in this deployment.' } }, 503);
+      const result = await pinToKubo(file);
+      return result.ok
+        ? json({ ok: true, cid: result.cid, url: `ipfs://${result.cid}` }, 200)
+        : json({ ok: false, error: { message: result.message } }, result.status);
+    }
     default:
       return json({ ok: false, error: { message: `Unknown IPFS provider: ${effectiveProvider}` } }, 503);
   }

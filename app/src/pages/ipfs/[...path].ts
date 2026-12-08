@@ -30,6 +30,7 @@ export const prerender = false;
 // proxy, flaky 502s and missing token icons. Widen the window; dead
 // addresses still fall through to the next family.
 import net from 'node:net';
+import { KUBO_GATEWAY, kuboAvailable } from '@/lib/kubo';
 if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === 'function') {
   net.setDefaultAutoSelectFamilyAttemptTimeout(1000);
 }
@@ -80,7 +81,9 @@ export function gatewaysForPath(rawPath: string): string[] {
   if (!segments.every((s, i) => (i === 0 ? CID_RE.test(s) : SEGMENT_RE.test(s)))) {
     return [];
   }
-  return configuredGateways().map((base) => `${base}/${segments.join('/')}`);
+  const gateways = configuredGateways();
+  return [...new Set(kuboAvailable() ? [KUBO_GATEWAY, ...gateways] : gateways)]
+    .map((base) => `${base}/${segments.join('/')}`);
 }
 
 /** Single-gateway view kept for the validation tests. */
@@ -144,6 +147,7 @@ export async function GET(ctx: {
 
   let lastStatus = 502;
   for (const upstream of candidates) {
+    const localKubo = upstream.startsWith(`${KUBO_GATEWAY}/`);
     // Cold connects from small containers to the proxy intermittently
     // fail at connect time (ETIMEDOUT/AggregateError well under the
     // per-gateway budget) and succeed on an immediate retry - the
@@ -161,7 +165,10 @@ export async function GET(ctx: {
         upstreamRes = await fetch(upstream, {
           redirect: 'manual',
           signal: controller.signal,
-          headers: { accept: 'application/json, image/*;q=0.9, text/plain;q=0.5' },
+          headers: {
+            accept: 'application/json, image/*;q=0.9, text/plain;q=0.5',
+            ...(localKubo ? { 'cache-control': 'only-if-cached' } : {}),
+          },
         });
       } catch {
         clearTimeout(timer);
@@ -172,7 +179,7 @@ export async function GET(ctx: {
       if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
         const location = upstreamRes.headers.get('location') ?? '';
         // Timer stays armed - both hops share the per-gateway budget.
-        if (isSameSite(upstream, location)) {
+        if (!localKubo && isSameSite(upstream, location)) {
           try {
             upstreamRes = await fetch(location, {
               redirect: 'error',

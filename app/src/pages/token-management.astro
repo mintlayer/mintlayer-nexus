@@ -8,8 +8,11 @@ import IssueNFTButton from '@/components/IssueNFTButton';
 import { INDEXER_START_CMD } from '@/lib/indexer';
 import { getStringPref } from '@/lib/prefs-db';
 
+import { kuboAvailable } from '@/lib/kubo';
+
 const ipfsEnabled = (() => {
   const p = getStringPref('ipfs.provider');
+  if (p === 'kubo') return kuboAvailable();
   if (p === 'filebase') return !!getStringPref('ipfs.filebase_token');
   if (p === 'pinata')   return !!getStringPref('ipfs.pinata_jwt');
   return !!getStringPref('ipfs.pinata_jwt'); // backward compat: provider unset but pinata_jwt present
