@@ -913,7 +913,7 @@ function Assert-DeploymentEnvironment([string]$Path) {
         DUCKDNS_TOKEN = '^[A-Za-z0-9_.:@+/=%~-]*$'
     }
     $settings = @{}
-    foreach ($line in [IO.File]::ReadLines($Path)) {
+    foreach ($line in [IO.File]::ReadAllLines($Path)) {
         if (-not $line.Trim() -or $line.TrimStart().StartsWith('#')) { continue }
         if ($line -cnotmatch '^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.:@+/=%~,-]*|wallet-rpc-daemon (?:mainnet|testnet))$') {
             throw 'Unsupported syntax in saved deployment settings.'
