@@ -1,43 +1,40 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'status=$?; printf "ERROR: Nexus setup stopped at line %s (exit %s). Review the error above and keep any deployment files for diagnosis.\n" "$LINENO" "$status" >&2; exit "$status"' ERR
+trap 'printf "Nexus setup was interrupted. Any completed changes were kept.\n" >&2; exit 130' INT
+trap 'printf "Nexus setup was terminated. Any completed changes were kept.\n" >&2; exit 143' TERM
 
 # When run via process substitution (bash <(curl ...)), $0 is /dev/fd/N - a
 # PIPE that bash itself reads incrementally. Any child (cp/cat) opening the
-# same /dev/fd path shares the pipe offset, so copying the file would consume
-# the unread remainder and leave bash at EOF -> silent exit 0. Instead: slurp
-# the remainder into a temp file and exec it. ML_TMP_SELF carries the temp
-# path across the exec and the later `sg docker` re-exec, so the temp script
-# can clean itself up on exit.
+# same /dev/fd path shares the pipe offset. Save the unparsed remainder and
+# keep the private copy available until the installer and its handoffs exit.
 _SELF="$0"
-if [[ -n "${ML_TMP_SELF:-}" && -f "$ML_TMP_SELF" ]]; then
-  _SELF="$ML_TMP_SELF"
-elif [[ "$_SELF" == /dev/fd/* ]] || [[ "$_SELF" == /proc/*/fd/* ]]; then
+if [[ "$_SELF" == /dev/fd/* || "$_SELF" == /proc/*/fd/* ]]; then
   _tmp=$(mktemp /tmp/mintlayer-install-XXXXXX.sh)
+  trap 'rm -f -- "$_tmp"' EXIT
   # The remainder of the pipe is everything bash has not parsed yet - the
   # shebang, `set -euo pipefail` and the `_SELF` assignment below are already
-  # consumed and would be missing from the temp file. Re-add them, with _SELF
-  # pre-bound so the trap and the `sg docker` re-exec work regardless of how
-  # this script was invoked.
+  # consumed and would be missing from the temp file. Restore the prologue.
   {
     printf '%s\n' \
       '#!/usr/bin/env bash' \
-      'set -euo pipefail' \
-      '_SELF="'"$_tmp"'"'
-    cat "$_SELF"
+      'set -Eeuo pipefail' \
+      "$(trap -p ERR INT TERM)" \
+      '_SELF="$0"'
+    cat -- "$_SELF"
   } > "$_tmp"
-  chmod +x "$_tmp"
   if [[ $(wc -l < "$_tmp") -lt 10 ]]; then
     printf '%s\n' "ERROR: could not recover the installer from the input pipe." \
       "Download it first: curl -fsSL <installer-url> -o install.sh && bash install.sh" >&2
     exit 1
   fi
-  export ML_TMP_SELF="$_tmp"
-  exec bash "$_tmp" "$@"
+  if /bin/bash "$_tmp" "$@"; then exit 0; else exit "$?"; fi
 fi
-# When running from the temp file (after the exec above or `sg docker`),
-# clean it up on exit.
-if [[ "$_SELF" == /tmp/mintlayer-install-*.sh ]]; then
-  trap 'rm -f "$_SELF"' EXIT
+case "$_SELF" in /*) ;; *) _SELF="$PWD/$_SELF" ;; esac
+DOCKER_HANDOFF=no
+if [[ "${1:-}" == --nexus-docker-handoff ]]; then
+  DOCKER_HANDOFF=yes
+  shift
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -629,6 +626,169 @@ docker_install_hint() {
   printf "\n"
 }
 
+# ── Interactive Linux Docker bootstrap ───────────────────────────────────────
+confirm_bootstrap() {
+  local answer
+  [[ "$NONINTERACTIVE_MODE" == no && "$DOCKER_HANDOFF" == no ]] || return 1
+  printf '%s [y/N] ' "$1"
+  if ! IFS= read -r answer; then
+    err 'Input closed; no permission was granted.'
+    return 1
+  fi
+  case "$answer" in [yY]|[yY][eE][sS]) return 0 ;; *) return 1 ;; esac
+}
+
+docker_admin() {
+  if [[ $(id -u) == 0 ]]; then "$@"; else sudo -- "$@"; fi
+}
+
+require_docker_admin() {
+  [[ $(id -u) != 0 ]] || return 0
+  if ! command -v sudo >/dev/null || ! sudo -v; then
+    die 'Administrator access is required. If you administer this machine, rerun this installer from a root login and choose your regular account. Otherwise ask the administrator to prepare Docker Engine with Compose v2 and grant you access, then rerun setup.'
+  fi
+}
+
+has_docker_group() {
+  local groups
+  groups=$(id -nG "$@") || return 1
+  [[ " $groups " == *' docker '* ]]
+}
+
+grant_docker_group() {
+  local account="$1"
+  has_docker_group "$account" && return 0
+  getent group docker >/dev/null || die 'The Docker group does not exist. Ask the administrator to check the local Docker installation and socket permissions.'
+  confirm_bootstrap "Grant '$account' Docker access? Membership in the docker group is equivalent to root access on this machine." ||
+    die 'Docker group access was not approved. No group membership was changed.'
+  require_docker_admin
+  if ! docker_admin /usr/sbin/usermod -aG docker -- "$account" || ! has_docker_group "$account"; then
+    die "Could not grant Docker access to '$account'. Ask the administrator to check the docker group and socket permissions, then rerun setup."
+  fi
+  ok "Granted Docker access to '$account'."
+}
+
+install_linux_docker() (
+  local installer
+  command -v curl >/dev/null || die 'curl is required to download Docker. Ask the administrator to install curl or Docker Engine with Compose v2, then rerun setup.'
+  confirm_bootstrap 'Install Docker Engine and Compose v2 from get.docker.com? This adds the Docker package repository, installs system packages, and starts the Docker service.' ||
+    die 'Docker installation was not approved. Install Docker Engine with Compose v2 before rerunning setup.'
+  require_docker_admin
+  installer=$(mktemp) || die 'Could not create a temporary file for the Docker installer. Check free disk space and /tmp permissions.'
+  trap 'rm -f -- "$installer"' EXIT
+  step 'Installing Docker'
+  curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 15 --max-time 120 https://get.docker.com -o "$installer" ||
+    die 'Could not download the Docker installer. Check network access to get.docker.com and retry.'
+  [[ -s "$installer" ]] || die 'Docker returned an empty installer. No system packages were changed.'
+  docker_admin /bin/sh -s -- < "$installer" ||
+    die 'The Docker installer failed. Review its output above; it may have made partial changes. Ask the administrator to finish or repair the installation, then rerun setup.'
+  command -v docker >/dev/null || die 'Docker reported success but the CLI is not on PATH. Check the package installation before retrying.'
+  ok 'Docker installed.'
+)
+
+require_default_docker_context() {
+  local context
+  if [[ -n "${DOCKER_CONTEXT:-}" && "$DOCKER_CONTEXT" != default ]] ||
+      [[ -n "${DOCKER_HOST:-}" && "$DOCKER_HOST" != unix:///var/run/docker.sock && "$DOCKER_HOST" != unix:///run/docker.sock ]]; then
+    die 'Automatic recovery only supports the default local Docker Engine. Check the selected Docker context or DOCKER_HOST and rerun setup.'
+  fi
+  if command -v docker >/dev/null; then
+    context=$(docker context show) || die 'Could not determine the Docker context. Check Docker configuration before retrying.'
+    [[ "$context" == default ]] || die 'Automatic recovery will not change a custom Docker context. Select the default local engine or repair the current context before retrying.'
+  fi
+}
+
+prepare_linux_docker() {
+  require_default_docker_context
+  command -v docker >/dev/null || install_linux_docker
+  if command -v systemctl >/dev/null && [[ $(systemctl show -p LoadState --value docker.service 2>/dev/null) == loaded ]] &&
+      ! systemctl is-active --quiet docker.service; then
+    confirm_bootstrap 'Start the local Docker service? This can also start existing containers with restart policies.' ||
+      die 'Starting Docker was not approved. Start the service when ready and rerun setup.'
+    require_docker_admin
+    docker_admin systemctl start docker.service || die 'Could not start Docker. Review systemctl status docker.service and journalctl -u docker.service, then retry.'
+  fi
+}
+
+resume_linux_setup() {
+  local uid
+  local sudo_flags=(-n)
+  uid=$(id -u)
+  if ! command -v sudo >/dev/null; then
+    die 'Docker access is configured, but sudo is unavailable to refresh this session. Open a fresh login as this user, check docker info, and rerun setup.'
+  fi
+  if ! sudo -n -H -u "#$uid" -- docker info &>/dev/null; then
+    confirm_bootstrap 'Use sudo authentication to start a fresh session as your own user, not as root?' ||
+      die 'Open a fresh login as this user, check docker info, and rerun setup. Docker does not need to be reinstalled.'
+    sudo_flags=()
+    sudo -H -u "#$uid" -- docker info >/dev/null ||
+      die 'Could not verify Docker access in a fresh process. Review the error above before retrying.'
+  fi
+  hint 'Continuing as your user with refreshed Docker group membership…'
+  sudo "${sudo_flags[@]}" -H -u "#$uid" -- /bin/bash "$_SELF" --nexus-docker-handoff "$@" ||
+    die 'The resumed setup stopped. Review the error above; reconnect and rerun only after resolving it.'
+  exit 0
+}
+
+as_linux_user() {
+  local account="$1"; shift
+  # Do not transfer the administrator's Docker context, credentials, or installer overrides.
+  env -i PATH=/usr/local/bin:/usr/bin:/bin TERM="${TERM:-dumb}" \
+    /usr/sbin/runuser -u "$account" -- "$@"
+}
+
+run_staged_linux_wizard() (
+  local account="$1" uid="$2" stage
+  shift 2
+  stage=$(mktemp -d /tmp/nexus-handoff.XXXXXXXX) || die 'Cannot stage the wizard for the regular user. Check /tmp and retry.'
+  trap 'rm -f -- "$stage/setup.sh"; rmdir -- "$stage"' EXIT
+  # The directory remains root-owned. The payload is readable only by the selected account.
+  if ! install -m 400 -o "$uid" -- "$_SELF" "$stage/setup.sh" || ! chmod 711 -- "$stage"; then
+    die 'Cannot stage the wizard for the regular user. Sign in as that user and rerun setup.'
+  fi
+  as_linux_user "$account" /bin/bash -c 'cd -- "$HOME" || { echo "Cannot enter the user home directory." >&2; exit 1; }; exec /bin/bash "$@"' \
+    nexus-setup "$stage/setup.sh" --nexus-docker-handoff "$@"
+)
+
+linux_root_handoff() {
+  local account suggested uid gid
+  [[ "$OS" == linux && $(id -u) == 0 && "${ML_PACKAGED_INSTALL:-}" != 1 ]] || return 0
+  [[ "$NONINTERACTIVE_MODE" == no && "$DOCKER_HANDOFF" == no ]] ||
+    die 'Run Nexus setup as a regular user with access to Docker; unattended setup does not create accounts or install Docker.'
+  [[ -x /usr/sbin/runuser ]] || die 'Cannot switch users on this system: runuser is missing. Sign in as a regular user and rerun setup.'
+  warn 'Administrator access is used only for prerequisites. Nexus itself will run as a regular user.'
+  suggested=${SUDO_USER:-mintlayer}
+  [[ "$suggested" != root ]] || suggested=mintlayer
+  printf 'Regular account for Nexus [%s]: ' "$suggested"
+  IFS= read -r account || die 'Input closed before choosing a regular account. No account was created.'
+  account=${account:-$suggested}
+  [[ "$account" =~ ^[a-z_][a-z0-9_-]*$ && "$account" != root ]] || die 'Choose a valid regular Linux account name, not root.'
+  if ! getent passwd "$account" >/dev/null; then
+    [[ -x /usr/sbin/useradd ]] || die 'Cannot create a regular account: useradd is missing. Ask the administrator to create an account and rerun setup.'
+    confirm_bootstrap "Create local account '$account' with a home directory and no password or sudo privileges?" ||
+      die 'Account creation was not approved. Sign in as an existing regular user and rerun setup.'
+    /usr/sbin/useradd --create-home --user-group --shell /bin/bash -- "$account" ||
+      die "Could not create '$account'. Check the account and home directory before retrying."
+    ok "Created regular account '$account'."
+  fi
+  uid=$(id -u "$account") && gid=$(id -g "$account") && [[ "$uid" -ge 1000 && "$gid" -ge 1000 ]] ||
+    die 'Choose a regular user with a UID and GID of at least 1000.'
+  if ! as_linux_user "$account" docker --host unix:///var/run/docker.sock info &>/dev/null; then
+    prepare_linux_docker
+    if ! as_linux_user "$account" docker --host unix:///var/run/docker.sock info &>/dev/null; then
+      [[ -S /var/run/docker.sock && $(stat -c %G /var/run/docker.sock) == docker ]] ||
+        die 'The standard Docker socket is not available to the chosen user. Check the Docker service and socket ownership, then rerun setup.'
+      grant_docker_group "$account"
+      as_linux_user "$account" docker --host unix:///var/run/docker.sock info >/dev/null ||
+        die "'$account' still cannot reach Docker. Review the error above and rerun after fixing it."
+    fi
+  fi
+  hint "Continuing setup as '$account'…"
+  run_staged_linux_wizard "$account" "$uid" "$@" ||
+    die "Setup as '$account' stopped. Review the error above. Any completed prerequisite changes were kept."
+  exit 0
+}
+
 # ── Prerequisite checks ───────────────────────────────────────────────────────
 check_prereqs() {
   if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
@@ -641,94 +801,26 @@ check_prereqs() {
     [[ "$uid" -ge 1000 && "$gid" -ge 1000 && "${ML_USER_ID:-$uid}" == "$uid" && "${ML_GROUP_ID:-$gid}" == "$gid" ]] ||
       die 'Packaged setup requires the app UID and GID to match your login user and group (both at least 1000).'
     return
-  elif [[ "$NONINTERACTIVE_MODE" == "yes" ]] && ! command -v docker &>/dev/null; then
-    die "Docker is not installed or not in PATH. Install Docker first, then re-run this script."
   fi
-  if ! command -v docker &>/dev/null; then
-    if [[ "$OS" == "macos" ]]; then
-      err "Docker is not installed or not in PATH."
+  if [[ "$DOCKER_HANDOFF" == yes ]]; then
+    require_default_docker_context
+    docker info >/dev/null || die 'Docker is not available in the fresh session. Review the error above; setup will not repeat privileged changes.'
+  elif ! command -v docker &>/dev/null || ! docker info &>/dev/null; then
+    if [[ "$NONINTERACTIVE_MODE" == yes || "$OS" == macos ]]; then
+      err 'Docker is missing or the current user cannot reach it.'
       docker_install_hint
       exit 1
     else
-      # Linux - offer automatic installation
-      warn "Docker is not installed."
-      printf "${CYAN}│${RESET}\n"
-      _can_sudo=false
-      if [ "$(id -u)" -eq 0 ]; then
-        _can_sudo=true
-      elif command -v sudo &>/dev/null && sudo -n true 2>/dev/null; then
-        _can_sudo=true
-      elif command -v sudo &>/dev/null; then
-        # sudo exists but requires a password - try it
-        printf "${CYAN}│${RESET}  ${BOLD}sudo is required to install Docker.${RESET}\n"
-        if sudo true 2>/dev/null; then
-          _can_sudo=true
-        fi
-      fi
-
-      if [[ "$_can_sudo" == "true" ]]; then
-        _install_docker="no"
-        confirm _install_docker "Install Docker automatically using get.docker.com?" "Y"
-        if [[ "$_install_docker" == "yes" ]]; then
-          step "Installing Docker"
-          hint "Running the official Docker install script from get.docker.com…"
-          printf "${CYAN}│${RESET}\n"
-          if [ "$(id -u)" -eq 0 ]; then
-            curl -fsSL https://get.docker.com | sh
-          else
-            curl -fsSL https://get.docker.com | sudo sh
-          fi
-          if ! command -v docker &>/dev/null; then
-            err "Docker installation failed. Please install manually."
-            docker_install_hint
-            exit 1
-          fi
-          ok "Docker installed."
-
-          # Add current user to docker group so docker works without sudo
-          if [ "$(id -u)" -ne 0 ] && command -v usermod &>/dev/null; then
-            sudo usermod -aG docker "$USER" 2>/dev/null || true
-            hint "Added ${USER} to the docker group."
-          fi
-
-          # Enable and start the docker service
-          if command -v systemctl &>/dev/null; then
-            if [ "$(id -u)" -eq 0 ]; then
-              systemctl enable --now docker 2>/dev/null || true
-            else
-              sudo systemctl enable --now docker 2>/dev/null || true
-            fi
-          fi
-
-          # newgrp trick: re-exec this script under the docker group so we don't
-          # need a full logout/login just to use docker in the current shell.
-          if ! docker info &>/dev/null 2>&1; then
-            hint "Activating docker group membership without logout…"
-            exec sg docker "$_SELF" "$@"
-          fi
-
-          divider
+      prepare_linux_docker
+      if ! docker info &>/dev/null; then
+        if [[ ! -S /var/run/docker.sock || $(stat -c %G /var/run/docker.sock) != docker || -w /var/run/docker.sock ]] || has_docker_group; then
+          docker info >/dev/null || die 'The current user cannot reach the Docker engine. Review the error above, check the local Docker service and socket, then rerun setup.'
         else
-          err "Docker is required to continue."
-          docker_install_hint
-          exit 1
+          grant_docker_group "$(id -un)"
+          resume_linux_setup "$@"
         fi
-      else
-        err "Docker is not installed and sudo is not available to install it automatically."
-        docker_install_hint
-        exit 1
       fi
     fi
-  fi
-
-  if ! docker info &>/dev/null 2>&1; then
-    err "Docker is installed but the daemon is not running."
-    if [[ "$OS" == "macos" ]]; then
-      printf "  ${YELLOW}▲${RESET}  Start Docker Desktop and wait for it to finish loading, then re-run this script.\n\n"
-    else
-      printf "  ${YELLOW}▲${RESET}  Run: ${GRAY}sudo systemctl start docker${RESET}\n\n"
-    fi
-    exit 1
   fi
 
   if ! docker compose version &>/dev/null 2>&1 && ! command -v docker-compose &>/dev/null; then
@@ -915,13 +1007,14 @@ start_fresh_project() (
 # ─────────────────────────────────────────────────────────────────────────────
 # Prereqs and location selection
 # ─────────────────────────────────────────────────────────────────────────────
-check_prereqs
+linux_root_handoff "$@"
+check_prereqs "$@"
 select_install_dir
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Banner
 # ─────────────────────────────────────────────────────────────────────────────
-if [[ "$NONINTERACTIVE_MODE" != "yes" ]]; then clear; fi
+if [[ "$NONINTERACTIVE_MODE" != "yes" && -t 1 && -n "${TERM:-}" ]]; then clear 2>/dev/null || true; fi
 printf "\n"
 printf "${CYAN}${BOLD}"
 printf "  ███╗   ███╗██╗███╗   ██╗████████╗██╗      █████╗ ██╗   ██╗███████╗██████╗ \n"
@@ -936,41 +1029,6 @@ printf "  ${BOLD}Web GUI Setup${RESET}  ${GRAY}- node + wallet-rpc-daemon + web 
 printf "\n"
 printf "${GRAY}  This script writes your .env and starts the Docker stack.${RESET}\n"
 printf "\n"
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Root warning
-# ─────────────────────────────────────────────────────────────────────────────
-if [ "$(id -u)" -eq 0 ]; then
-  printf "${YELLOW}┌─────────────────────────────────────────────────────────────────────┐${RESET}\n"
-  printf "${YELLOW}│  ⚠  Running as root                                                 │${RESET}\n"
-  printf "${YELLOW}└─────────────────────────────────────────────────────────────────────┘${RESET}\n"
-  printf "\n"
-  if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
-    warn "Running as root - not recommended for a production wallet server. Continuing (non-interactive)."
-    printf "\n"
-  else
-  printf "  Running this setup as ${BOLD}root${RESET} is not recommended for a production wallet\n"
-  printf "  server. Any vulnerability in the app would give an attacker full host access.\n"
-  printf "\n"
-  printf "  ${BOLD}Recommended:${RESET} create a dedicated user and re-run this script as that user:\n"
-  printf "\n"
-  printf "    ${GRAY}adduser mintlayer${RESET}\n"
-  printf "    ${GRAY}usermod -aG docker mintlayer${RESET}\n"
-  printf "    ${GRAY}su - mintlayer${RESET}   ${GRAY}# then re-run this script${RESET}\n"
-  printf "\n"
-  printf "  Your existing SSH keys stay in ${GRAY}/root/.ssh/${RESET} - log back in as root\n"
-  printf "  to administer the server; use the mintlayer user only for this stack.\n"
-  printf "\n"
-  _continue_as_root="no"
-  confirm _continue_as_root "Continue as root anyway?" "N"
-  if [[ "$_continue_as_root" != "yes" ]]; then
-    printf "\n"
-    ok "Exiting. Re-run as a non-root user when ready."
-    exit 0
-  fi
-  printf "\n"
-  fi
-fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Step 1 - Network
