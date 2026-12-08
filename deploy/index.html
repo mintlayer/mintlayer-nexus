@@ -3,1122 +3,1551 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Install Mintlayer Web GUI</title>
-  <meta name="description" content="Set up a full Mintlayer node, wallet daemon, and web interface in one command using Docker.">
+  <title>Install Mintlayer Nexus | Windows, Linux and macOS</title>
+  <meta name="description" content="Run a self-hosted Mintlayer and Bitcoin node and wallet with passkeys, 2FA, staking, DEX, Ethereum bridge, Tailscale remote access, Telegram bot, and MCP server.">
+  <meta property="og:title" content="Install Mintlayer Nexus">
+  <meta property="og:description" content="Run your own Mintlayer and Bitcoin nodes with passkeys, 2FA, staking, DEX, Ethereum bridge, Tailscale access, Telegram alerts, and an MCP server.">
 
   <link rel="shortcut icon" type="image/x-icon" href="favicon.ico">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="apple-touch-icon" href="apple-touch-icon.svg">
-
-  <!-- Closest open-source match to Gilroy (used on mintlayer.org) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-
-  <!-- Umami analytics (self-hosted) -->
   <script defer src="https://a.tux.it/script.js" data-website-id="b1f4acc3-ad42-4c81-8657-840e1e20179b"></script>
-  <script defer src="https://a.tux.it/recorder.js" data-website-id="b1f4acc3-ad42-4c81-8657-840e1e20179b"></script>
 
   <style>
-    /* ── Design tokens (from mintlayer.org) ──────────────────────────── */
     :root {
-      --mint:        #37DB8C;
-      --mint-light:  #69EE96;
-      --purple:      #A383FF;
-      --bg-deep:     #04072A;
-      --bg-mid:      #1C1A5B;
-      --bg-card:     rgba(255, 255, 255, 0.04);
-      --border:      rgba(255, 255, 255, 0.09);
-      --border-mint: rgba(55, 219, 140, 0.28);
-      --txt:         #FFFFFF;
-      --txt-dim:     rgba(255, 255, 255, 0.55);
+      color-scheme: dark;
+      --mint: #37db8c;
+      --mint-light: #69ee96;
+      --bg-deep: #0b1019;
+      --border: #303c4d;
+      --card: #131c2a;
+      --text: #f3f6fa;
+      --muted: #b5c2d2;
     }
-
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
-    html { scroll-behavior: smooth; }
-
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body {
-      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      background: radial-gradient(58.51% 79.63% at 63.05% 106.42%, #275A83 0%, #1C1A5B 47.5%, #04072A 100%) fixed;
+      margin: 0;
       min-height: 100vh;
-      color: var(--txt);
-      -webkit-font-smoothing: antialiased;
-      -moz-osx-font-smoothing: grayscale;
+      background: var(--bg-deep) radial-gradient(ellipse at 84% -15%, #183249 0%, var(--bg-deep) 60%) no-repeat;
+      font: 1rem/1.6 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      color: var(--text);
     }
-
-    /* ── Header ──────────────────────────────────────────────────────── */
-    header {
+    h1, h2, h3, p, ol { margin: 0; }
+    a { color: var(--mint); text-underline-offset: 0.18em; }
+    a:hover { color: var(--mint-light); }
+    :focus-visible { outline: 2px solid var(--mint-light); outline-offset: 4px; }
+    .frame { width: min(1120px, calc(100% - clamp(32px, 8vw, 96px))); margin-inline: auto; }
+    header, footer { position: relative; z-index: 2; background: #0b1019; }
+    header { border-bottom: 1px solid var(--border); }
+    .page-stage { position: relative; overflow-x: clip; }
+    .genesis-backdrop {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: min(100%, 840px);
+      pointer-events: none;
+      z-index: 0;
+      overflow: hidden;
+      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
+      mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
+    }
+    .genesis-backdrop canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .site-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px 24px;
+      min-height: 72px;
+      padding-block: 8px;
+    }
+    footer { border-top: 1px solid var(--border); font-size: 0.875rem; }
+    header a, footer a { display: inline-flex; align-items: center; min-height: 44px; }
+    header .logo { gap: 9px; color: var(--text); font-size: 1.125rem; font-weight: 800; text-decoration: none; }
+    .logo img { width: 28px; height: 28px; }
+    footer nav { display: flex; flex-wrap: wrap; gap: 0 20px; }
+    footer p, .source-link { color: var(--muted); }
+    .source-link { gap: 8px; font-size: 0.875rem; text-decoration: none; }
+    .source-link:hover { text-decoration: underline; }
+    main { position: relative; z-index: 1; padding-block: clamp(36px, 6vw, 80px) 56px; }
+    .download-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+      align-items: start;
+      gap: clamp(28px, 5.5vw, 80px);
+    }
+    .hero { position: relative; padding-top: 12px; }
+    .eyebrow {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--mint);
+      font-size: 0.75rem;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+    .eyebrow::before { content: ''; width: 16px; height: 1px; background: currentColor; }
+    h1 { margin: 18px 0; font-size: clamp(3rem, 6.65vw, 6.125rem); font-weight: 800; line-height: 0.98; letter-spacing: -0.048em; word-spacing: 0.03em; }
+    h1 span { display: block; color: var(--mint); }
+    .hero .lede { max-width: 29rem; color: var(--muted); font-size: clamp(1rem, 1.55vw, 1.25rem); }
+    .topology-wrap { width: min(100%, 460px); margin-top: 24px; }
+    .topology-stage {
+      position: relative;
+      border-radius: 16px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(130, 230, 190, 0.08);
+    }
+    .topology { display: block; width: 100%; height: auto; position: relative; z-index: 1; }
+    .topology-fx {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 2;
+      pointer-events: none;
+      mix-blend-mode: screen;
+      border-radius: 16px;
+    }
+    .topology-stage.is-interactive .core { cursor: pointer; }
+    .topology-stage.is-resetting *,
+    .topology-stage.is-resetting *::before,
+    .topology-stage.is-resetting *::after { animation: none !important; }
+    .topology-actions {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 8px;
+    }
+    .genesis-replay {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 30px;
+      padding: 4px 11px;
+      border: 1px solid rgba(76, 101, 117, 0.55);
+      border-radius: 999px;
+      background: rgba(15, 24, 36, 0.72);
+      color: var(--muted);
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      line-height: 1;
+      opacity: 0.78;
+    }
+    .genesis-replay:hover, .genesis-replay:focus-visible {
+      opacity: 1;
+      border-color: var(--mint);
+      color: var(--mint-light);
+      background: rgba(21, 46, 48, 0.78);
+    }
+    .genesis-replay svg { flex: 0 0 auto; }
+    .topology .sweep, .topology .surge, .topology .ripple { opacity: 0; }
+    .topology .core { transform-origin: 230px 69px; }
+    .topology .endpoint { transform-origin: 74px 69px; }
+    .topology .endpoint:last-of-type { transform-origin: 386px 69px; }
+    @media (prefers-reduced-motion: no-preference) {
+      button, .primary, a {
+        transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease, opacity 160ms ease;
+      }
+      .genesis-replay svg { transition: transform 340ms cubic-bezier(.16, 1, .3, 1); }
+      .genesis-replay:hover svg { transform: rotate(-55deg); }
+      .genesis-replay.is-spinning svg { transform: rotate(-360deg); }
+      .eyebrow, h1, .hero .lede { animation: intro-in 760ms cubic-bezier(.16, 1, .3, 1) both; }
+      h1 { animation-delay: 80ms; }
+      .hero .lede { animation-delay: 160ms; }
+      .topology .sweep { animation: scan 880ms 910ms cubic-bezier(.16, 1, .3, 1) both; }
+      .topology .core { animation: core-in 760ms 880ms cubic-bezier(.16, 1, .3, 1) both; }
+      .topology .surge { stroke-dasharray: 24 100; animation: surge 640ms 1010ms cubic-bezier(.22, 1, .36, 1) both; }
+      .topology .endpoint { animation: endpoint-in 680ms 1280ms cubic-bezier(.16, 1, .3, 1) both; }
+      .topology .endpoint:last-of-type { animation-delay: 1320ms; }
+      .topology .ripple { transform-origin: 230px 69px; animation: ripple 1050ms 950ms cubic-bezier(.12, .85, .25, 1) both; }
+      .topology .ripple:nth-of-type(2) { animation-delay: 1060ms; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .genesis-backdrop, .topology-fx, .topology-actions { display: none !important; }
+    }
+    @keyframes intro-in {
+      from { opacity: .64; transform: translateY(12px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes scan {
+      0% { transform: translateX(-160px); opacity: 0; }
+      24% { opacity: .52; }
+      100% { transform: translateX(470px); opacity: 0; }
+    }
+    @keyframes surge {
+      0% { opacity: 0; stroke-dashoffset: 24; }
+      14% { opacity: 1; }
+      82% { opacity: 1; }
+      100% { opacity: 0; stroke-dashoffset: -100; }
+    }
+    @keyframes core-in {
+      0% { opacity: .28; transform: scale(.86); filter: brightness(2.15) drop-shadow(0 0 18px rgba(176, 255, 213, 0.85)); }
+      30% { opacity: 1; transform: scale(1.045); filter: brightness(1.45) drop-shadow(0 0 22px rgba(105, 238, 150, 0.75)); }
+      100% { opacity: 1; transform: scale(1); filter: brightness(1) drop-shadow(0 0 10px rgba(55, 219, 140, 0.25)); }
+    }
+    @keyframes endpoint-in {
+      0% { opacity: .48; transform: scale(.94); filter: brightness(1); }
+      45% { opacity: 1; transform: scale(1.045); filter: brightness(1.38) drop-shadow(0 0 12px rgba(55, 219, 140, 0.45)); }
+      100% { opacity: 1; transform: scale(1); filter: brightness(1); }
+    }
+    @keyframes ripple {
+      0% { opacity: .85; transform: scale(.38); }
+      100% { opacity: 0; transform: scale(2.55); }
+    }
+    .download-area {
+      min-width: 0;
+      border: 1px solid #405463;
+      border-radius: 24px;
+      padding: clamp(18px, 3vw, 32px);
+      background: rgba(19, 28, 42, 0.92);
+      backdrop-filter: blur(8px);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(160, 225, 200, 0.08);
+    }
+    .platform-picker { margin-bottom: 22px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+    .platform-picker p { color: var(--muted); font-size: 0.875rem; margin-bottom: 9px; }
+    .platform-buttons { display: flex; gap: 6px; }
+    .platform-buttons button { flex: 1; padding-inline: 8px; font-size: 0.875rem; }
+    .choose-platform { max-width: 28rem; color: var(--muted); }
+    button, .primary {
+      min-height: 44px;
+      padding: 8px 16px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--card);
+      color: var(--text);
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--mint); }
+    button[aria-pressed="true"] { border-color: var(--mint); color: var(--mint); background: #172d2e; }
+    .installer:has(~ .installer:not([hidden])) { border-bottom: 1px solid var(--border); margin-bottom: 22px; padding-bottom: 22px; }
+    .installer > * + *, .installer details > * + * { margin-top: 12px; }
+    h2 { font-size: 1.55rem; letter-spacing: -0.035em; line-height: 1.2; }
+    .installer p, .installer ol { color: var(--muted); font-size: 0.925rem; }
+    .primary {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 22px 48px;
-      border-bottom: 1px solid var(--border);
-      position: sticky;
-      top: 0;
-      backdrop-filter: blur(20px);
-      -webkit-backdrop-filter: blur(20px);
-      background: rgba(4, 7, 42, 0.6);
-      z-index: 10;
-    }
-
-    .logo { display: flex; align-items: center; text-decoration: none; }
-    .logo svg { height: 26px; width: auto; color: var(--txt); }
-
-    .header-link {
-      color: var(--txt-dim);
+      gap: 10px;
+      min-height: 54px;
       text-decoration: none;
-      font-size: 14px;
-      font-weight: 500;
-      transition: color 0.2s;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .header-link:hover { color: var(--txt); }
-    .header-link svg { opacity: 0.6; }
-
-    /* ── Hero ────────────────────────────────────────────────────────── */
-    main {
-      max-width: 800px;
-      margin: 0 auto;
-      padding: 80px 24px 80px;
-      text-align: center;
-    }
-
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      background: rgba(55, 219, 140, 0.10);
-      border: 1px solid var(--border-mint);
-      color: var(--mint);
-      font-size: 12px;
-      font-weight: 700;
-      padding: 6px 16px;
-      border-radius: 100px;
-      margin-bottom: 32px;
-    }
-
-    .badge-dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
+      border-color: var(--mint);
       background: var(--mint);
-      animation: pulse 2s ease-in-out infinite;
+      color: var(--bg-deep);
     }
-
-    @keyframes pulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50%       { opacity: 0.5; transform: scale(0.8); }
-    }
-
-    h1 {
-      font-size: clamp(38px, 5.5vw, 60px);
-      font-weight: 800;
-      line-height: 1.1;
-      letter-spacing: -0.025em;
-      margin-bottom: 22px;
-    }
-
-    h1 .accent { color: var(--mint); }
-
-    .subtitle {
-      font-size: 18px;
-      color: var(--txt-dim);
-      line-height: 1.65;
-      max-width: 520px;
-      margin: 0 auto 52px;
-    }
-
-    /* ── Command box ─────────────────────────────────────────────────── */
-    .install-wrap {
-      max-width: 640px;
-      margin: 0 auto 16px;
-    }
-
-    .install-box {
+    .primary svg { flex: 0 0 20px; }
+    .primary:hover { border-color: var(--mint-light); background: var(--mint-light); color: var(--bg-deep); box-shadow: 0 8px 24px rgba(55, 219, 140, 0.22); }
+    .installer .note, .command-status { font-size: 0.875rem; }
+    .download-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 0 14px; }
+    #windows-checksum a { display: inline-flex; align-items: center; min-height: 44px; }
+    .installer details { border-top: 1px solid var(--border); margin-top: 0; }
+    .installer :not(details) + details { margin-top: 16px; }
+    .installer details[open] { padding-bottom: 14px; }
+    .agent-option { margin-top: 14px; padding-inline: 12px; border: 1px solid #38675e; border-radius: 10px; background: #172d2e; }
+    .agent-option summary { color: var(--mint); }
+    .agent-option[open] { padding-bottom: 12px; }
+    .agent-option p { margin-top: 8px; color: var(--muted); font-size: 0.875rem; }
+    .agent-option blockquote { margin: 12px 0; padding: 10px 12px; border-left: 2px solid var(--mint); background: var(--bg-deep); font-size: 0.875rem; }
+    .agent-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 0.875rem; }
+    summary { color: var(--text); font-size: 0.875rem; font-weight: 700; cursor: pointer; padding: 11px 0; min-height: 44px; }
+    summary:hover, summary::marker { color: var(--mint); }
+    ol { padding-left: 1.35rem; }
+    li + li { margin-top: 8px; }
+    code { font: 0.9rem/1.5 ui-monospace, 'Cascadia Code', Consolas, monospace; overflow-wrap: anywhere; }
+    .command {
       display: flex;
       align-items: center;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid var(--border-mint);
-      border-radius: 14px;
-      padding: 6px 6px 6px 22px;
-      gap: 12px;
-      transition: border-color 0.2s, box-shadow 0.2s;
-    }
-
-    .install-box:hover {
-      border-color: rgba(55, 219, 140, 0.5);
-      box-shadow: 0 0 0 3px rgba(55, 219, 140, 0.08);
-    }
-
-    .terminal-prompt {
-      color: var(--mint);
-      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', 'Menlo', monospace;
-      font-size: 15px;
-      opacity: 0.7;
-      flex-shrink: 0;
-    }
-
-    .install-box code {
-      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', 'Menlo', monospace;
-      font-size: 14px;
-      color: rgba(255, 255, 255, 0.9);
-      flex: 1;
-      text-align: left;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      letter-spacing: 0.01em;
-    }
-
-    .copy-btn {
-      background: var(--mint);
-      color: #04072A;
-      border: none;
-      padding: 10px 22px;
-      border-radius: 9px;
-      font-family: inherit;
-      font-size: 13px;
-      font-weight: 700;
-      cursor: pointer;
-      transition: background 0.15s, transform 0.1s;
-      white-space: nowrap;
-      flex-shrink: 0;
-      display: flex;
-      align-items: center;
-      gap: 7px;
-    }
-
-    .copy-btn:hover  { background: var(--mint-light); }
-    .copy-btn:active { transform: scale(0.96); }
-
-    .copy-btn.copied {
-      background: #69EE96;
-    }
-
-    .copy-btn svg { flex-shrink: 0; transition: opacity 0.15s; }
-
-    /* ── Terminal | Agent tabs ─────────────────────────────────────────── */
-    .install-tabs {
-      display: flex;
-      justify-content: center;
-      gap: 8px;
-      margin-bottom: 12px;
-    }
-
-    .install-tab {
-      background: transparent;
-      border: 1px solid var(--border);
-      color: var(--txt-dim);
-      font-family: inherit;
-      font-size: 13px;
-      font-weight: 600;
-      padding: 7px 20px;
-      border-radius: 100px;
-      cursor: pointer;
-      transition: color 0.15s, border-color 0.15s, background 0.15s;
-    }
-
-    .install-tab:hover {
-      color: var(--txt);
-      border-color: rgba(255, 255, 255, 0.2);
-    }
-
-    .install-tab.active {
-      background: rgba(55, 219, 140, 0.10);
-      border-color: var(--border-mint);
-      color: var(--mint);
-    }
-
-    .install-box-agent code {
-      white-space: normal;
-      line-height: 1.5;
-    }
-
-    .platform-note {
-      font-size: 13px;
-      color: var(--txt-dim);
-      margin-bottom: 72px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
       flex-wrap: wrap;
-    }
-
-    .platform-note .sep { opacity: 0.3; }
-
-    .platform-note a {
-      color: var(--mint);
-      text-decoration: none;
-      font-weight: 500;
-      cursor: pointer;
-    }
-    .platform-note a:hover { text-decoration: underline; }
-
-    .windows-setup {
-      max-width: 640px;
-      margin: 0 auto 44px;
-      padding: 24px 18px;
+      gap: 8px 12px;
+      margin-top: 6px;
+      padding: 8px 10px;
+      border-radius: 8px;
       border: 1px solid var(--border);
-      border-radius: 14px;
-      background: rgba(255, 255, 255, 0.04);
+      background: var(--bg-deep);
+      color: var(--text);
     }
-    .windows-setup h2 { font-size: 20px; margin-bottom: 8px; }
-    .windows-setup p {
-      max-width: 460px;
-      margin: 0 auto 16px;
-      color: var(--txt-dim);
-      line-height: 1.55;
-    }
-    .windows-setup .copy-btn {
-      display: inline-flex;
-      justify-content: center;
-      min-height: 44px;
-      font-size: 15px;
-      text-decoration: none;
-    }
-    .windows-setup .platform-note { margin: 12px 0 0; }
-    .windows-setup .download-status { margin: 0; }
-    .windows-setup .download-status:not(:empty) { margin: 8px auto 0; }
-    .windows-manual { max-width: 460px; margin: 16px auto 0; text-align: left; }
-    .windows-manual summary { color: var(--mint); cursor: pointer; }
-    .windows-manual ol { padding-left: 22px; color: var(--txt-dim); line-height: 1.55; }
-    .windows-manual li { margin-top: 8px; }
-    .windows-manual a { color: var(--mint); }
-    .windows-manual code { display: block; overflow-wrap: anywhere; margin-top: 4px; color: var(--txt); }
-
-    /* ── Modal ───────────────────────────────────────────────────────── */
-    .modal-backdrop {
-      display: none;
-      position: fixed;
-      inset: 0;
-      background: rgba(4, 7, 42, 0.82);
-      backdrop-filter: blur(8px);
-      -webkit-backdrop-filter: blur(8px);
-      z-index: 100;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-    }
-
-    .modal-backdrop.open {
-      display: flex;
-    }
-
-    .modal {
-      background: #0d1040;
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      width: 100%;
-      max-width: 780px;
-      max-height: 82vh;
+    .command code { flex: 1 1 14rem; min-width: 0; }
+    .command button { font-size: 0.875rem; }
+    .command-status:empty, .availability:empty { margin: 0; }
+    .features { margin-top: clamp(40px, 6.5vw, 80px); padding-top: 32px; border-top: 1px solid var(--border); }
+    .features-head { margin-bottom: 24px; }
+    .features-head h2 { margin-bottom: 6px; }
+    .features-lede { max-width: 44rem; color: var(--muted); font-size: 0.95rem; }
+    .setup-notes { margin-top: 36px; }
+    .setup-notes h2 { margin-bottom: 20px; }
+    .setup-notes details { margin-top: 16px; padding-inline: 18px; border-block: 1px solid var(--border); }
+    .setup-notes details p { margin-bottom: 12px; color: var(--muted); font-size: 0.875rem; }
+    .feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .feature-grid article {
       display: flex;
       flex-direction: column;
-      box-shadow: 0 32px 80px rgba(0,0,0,0.6);
-      animation: modal-in 0.18s ease;
+      padding: 20px;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: rgba(19, 28, 42, 0.78);
+      box-shadow: inset 0 1px 0 rgba(160, 225, 200, 0.05);
     }
-
-    @keyframes modal-in {
-      from { opacity: 0; transform: translateY(10px) scale(0.98); }
-      to   { opacity: 1; transform: translateY(0) scale(1); }
-    }
-
-    .modal-header {
+    .feature-meta {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 18px 24px 16px;
-      border-bottom: 1px solid var(--border);
-      flex-shrink: 0;
+      gap: 8px;
+      margin-bottom: 10px;
     }
-
-    .modal-title {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-size: 14px;
-      font-weight: 700;
-    }
-
-    .modal-title-file {
-      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
-      font-size: 13px;
+    .feature-kicker {
       color: var(--mint);
-      background: rgba(55, 219, 140, 0.10);
-      border: 1px solid var(--border-mint);
-      padding: 3px 10px;
-      border-radius: 6px;
-    }
-
-    .modal-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .modal-copy-btn {
-      background: var(--mint);
-      color: #04072A;
-      border: none;
-      padding: 7px 16px;
-      border-radius: 8px;
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 700;
-      cursor: pointer;
-      transition: background 0.15s;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .modal-copy-btn:hover { background: var(--mint-light); }
-
-    .modal-close-btn {
-      background: rgba(255,255,255,0.07);
-      border: 1px solid var(--border);
-      color: var(--txt-dim);
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      transition: background 0.15s, color 0.15s;
-      flex-shrink: 0;
-    }
-    .modal-close-btn:hover { background: rgba(255,255,255,0.12); color: var(--txt); }
-
-    .modal-body {
-      overflow-y: auto;
-      padding: 0;
-      flex: 1;
-    }
-
-    /* Custom scrollbar */
-    .modal-body::-webkit-scrollbar { width: 6px; }
-    .modal-body::-webkit-scrollbar-track { background: transparent; }
-    .modal-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.15); border-radius: 3px; }
-
-    .modal-body pre {
-      margin: 0;
-      padding: 24px;
-      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', 'Menlo', monospace;
-      font-size: 12.5px;
-      line-height: 1.7;
-      color: rgba(255,255,255,0.82);
-      tab-size: 2;
-      white-space: pre;
-      overflow-x: auto;
-    }
-
-    /* Simple bash syntax colouring */
-    .modal-body pre .sh-comment  { color: #5a6a8a; font-style: italic; }
-    .modal-body pre .sh-string   { color: #a8d8a0; }
-    .modal-body pre .sh-keyword  { color: #A383FF; font-weight: 600; }
-    .modal-body pre .sh-builtin  { color: #69b4ff; }
-    .modal-body pre .sh-var      { color: #ffd580; }
-    .modal-body pre .sh-mint     { color: var(--mint); }
-    .modal-body pre .sh-number   { color: #ff9580; }
-
-    .modal-loading {
-      padding: 48px 24px;
-      text-align: center;
-      color: var(--txt-dim);
-      font-size: 14px;
-    }
-
-    .modal-error {
-      padding: 48px 24px;
-      text-align: center;
-      color: #ff9580;
-      font-size: 14px;
-    }
-
-    .modal-footer {
-      padding: 12px 24px;
-      border-top: 1px solid var(--border);
-      font-size: 12px;
-      color: var(--txt-dim);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-shrink: 0;
-    }
-
-    .modal-line-count {
-      font-family: 'SF Mono', 'Fira Code', monospace;
-    }
-
-    /* ── Features ────────────────────────────────────────────────────── */
-    .section-label {
-      font-size: 11px;
-      font-weight: 700;
-      letter-spacing: 0.12em;
+      font: 700 0.7rem/1.2 ui-monospace, 'Cascadia Code', Consolas, monospace;
+      letter-spacing: 0.1em;
       text-transform: uppercase;
-      color: var(--txt-dim);
-      margin-bottom: 24px;
     }
-
-    .features {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 14px;
-      margin-bottom: 20px;
-      text-align: left;
-    }
-
-    .card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 24px;
-      transition: border-color 0.2s, background 0.2s;
-    }
-
-    .card:hover {
-      background: rgba(255, 255, 255, 0.06);
-      border-color: rgba(255, 255, 255, 0.16);
-    }
-
-    .card-icon {
-      width: 40px;
-      height: 40px;
-      background: rgba(55, 219, 140, 0.10);
-      border-radius: 10px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      margin-bottom: 16px;
-      font-size: 18px;
-    }
-
-    .card h3 {
-      font-size: 14px;
-      font-weight: 700;
-      margin-bottom: 7px;
-      letter-spacing: -0.01em;
-    }
-
-    .card p {
-      font-size: 13px;
-      color: var(--txt-dim);
-      line-height: 1.55;
-    }
-
-    /* ── What gets installed ─────────────────────────────────────────── */
-    .stack-grid {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 10px;
-      margin-bottom: 72px;
-    }
-
-    .stack-item {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px 18px;
-      text-align: left;
-    }
-
-    .stack-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--mint);
-      flex-shrink: 0;
-    }
-
-    .stack-item span {
-      font-size: 13px;
+    .feature-tag {
+      padding: 3px 8px;
+      border: 1px solid rgba(76, 101, 117, 0.7);
+      border-radius: 999px;
+      background: rgba(11, 16, 25, 0.72);
+      color: var(--muted);
+      font-size: 0.7rem;
       font-weight: 600;
+      line-height: 1.2;
+      white-space: nowrap;
     }
-
-    .stack-item small {
-      display: block;
-      font-size: 12px;
-      color: var(--txt-dim);
-      font-weight: 400;
-      margin-top: 1px;
+    .next-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 28px; }
+    h3 { font-size: 1rem; margin-bottom: 6px; line-height: 1.3; }
+    .feature-grid p, .next-steps p { color: var(--muted); font-size: 0.875rem; line-height: 1.55; }
+    .next-steps { margin-top: 20px; padding: 20px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); }
+    @media (prefers-reduced-motion: no-preference) {
+      .feature-grid article { transition: border-color 180ms ease; }
+      .feature-grid article:hover { border-color: #3e5b68; }
     }
-
-    /* ── Requirements ────────────────────────────────────────────────── */
-    .requirements {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 28px 32px;
-      text-align: left;
-      margin-bottom: 72px;
+    @media (max-width: 960px) {
+      .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
-
-    .requirements .section-label {
-      margin-bottom: 18px;
+    @media (max-width: 760px) {
+      .download-layout { grid-template-columns: 1fr; gap: 24px; }
+      .hero { padding-top: 0; }
+      h1 { font-size: clamp(2.65rem, 8vw, 4.5rem); }
+      .topology-wrap { margin-top: 16px; }
     }
-
-    .req-list {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-    }
-
-    .req-pill {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      background: rgba(255, 255, 255, 0.05);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 14px;
-      font-size: 13px;
-      font-weight: 500;
-    }
-
-    .req-pill .dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 50%;
-      background: var(--mint);
-      flex-shrink: 0;
-    }
-
-    /* ── Footer ──────────────────────────────────────────────────────── */
-    footer {
-      border-top: 1px solid var(--border);
-      padding: 28px 48px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 12px;
-    }
-
-    .footer-logo { display: flex; align-items: center; text-decoration: none; }
-    .footer-logo svg { height: 20px; width: auto; color: var(--txt); opacity: 0.6; }
-
-    .footer-links {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 24px;
-      font-size: 13px;
-      color: var(--txt-dim);
-    }
-
-    .footer-links a {
-      color: var(--txt-dim);
-      text-decoration: none;
-      transition: color 0.2s;
-    }
-    .footer-links a:hover { color: var(--mint); }
-
-    /* ── Responsive ──────────────────────────────────────────────────── */
-    @media (max-width: 640px) {
-      header   { padding: 18px 20px; }
-      main     { padding: 56px 20px 60px; }
-      .features, .stack-grid { grid-template-columns: 1fr; }
-      footer   { padding: 24px 20px; flex-direction: column; align-items: flex-start; }
-      .install-box code { font-size: 12px; }
+    @media (max-width: 600px) {
+      .feature-grid, .next-steps { grid-template-columns: 1fr; }
     }
   </style>
 </head>
 <body>
+  <header>
+    <div class="site-bar frame">
+      <a href="https://www.mintlayer.org" class="logo"><img src="/favicon.svg" alt="" width="28" height="28">Mintlayer</a>
+      <a class="source-link" href="https://github.com/mintlayer/mintlayer-nexus">Nexus on GitHub <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M4 12l8-8m-6 0h6v6"/></svg></a>
+    </div>
+  </header>
 
-<!-- ── Header ──────────────────────────────────────────────────────────── -->
-<header>
-  <a href="https://www.mintlayer.org" class="logo" aria-label="Mintlayer">
-    <svg viewBox="0 0 149 31" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <path d="M0 0L5.76399 2.42681V27.4018L0 29.8286V0Z" fill="#37DB8C"/>
-      <path d="M30.1878 29.8286L24.4238 27.4018V2.42681L30.1878 0V29.8286Z" fill="#37DB8C"/>
-      <path d="M8.18848 26.4021L13.8824 24.0041V14.4048L8.18848 12.0068V26.4021Z" fill="#37DB8C"/>
-      <path d="M21.9991 3.44165L16.3071 5.83957V15.4043L21.9991 17.8022V3.44165Z" fill="#37DB8C"/>
-      <path d="M56.4881 6.1228H52.8058L47.6177 14.8978L42.4049 6.1228H38.7207V24.6821H42.3007V12.6713L47.415 21.2615H47.8298L52.9441 12.6444V24.6821H56.4976L56.4881 6.1228Z" fill="currentColor"/>
-      <path d="M59.7163 24.6822H63.0633V11.4253H59.7163V24.6822Z" fill="currentColor"/>
-      <path d="M73.3352 11.0537C71.5983 11.0537 70.2496 11.7163 69.4711 12.9104V11.4254H66.126V24.6824H69.4711V17.5271C69.4711 15.2159 70.6909 14.2394 72.3237 14.2394C73.8296 14.2394 74.8922 15.1677 74.8922 16.9705V24.6862H78.2393V16.5429C78.2393 13.0163 76.0856 11.0537 73.3352 11.0537Z" fill="currentColor"/>
-      <path d="M88.5128 14.7129V11.4251H85.5825V7.71362L82.2355 9.34691V11.4251H79.9795V14.7129H82.2355V20.2233C82.2355 23.8018 83.819 25.2078 88.5128 24.6763V21.5753C86.594 21.6813 85.5825 21.6543 85.5825 20.2271V14.7129H88.5128Z" fill="currentColor"/>
-      <path d="M90.873 24.6822H94.2182V5.32739H90.873V24.6822Z" fill="currentColor"/>
-      <path d="M107.138 11.4251V12.9891C106.205 11.7968 104.803 11.063 102.911 11.063C99.4594 11.0534 96.603 14.1023 96.603 18.0545C96.603 22.0068 99.4557 25.0538 102.907 25.0538C104.801 25.0538 106.201 24.3122 107.135 23.1181V24.682H110.48V11.4251H107.138ZM103.54 21.793C101.49 21.793 99.9595 20.281 99.9595 18.0545C99.9595 15.828 101.49 14.3161 103.54 14.3161C105.589 14.3161 107.138 15.8261 107.138 18.0545C107.138 20.283 105.608 21.793 103.532 21.793H103.54Z" fill="currentColor"/>
-      <path d="M121.974 11.4253L119.095 20.3352L115.723 11.4253H112.065L117.382 24.2681C116.761 26.0439 115.827 26.8394 113.984 26.8144V29.9962C117.278 30.1888 119.477 28.5112 120.832 24.6919L125.554 11.4349L121.974 11.4253Z" fill="currentColor"/>
-      <path d="M129.467 19.4528H139.245C139.329 18.9897 139.373 18.5198 139.376 18.0488C139.376 14.1505 136.652 11.0476 132.812 11.0476C128.74 11.0476 125.965 14.0965 125.965 18.0488C125.965 22.001 128.713 25.048 133.072 25.048C135.563 25.048 137.508 24.0137 138.726 22.2109L136.029 20.62C135.46 21.3904 134.42 21.9451 133.123 21.9451C131.359 21.9567 129.941 21.2094 129.467 19.4528ZM129.414 16.8026C129.804 15.1058 131.022 14.1235 132.812 14.1235C134.212 14.1235 135.614 14.8939 136.032 16.8026H129.414Z" fill="currentColor"/>
-      <path d="M145.056 13.7057V11.4252H141.711V24.6822H145.056V18.3455C145.056 15.5624 147.261 14.7669 149 14.9788V11.1594C147.367 11.1594 145.73 11.9029 145.056 13.7057Z" fill="currentColor"/>
-      <path d="M59.7163 7.53074V9.38359H63.0633V6.1228L59.7163 7.53074Z" fill="currentColor"/>
-    </svg>
-  </a>
-
-  <a href="https://www.mintlayer.org" class="header-link">
-    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <path d="M8.5 2.5L3.5 7L8.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-    mintlayer.org
-  </a>
-</header>
-
-<!-- ── Hero ────────────────────────────────────────────────────────────── -->
-<main>
-  <div class="badge">
-    <span class="badge-dot"></span>
-    <span id="badge-text">Linux &amp; macOS installer</span>
+  <div class="page-stage" id="page-stage">
+  <div class="genesis-backdrop" id="genesis-backdrop" aria-hidden="true">
+    <canvas id="genesis-backdrop-canvas"></canvas>
   </div>
+  <main class="frame">
+    <div class="download-layout">
+      <div class="hero" id="hero">
+        <p class="eyebrow">Your node. Your wallet.</p>
+        <h1>Install <span>Mintlayer Nexus</span></h1>
+        <p class="lede">Run your own Mintlayer and Bitcoin nodes with passkey and 2FA security, staking, DEX, Ethereum bridge, Tailscale remote access, Telegram alerts, and an MCP server.</p>
+        <div class="topology-wrap">
+          <div class="topology-stage" id="topology-stage">
+            <svg class="topology" aria-hidden="true" width="460" height="172" viewBox="0 0 460 172" fill="none">
+              <defs>
+                <pattern id="node-grid" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#5c7987" opacity=".42"/></pattern>
+                <radialGradient id="core-light" cx="50%" cy="40%" r="58%"><stop stop-color="#37db8c" stop-opacity=".2"/><stop offset=".55" stop-color="#199e85" stop-opacity=".07"/><stop offset="1" stop-color="#37db8c" stop-opacity="0"/></radialGradient>
+                <radialGradient id="core-medallion-bg" cx="50%" cy="35%" r="65%"><stop stop-color="#1e4444"/><stop offset="1" stop-color="#11242b"/></radialGradient>
+                <linearGradient id="frame-stroke" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#3a5266"/><stop offset=".5" stop-color="#2c4452"/><stop offset="1" stop-color="#283847"/></linearGradient>
+                <linearGradient id="scan-light"><stop stop-color="#37db8c" stop-opacity="0"/><stop offset=".68" stop-color="#37db8c" stop-opacity=".16"/><stop offset=".84" stop-color="#b8ffe0" stop-opacity=".42"/><stop offset=".92" stop-color="#37db8c" stop-opacity=".16"/><stop offset="1" stop-color="#37db8c" stop-opacity="0"/></linearGradient>
+                <clipPath id="topology-frame"><rect x="2" y="2" width="456" height="168" rx="15"/></clipPath>
+                <filter id="trace-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.8"/></filter>
+              </defs>
+              <rect x="1" y="1" width="458" height="170" rx="16" fill="#0b131e" stroke="url(#frame-stroke)"/>
+              <g clip-path="url(#topology-frame)">
+                <rect x="2" y="2" width="456" height="168" fill="url(#node-grid)"/>
+                <rect x="2" y="2" width="456" height="168" fill="url(#core-light)"/>
+                <rect class="sweep" x="0" y="2" width="160" height="168" fill="url(#scan-light)"/>
+                <path d="M101 69h95m68 0h95" stroke="#4f7080" stroke-dasharray="3 5"/>
+                <g fill="#5b8896">
+                  <circle cx="101" cy="69" r="2"/>
+                  <circle cx="196" cy="69" r="2" fill="#37db8c"/>
+                  <circle cx="264" cy="69" r="2" fill="#37db8c"/>
+                  <circle cx="359" cy="69" r="2"/>
+                </g>
+                <g stroke="#37db8c" stroke-linecap="round">
+                  <path class="surge" pathLength="100" d="M196 69H101" stroke-width="7" filter="url(#trace-glow)"/>
+                  <path class="surge" pathLength="100" d="M264 69h95" stroke-width="7" filter="url(#trace-glow)"/>
+                  <path class="surge" pathLength="100" d="M196 69H101" stroke="#dcfff0" stroke-width="2"/>
+                  <path class="surge" pathLength="100" d="M264 69h95" stroke="#dcfff0" stroke-width="2"/>
+                </g>
+                <g stroke="#69ee96" stroke-width="1.25"><circle class="ripple" cx="230" cy="69" r="42"/><circle class="ripple" cx="230" cy="69" r="42" stroke="#2ee8d5"/></g>
+                <g fill="#b5c2d2" font-size="10" letter-spacing="1.7" text-anchor="middle" font-family="monospace">
+                  <g class="endpoint">
+                    <rect x="47" y="43" width="54" height="52" rx="12" fill="#132130" stroke="#4c6575"/>
+                    <path d="M65 63l9-5 9 5v12l-9 6-9-6V63zm0 0l9 6 9-6m-9 6v12" fill="none" stroke="#c6d6e0" stroke-width="1.5" stroke-linejoin="round"/>
+                    <text x="74" y="132">NODE</text>
+                  </g>
+                  <g class="core" id="topology-core">
+                    <circle cx="230" cy="69" r="46" fill="url(#core-light)" opacity=".9"/>
+                    <rect x="196" y="35" width="68" height="68" rx="15" fill="url(#core-medallion-bg)" stroke="#37db8c" stroke-width="1.25"/>
+                    <image href="/favicon.svg" x="206" y="45" width="48" height="48"/>
+                    <text x="230" y="132" fill="#d9e7ee">WALLET</text>
+                  </g>
+                  <g class="endpoint">
+                    <rect x="359" y="43" width="54" height="52" rx="12" fill="#132130" stroke="#4c6575"/>
+                    <path d="M377 60h18v17h-18zm0 5h18" fill="none" stroke="#c6d6e0" stroke-width="1.5" stroke-linejoin="round"/>
+                    <text x="386" y="132">BROWSER</text>
+                  </g>
+                </g>
+              </g>
+            </svg>
+            <canvas class="topology-fx" id="genesis-fx-canvas" aria-hidden="true"></canvas>
+          </div>
+          <div class="topology-actions">
+            <button type="button" class="genesis-replay" id="genesis-replay" hidden aria-label="Replay Genesis animation">
+              <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8a5.5 5.5 0 1 1 1.4 3.65"/><path d="M2.5 4.2V8h3.8"/></svg>
+              <span>Replay</span>
+            </button>
+          </div>
+        </div>
+      </div>
 
-  <h1 id="hero-title">One command.<br>Full <span class="accent">Mintlayer</span> stack.</h1>
+      <div class="download-area">
+        <div class="platform-picker" id="platform-picker" hidden>
+          <p id="platform-label">Install on</p>
+          <div class="platform-buttons" role="group" aria-labelledby="platform-label">
+            <button type="button" data-platform="windows" aria-pressed="false" aria-controls="install-windows">Windows</button>
+            <button type="button" data-platform="linux" aria-pressed="false" aria-controls="install-linux">Linux</button>
+            <button type="button" data-platform="macos" aria-pressed="false" aria-controls="install-macos">macOS</button>
+          </div>
+        </div>
+        <p class="choose-platform" id="choose-platform" hidden>Choose the operating system of the computer that will run Nexus.</p>
 
-  <p class="subtitle">
-    Node, wallet daemon, and web interface - all running in Docker.
-    Interactive setup wizard, no config files to edit manually.
-  </p>
+        <section class="installer" id="install-windows" aria-labelledby="windows-title">
+          <h2 id="windows-title">Guided setup for Windows</h2>
+          <p>For Windows x64 PCs (Intel or AMD). Requires Docker Desktop with WSL 2. Setup asks before downloading Docker.</p>
+          <a class="primary" id="windows-download" href="https://github.com/mintlayer/mintlayer-nexus/releases">
+            <span id="windows-download-label">Browse Windows releases</span>
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12m-5-5 5 5-5 5"/></svg>
+          </a>
+          <div class="download-meta">
+            <p class="availability note" id="windows-status" role="status"></p>
+            <p class="note" id="windows-checksum" hidden><a></a></p>
+          </div>
+          <p class="note">The EXE is not code-signed. Compare its SHA-256 hash with <code>SHA256SUMS</code> before opening it.</p>
+          <details>
+            <summary>What happens after download</summary>
+            <p>Check the <a href="https://docs.docker.com/desktop/setup/install/windows-install/">Docker Desktop requirements</a>. In the installer, leave <strong>Launch Mintlayer Nexus Setup</strong> selected and choose <strong>Finish</strong>. If Docker Desktop is missing, the wizard checks WSL 2 before asking to download Docker. After a restart, open <strong>Mintlayer Nexus Setup</strong> from Start to continue.</p>
+          </details>
+          <details>
+            <summary>Verify the installer’s hash</summary>
+            <p>In PowerShell, run this from the folder where you saved the EXE. Compare the hash shown with the EXE’s entry in <code>SHA256SUMS</code>. Do not open the file if the hashes differ.</p>
+            <div class="command"><code>Get-FileHash .\mintlayer-nexus-windows-x64-setup.exe -Algorithm SHA256</code></div>
+          </details>
+          <details>
+            <summary>Set up Windows manually</summary>
+            <p>Install and start <a href="https://docs.docker.com/desktop/setup/install/windows-install/">Docker Desktop</a> in Linux containers mode. If your chosen release includes a Windows ZIP, verify it against that release’s <code>SHA256SUMS</code>, extract it, and run <code>mintlayer-nexus.cmd</code>.</p>
+            <p>Alternatively, <a href="/windows.ps1">read the PowerShell source</a> and <a href="/windows.ps1" download>download the PowerShell script</a> to Downloads. If Windows blocks the reviewed file, unblock that file in its Properties. Do not change the system execution policy.</p>
+            <p>To run the reviewed script in PowerShell:</p>
+            <div class="command"><code>powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$HOME\Downloads\windows.ps1" -Fresh</code></div>
+          </details>
+        </section>
 
-  <!-- Install command -->
-  <div class="install-wrap" id="command-install">
-    <div class="install-tabs" role="tablist" aria-label="Install method">
-      <button class="install-tab active" id="tab-terminal" role="tab" aria-selected="true" aria-controls="panel-terminal" onclick="switchTab('terminal')">Terminal</button>
-      <button class="install-tab" id="tab-agent" role="tab" aria-selected="false" aria-controls="panel-agent" onclick="switchTab('agent')">Agent</button>
-    </div>
-    <div class="install-box" id="panel-terminal" role="tabpanel">
-      <span class="terminal-prompt" id="terminal-prompt">$</span>
-      <code id="install-cmd">bash &lt;(curl -fsSL https://get.mintlayer.org/linux.sh)</code>
-      <button class="copy-btn" id="copy-btn" onclick="copyCmd()" aria-label="Copy install command">
-        <svg id="copy-icon" width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <rect x="4.5" y="4.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/>
-          <path d="M2.5 9.5H2C1.44772 9.5 1 9.05228 1 8.5V2C1 1.44772 1.44772 1 2 1H8.5C9.05228 1 9.5 1.44772 9.5 2V2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
-        </svg>
-        <span id="copy-label">Copy</span>
-      </button>
-    </div>
-    <div class="install-box install-box-agent" id="panel-agent" role="tabpanel" style="display:none">
-      <span class="terminal-prompt">›</span>
-      <code>Paste this prompt into your AI coding agent (Claude, Codex, Cursor, …) - it installs and verifies the stack autonomously.</code>
-      <button class="copy-btn" id="agent-copy-btn" onclick="copyAgentPrompt()" aria-label="Copy agent prompt">
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <rect x="4.5" y="4.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/>
-          <path d="M2.5 9.5H2C1.44772 9.5 1 9.05228 1 8.5V2C1 1.44772 1.44772 1 2 1H8.5C9.05228 1 9.5 1.44772 9.5 2V2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
-        </svg>
-        <span id="agent-copy-label">Copy</span>
-      </button>
-    </div>
-  </div>
+        <section class="installer" id="install-linux" aria-labelledby="linux-title">
+          <h2 id="linux-title">Set up on Linux</h2>
+          <p>Paste this into Bash or Zsh on the machine that will run Nexus. It downloads and immediately starts the interactive setup script.</p>
+          <p><a href="/linux.sh">Read the Linux script online</a> before running it.</p>
+          <div class="command">
+            <code id="linux-command">bash &lt;(curl -fsSL https://get.mintlayer.org/linux.sh)</code>
+            <button type="button" data-copy="linux-command" data-status="linux-status" hidden aria-label="Copy Linux install command">Copy</button>
+          </div>
+          <p class="command-status" id="linux-status" role="status"></p>
+          <p class="note">Requires Bash, Python 3 and Docker with Compose v2. The command above uses curl.</p>
+          <details>
+            <summary>Download first or use a Linux package</summary>
+            <p><a href="/linux.sh" download="mintlayer-install.sh">Save the script from your browser</a> or download it with wget:</p>
+            <div class="command"><code>wget -O mintlayer-install.sh https://get.mintlayer.org/linux.sh</code></div>
+            <p>Review the saved file, then run:</p>
+            <div class="command"><code>bash ./mintlayer-install.sh</code></div>
+            <p>For package formats and checksums, see the <a href="https://github.com/mintlayer/mintlayer-nexus/releases">release downloads</a>.</p>
+          </details>
+        </section>
 
-  <p class="platform-note" id="command-install-note">
-    <span id="os-label">Linux &amp; macOS</span>
-    <span class="sep">·</span>
-    Requires Docker
-    <span class="sep">·</span>
-    <a id="view-script-link" onclick="openModal()" role="button" tabindex="0">View script source</a>
-    <span class="sep">·</span>
-    <a href="/agent-prompt.txt" target="_blank" rel="noopener">View agent prompt</a>
-    <span class="sep">·</span>
-    <a href="https://github.com/mintlayer/mintlayer-nexus/releases">Linux packages and SHA-256 checksums</a>
-  </p>
+        <section class="installer" id="install-macos" aria-labelledby="macos-title">
+          <h2 id="macos-title">Set up on macOS</h2>
+          <p>Install Python 3 and start <a href="https://docs.docker.com/desktop/setup/install/mac-install/">Docker Desktop for Mac</a>. Open Terminal to download and start the interactive script in one command.</p>
+          <p><a href="/mac.sh">Read the macOS script online</a> before running it.</p>
+          <div class="command">
+            <code id="macos-command">bash &lt;(curl -fsSL https://get.mintlayer.org/mac.sh)</code>
+            <button type="button" data-copy="macos-command" data-status="macos-status" hidden aria-label="Copy macOS install command">Copy</button>
+          </div>
+          <p class="command-status" id="macos-status" role="status"></p>
+          <details>
+            <summary>Download and review first</summary>
+            <p><a href="/mac.sh" download="mintlayer-install.sh">Save the macOS script</a> and review the file. When you’re ready, open Terminal in the folder where you saved it:</p>
+            <div class="command"><code>bash ./mintlayer-install.sh</code></div>
+          </details>
+        </section>
 
-  <section class="windows-setup" aria-labelledby="windows-setup-title">
-    <h2 id="windows-setup-title">Windows x64</h2>
-    <p>Compare the download's SHA-256 with <code>SHA256SUMS</code> from the same release before opening it. The EXE is not code-signed.</p>
-    <p>Click Finish to launch the Nexus wizard. If Docker Desktop is missing, the wizard checks WSL 2 and asks before downloading Docker. If you need to restart Windows, reopen <strong>Mintlayer Nexus Setup</strong> from Start.</p>
-    <a class="copy-btn" id="windows-download" href="https://github.com/mintlayer/mintlayer-nexus/releases">Download Windows Setup</a>
-    <p class="download-status" id="windows-download-status" role="status"></p>
-    <p hidden id="windows-release-checksum"><a>SHA256SUMS for this installer</a></p>
-    <div class="platform-note">
-      <a href="https://github.com/mintlayer/mintlayer-nexus/releases">All releases and checksums</a>
-      <span class="sep" aria-hidden="true">·</span>
-      <a href="https://github.com/mintlayer/mintlayer-nexus/blob/main/deploy/windows.ps1">View PowerShell source</a>
-    </div>
-    <details class="windows-manual">
-      <summary>Manual Windows setup</summary>
-      <p>For new deployments only. For an existing deployment, back up your data and follow the <a href="https://github.com/mintlayer/mintlayer-nexus/releases">release notes</a> to upgrade. For prereleases, use the Windows ZIP and <code>SHA256SUMS</code> from the same release.</p>
-      <ol>
-        <li>Install and start <a href="https://docs.docker.com/desktop/setup/install/windows-install/">Docker Desktop</a> in Linux containers mode.</li>
-        <li><a href="/windows.ps1" download="windows.ps1">Download the PowerShell script</a> to Downloads. Review the script before running it. If Windows marks it as downloaded, you can unblock the reviewed file in its Properties. Do not change your system's execution policy.</li>
-        <li>Open PowerShell and run the downloaded file:<code>powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$HOME\Downloads\windows.ps1" -Fresh</code></li>
-      </ol>
-    </details>
-  </section>
-
-  <!-- What's included -->
-  <p class="section-label">What's included</p>
-  <div class="features">
-    <div class="card">
-      <div class="card-icon">⛓️</div>
-      <h3>Full Node</h3>
-      <p>Runs a complete Mintlayer node and syncs the full blockchain automatically.</p>
-    </div>
-    <div class="card">
-      <div class="card-icon">🔐</div>
-      <h3>Wallet Daemon</h3>
-      <p>Non-custodial wallet RPC daemon. Your keys never leave your machine.</p>
-    </div>
-    <div class="card">
-      <div class="card-icon">🌐</div>
-      <h3>Web Interface</h3>
-      <p>Browser-based wallet UI with password and TOTP 2FA protection.</p>
-    </div>
-  </div>
-
-  <!-- Docker services -->
-  <div class="stack-grid">
-    <div class="stack-item">
-      <span class="stack-dot"></span>
-      <div>
-        <span>mintlayer/node-daemon</span>
-        <small>Full Mintlayer node · port 3030</small>
+        <details class="agent-option">
+          <summary>Install with an agent</summary>
+          <p>Paste this request into your coding agent. It asks the agent to check the plan with you before running setup.</p>
+          <blockquote id="agent-request">Help me install Mintlayer Nexus. Read https://get.mintlayer.org/agent-prompt.txt, explain the prerequisites and proposed steps for my target machine, and wait for my approval before running commands.</blockquote>
+          <div class="agent-actions">
+            <button type="button" data-copy="agent-request" data-status="agent-copy-status" hidden>Copy agent request</button>
+            <a href="/agent-prompt.txt">Read the agent guide</a>
+          </div>
+          <p class="command-status" id="agent-copy-status" role="status"></p>
+        </details>
       </div>
     </div>
-    <div class="stack-item">
-      <span class="stack-dot"></span>
-      <div>
-        <span>mintlayer/wallet-rpc-daemon</span>
-        <small>Headless wallet · JSON-RPC 2.0</small>
+
+    <section class="features" aria-labelledby="features-title">
+      <div class="features-head">
+        <h2 id="features-title">Everything on your own machine</h2>
+        <p class="features-lede">One Docker Compose stack with local keys, server-side RPC proxying, and optional services you can toggle on from Settings.</p>
       </div>
-    </div>
-    <div class="stack-item">
-      <span class="stack-dot"></span>
-      <div>
-        <span>mintlayer/web-gui</span>
-        <small>Astro SSR web interface</small>
+      <div class="feature-grid">
+        <article>
+          <div class="feature-meta"><span class="feature-kicker">Core</span></div>
+          <h3>Mintlayer and Bitcoin wallets</h3>
+          <p>Run a full Mintlayer node and headless wallet on mainnet or testnet with live sync, UTXO consolidation, and Bech32m typo checks. Enable the optional Bitcoin profile for your own Bitcoin Core node (pruned or full) and a local BDK wallet that can derive from the same seed across both chains.</p>
+        </article>
+        <article>
+          <div class="feature-meta"><span class="feature-kicker">Security</span></div>
+          <h3>Passkeys, 2FA and step-up signing</h3>
+          <p>Sign in with a PBKDF2-SHA512 password and mandatory TOTP 2FA, or register WebAuthn passkeys and hardware security keys. Every sensitive action (sends, bridge intents, staking, token controls, seed reveal, and plugin installs) requires a fresh single-use authenticator code. Wallet RPC credentials never reach the browser.</p>
+        </article>
+        <article>
+          <div class="feature-meta"><span class="feature-kicker">Remote access</span><span class="feature-tag">Optional profile</span></div>
+          <h3>Tailscale and LAN HTTPS</h3>
+          <p>Keep the web interface on localhost by default, or enable the Tailscale sidecar for automatic Let’s Encrypt HTTPS on your private tailnet with zero exposed host ports and no public Funnel. For local LAN access, Caddy terminates HTTPS with a downloadable local CA.</p>
+        </article>
+        <article>
+          <div class="feature-meta"><span class="feature-kicker">Staking</span></div>
+          <h3>Pools and delegation</h3>
+          <p>Start and stop staking from the dashboard, create or decommission staking pools with custom pledge, margin, and cost per block, track blocks produced by your pools, and manage delegations without touching the CLI.</p>
+        </article>
+        <article>
+          <div class="feature-meta"><span class="feature-kicker">DEX &amp; NFTs</span><span class="feature-tag">Optional indexer</span></div>
+          <h3>On-chain order-book trading</h3>
+          <p>Enable the optional PostgreSQL indexer to trade on Mintlayer’s native order-book DEX with aggregated depth, favourite pairs, and order management, or list, buy, and cancel NFTs in the built-in marketplace.</p>
+        </article>
+        <article>
+          <div class="feature-meta"><span class="feature-kicker">Bridge</span><span class="feature-tag">Mainnet</span></div>
+          <h3>Mintlayer and Ethereum</h3>
+          <p>Move supported tokens both ways between Ethereum and Mintlayer. Connect MetaMask for Ethereum-to-Mintlayer deposits, or sign 2FA-gated intent transactions back to Ethereum with live fee estimates, step-by-step confirmation tracking, and transfer history.</p>
+        </article>
+        <article>
+          <div class="feature-meta"><span class="feature-kicker">Assets</span><span class="feature-tag">Optional indexer</span></div>
+          <h3>Tokens, NFTs and IPFS</h3>
+          <p>Issue fungible tokens (fixed, lockable, or unlimited supply) and mint NFTs with direct Filebase or Pinata IPFS uploads. Mint, burn, lock supply, freeze, transfer authority, inspect holder statistics, and verify token IDs behind 2FA.</p>
+        </article>
+        <article>
+          <div class="feature-meta"><span class="feature-kicker">Telegram</span></div>
+          <h3>Bot alerts and remote control</h3>
+          <p>Bind a private Telegram bot to a single authorised chat ID. Get alerts for incoming funds, confirmed transactions, staking blocks found, sync lag, node downtime, and large sends. Run <code>/balance</code>, <code>/sync</code>, or <code>/address</code> with QR codes, and toggle staking with single-use 2FA codes that auto-delete from chat.</p>
+        </article>
+        <article>
+          <div class="feature-meta"><span class="feature-kicker">AI &amp; Plugins</span></div>
+          <h3>MCP server and extensions</h3>
+          <p>Connect Claude Desktop or Cursor through the built-in stdio MCP server with three live permission tiers (read, actions, spend), optional per-transaction ML send caps, and hard blocks on seed or key access. Extend the UI with server-side <code>.tgz</code> plugins and in-UI updates with rollback.</p>
+        </article>
       </div>
-    </div>
-    <div class="stack-item">
-      <span class="stack-dot"></span>
-      <div>
-        <span>PostgreSQL + indexer</span>
-        <small>Optional · enables token management</small>
+    </section>
+    <section class="setup-notes" aria-labelledby="setup-notes-title">
+      <h2 id="setup-notes-title">Before you start</h2>
+      <div class="next-steps">
+        <div><h3>Allow room for the node</h3><p>Plan for roughly 50 GB free for Mintlayer mainnet or 5 GB for testnet, plus room for growth. The optional Bitcoin node takes 15–25 GB in pruned mode or roughly 700 GB for a full node.</p></div>
+        <div><h3>Follow the local wizard</h3><p>Choose testnet to try Nexus without real funds. Set a password and enrol your authenticator app, then open the address printed by setup (normally <code>http://localhost:4321/setup</code> on that machine).</p></div>
+        <div><h3>Already running Nexus?</h3><p>Back up your deployment and follow the <a href="https://github.com/mintlayer/mintlayer-nexus/releases">release notes</a>. Don’t run new setup over an existing instance.</p></div>
       </div>
-    </div>
+      <details>
+        <summary>Docker services and network ports</summary>
+        <p>In the default local setup, the web interface listens only on <code>127.0.0.1:4321</code>. The node RPC port (<code>3030</code>) and wallet RPC port (<code>3034</code>) are internal to Docker. Do not publish them.</p>
+        <p>From the installation directory, <code>docker compose ps</code> shows the node daemon, wallet daemon, and web interface. Optional profiles add the PostgreSQL indexer, Bitcoin Core with BDK wallet, Caddy LAN HTTPS, Tailscale private access, and Watchtower updates. Bitcoin and indexer services can also be toggled from Settings. See the <a href="https://github.com/mintlayer/mintlayer-nexus#readme">Nexus README</a> for networking and upgrade options.</p>
+      </details>
+    </section>
+  </main>
   </div>
 
-  <!-- Requirements -->
-  <div class="requirements">
-    <p class="section-label">Requirements</p>
-    <div class="req-list" id="req-list">
-      <div class="req-pill"><span class="dot"></span>Linux or macOS</div>
-      <div class="req-pill"><span class="dot"></span>Windows + PowerShell 5.1+</div>
-      <div class="req-pill"><span class="dot"></span>Docker Desktop or Engine</div>
-      <div class="req-pill"><span class="dot"></span>Docker Compose v2</div>
-      <div class="req-pill"><span class="dot"></span>Python 3</div>
-      <div class="req-pill"><span class="dot"></span>~50 GB free disk (mainnet)</div>
-      <div class="req-pill"><span class="dot"></span>~5 GB free disk (testnet)</div>
+  <footer>
+    <div class="site-bar frame">
+      <p>Mintlayer Nexus</p>
+      <nav aria-label="More about Mintlayer">
+        <a href="https://www.mintlayer.org">Mintlayer</a>
+        <a href="https://docs.mintlayer.org">Documentation</a>
+        <a href="https://github.com/mintlayer/mintlayer-nexus">Source code</a>
+      </nav>
     </div>
-  </div>
-</main>
+  </footer>
 
-<!-- ── Footer ───────────────────────────────────────────────────────────── -->
-<footer>
-  <a href="https://www.mintlayer.org" class="footer-logo" aria-label="Mintlayer">
-    <svg viewBox="0 0 149 31" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <path d="M0 0L5.76399 2.42681V27.4018L0 29.8286V0Z" fill="#37DB8C"/>
-      <path d="M30.1878 29.8286L24.4238 27.4018V2.42681L30.1878 0V29.8286Z" fill="#37DB8C"/>
-      <path d="M8.18848 26.4021L13.8824 24.0041V14.4048L8.18848 12.0068V26.4021Z" fill="#37DB8C"/>
-      <path d="M21.9991 3.44165L16.3071 5.83957V15.4043L21.9991 17.8022V3.44165Z" fill="#37DB8C"/>
-      <path d="M56.4881 6.1228H52.8058L47.6177 14.8978L42.4049 6.1228H38.7207V24.6821H42.3007V12.6713L47.415 21.2615H47.8298L52.9441 12.6444V24.6821H56.4976L56.4881 6.1228Z" fill="currentColor"/>
-      <path d="M59.7163 24.6822H63.0633V11.4253H59.7163V24.6822Z" fill="currentColor"/>
-      <path d="M73.3352 11.0537C71.5983 11.0537 70.2496 11.7163 69.4711 12.9104V11.4254H66.126V24.6824H69.4711V17.5271C69.4711 15.2159 70.6909 14.2394 72.3237 14.2394C73.8296 14.2394 74.8922 15.1677 74.8922 16.9705V24.6862H78.2393V16.5429C78.2393 13.0163 76.0856 11.0537 73.3352 11.0537Z" fill="currentColor"/>
-      <path d="M88.5128 14.7129V11.4251H85.5825V7.71362L82.2355 9.34691V11.4251H79.9795V14.7129H82.2355V20.2233C82.2355 23.8018 83.819 25.2078 88.5128 24.6763V21.5753C86.594 21.6813 85.5825 21.6543 85.5825 20.2271V14.7129H88.5128Z" fill="currentColor"/>
-      <path d="M90.873 24.6822H94.2182V5.32739H90.873V24.6822Z" fill="currentColor"/>
-      <path d="M107.138 11.4251V12.9891C106.205 11.7968 104.803 11.063 102.911 11.063C99.4594 11.0534 96.603 14.1023 96.603 18.0545C96.603 22.0068 99.4557 25.0538 102.907 25.0538C104.801 25.0538 106.201 24.3122 107.135 23.1181V24.682H110.48V11.4251H107.138ZM103.54 21.793C101.49 21.793 99.9595 20.281 99.9595 18.0545C99.9595 15.828 101.49 14.3161 103.54 14.3161C105.589 14.3161 107.138 15.8261 107.138 18.0545C107.138 20.283 105.608 21.793 103.532 21.793H103.54Z" fill="currentColor"/>
-      <path d="M121.974 11.4253L119.095 20.3352L115.723 11.4253H112.065L117.382 24.2681C116.761 26.0439 115.827 26.8394 113.984 26.8144V29.9962C117.278 30.1888 119.477 28.5112 120.832 24.6919L125.554 11.4349L121.974 11.4253Z" fill="currentColor"/>
-      <path d="M129.467 19.4528H139.245C139.329 18.9897 139.373 18.5198 139.376 18.0488C139.376 14.1505 136.652 11.0476 132.812 11.0476C128.74 11.0476 125.965 14.0965 125.965 18.0488C125.965 22.001 128.713 25.048 133.072 25.048C135.563 25.048 137.508 24.0137 138.726 22.2109L136.029 20.62C135.46 21.3904 134.42 21.9451 133.123 21.9451C131.359 21.9567 129.941 21.2094 129.467 19.4528ZM129.414 16.8026C129.804 15.1058 131.022 14.1235 132.812 14.1235C134.212 14.1235 135.614 14.8939 136.032 16.8026H129.414Z" fill="currentColor"/>
-      <path d="M145.056 13.7057V11.4252H141.711V24.6822H145.056V18.3455C145.056 15.5624 147.261 14.7669 149 14.9788V11.1594C147.367 11.1594 145.73 11.9029 145.056 13.7057Z" fill="currentColor"/>
-      <path d="M59.7163 7.53074V9.38359H63.0633V6.1228L59.7163 7.53074Z" fill="currentColor"/>
-    </svg>
-  </a>
-
-  <div class="footer-links">
-    <a href="https://github.com/mintlayer">GitHub</a>
-    <a href="https://www.mintlayer.org/wallet">Wallet</a>
-    <a href="https://www.mintlayer.org/technology">Technology</a>
-    <a href="https://docs.mintlayer.org">Documentation</a>
-    <a href="https://www.mintlayer.org">mintlayer.org</a>
-  </div>
-</footer>
-
-<!-- ── Script viewer modal ─────────────────────────────────────────────── -->
-<div class="modal-backdrop" id="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-heading">
-  <div class="modal">
-    <div class="modal-header">
-      <div class="modal-title">
-        <span id="modal-heading">Install script</span>
-        <span class="modal-title-file" id="modal-filename">linux.sh</span>
-      </div>
-      <div class="modal-actions">
-        <button class="modal-copy-btn" id="modal-copy-btn" onclick="copyScript()">
-          <svg width="13" height="13" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <rect x="4.5" y="4.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4"/>
-            <path d="M2.5 9.5H2C1.44772 9.5 1 9.05228 1 8.5V2C1 1.44772 1.44772 1 2 1H8.5C9.05228 1 9.5 1.44772 9.5 2V2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
-          </svg>
-          <span id="modal-copy-label">Copy all</span>
-        </button>
-        <button class="modal-close-btn" onclick="closeModal()" aria-label="Close">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M1 1L11 11M11 1L1 11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-          </svg>
-        </button>
-      </div>
-    </div>
-    <div class="modal-body" id="modal-body">
-      <div class="modal-loading">Loading…</div>
-    </div>
-    <div class="modal-footer">
-      <span id="modal-line-count" class="modal-line-count"></span>
-      <span id="modal-footer-cmd">bash &lt;(curl -fsSL https://get.mintlayer.org/<span id="modal-footer-file">linux.sh</span>)</span>
-    </div>
-  </div>
-</div>
-
-<script>
-  // ── OS detection ────────────────────────────────────────────────────────
-  const u = navigator.userAgent.toLowerCase();
-  const p = (navigator.platform || '').toLowerCase();
-  const IS_WINDOWS = u.includes('windows') || p.startsWith('win');
-  const OS = (p.includes('mac') || u.includes('mac os')) ? 'macos' : 'linux';
-  const SCRIPT_FILE = OS === 'macos' ? 'mac.sh' : 'linux.sh';
-  const INSTALL_CMD = `bash <(curl -fsSL https://get.mintlayer.org/${SCRIPT_FILE})`;
-
-  // ── Patch hero on load ───────────────────────────────────────────────────
-  document.addEventListener('DOMContentLoaded', () => {
-    // Command box
-    document.getElementById('install-cmd').textContent = INSTALL_CMD;
-    // The Windows download is always available, including when visiting from another OS.
-    if (IS_WINDOWS) {
-      document.getElementById('hero-title').textContent = 'Set up Mintlayer Nexus on Windows.';
-      document.getElementById('badge-text').textContent = 'Windows installer';
-      document.getElementById('command-install').hidden = true;
-      document.getElementById('command-install-note').style.display = 'none';
-    } else {
-      document.getElementById('badge-text').textContent = OS === 'macos' ? 'macOS installer' : 'Linux installer';
-      document.getElementById('os-label').textContent = OS === 'macos' ? 'macOS detected' : 'Linux detected';
-    }
-    document.getElementById('windows-download').addEventListener('click', downloadWindowsSetup);
-
-    // Modal filenames
-    document.getElementById('modal-filename').textContent = SCRIPT_FILE;
-    document.getElementById('modal-footer-file').textContent = SCRIPT_FILE;
-  });
-
-  // With no JavaScript the link opens all releases. With JavaScript, stay on
-  // the page and show alternatives if there is no stable EXE to download.
-  async function downloadWindowsSetup(event) {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    const link = event.currentTarget;
-    if (link.getAttribute('aria-busy') === 'true') return;
-    link.setAttribute('aria-busy', 'true');
-    const status = document.getElementById('windows-download-status');
-    status.textContent = 'Checking the latest release…';
-    const releases = 'https://github.com/mintlayer/mintlayer-nexus/releases';
+  <script>
+    const picker = document.getElementById('platform-picker');
+    const platforms = Array.from(picker.querySelectorAll('[data-platform]'));
+    const choosePlatform = document.getElementById('choose-platform');
+    const download = document.getElementById('windows-download');
+    const releases = download.href;
     const filename = 'mintlayer-nexus-windows-x64-setup.exe';
-    let target, tag;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3000);
-    try {
-      const res = await fetch('https://api.github.com/repos/mintlayer/mintlayer-nexus/releases/latest', { signal: controller.signal });
-      if (res.ok) {
-        const release = await res.json();
-        if (/^v\d+\.\d+\.\d+$/.test(release.tag_name) &&
-            release.assets?.some(asset => asset.name === filename && asset.state === 'uploaded') &&
-            release.assets.some(asset => asset.name === 'SHA256SUMS' && asset.state === 'uploaded')) {
-          tag = release.tag_name;
-          target = `${releases}/download/${tag}/${filename}`;
+    let checkedWindowsRelease = false;
+
+    function detectPlatform() {
+      const hints = navigator.userAgentData;
+      const ua = navigator.userAgent.toLowerCase();
+      const platform = (hints?.platform || navigator.platform || '').toLowerCase();
+      if (hints?.mobile || /android|iphone|ipad|ipod|windows phone|cros/.test(ua) ||
+          (platform.startsWith('mac') && navigator.maxTouchPoints > 1)) return '';
+      if (platform.startsWith('win') || ua.includes('windows')) return 'windows';
+      if (platform.startsWith('mac') || ua.includes('mac os')) return 'macos';
+      if (platform.startsWith('linux') || ua.includes('linux')) return 'linux';
+      return '';
+    }
+
+    function selectPlatform(platform) {
+      choosePlatform.hidden = Boolean(platform);
+      for (const button of platforms) {
+        const active = button.dataset.platform === platform;
+        button.setAttribute('aria-pressed', String(active));
+        document.getElementById(button.getAttribute('aria-controls')).hidden = !active;
+      }
+      if (platform === 'windows' && !checkedWindowsRelease) checkWindowsRelease();
+    }
+
+    async function checkWindowsRelease() {
+      checkedWindowsRelease = true;
+      const status = document.getElementById('windows-status');
+      status.textContent = 'Checking the latest stable release…';
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      try {
+        const res = await fetch('https://api.github.com/repos/mintlayer/mintlayer-nexus/releases/latest', {
+          signal: controller.signal,
+          credentials: 'omit',
+          referrerPolicy: 'no-referrer',
+        });
+        if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
+        const release = res.ok ? await res.json() : {};
+        const tag = release.tag_name;
+        const uploaded = name => Array.isArray(release.assets) &&
+          release.assets.some(asset => asset?.name === name && asset.state === 'uploaded');
+        if (release.draft || release.prerelease || !/^v\d+\.\d+\.\d+$/.test(tag) ||
+            !uploaded(filename) || !uploaded('SHA256SUMS')) {
+          status.textContent = 'A stable EXE with checksums is not listed yet. Browse all releases or see manual setup below.';
+          return;
+        }
+        const checksum = document.getElementById('windows-checksum');
+        const checksumLink = checksum.querySelector('a');
+        checksumLink.href = `${releases}/download/${tag}/SHA256SUMS`;
+        checksumLink.textContent = `SHA256SUMS for ${tag}`;
+        checksum.hidden = false;
+        download.href = `${releases}/download/${tag}/${filename}`;
+        document.getElementById('windows-download-label').textContent = 'Download for Windows x64 (.exe)';
+        status.textContent = `Stable release ${tag}`;
+      } catch {
+        status.textContent = 'Could not check for the installer. Browse all releases or see manual setup below.';
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    for (const button of platforms) button.addEventListener('click', () => selectPlatform(button.dataset.platform));
+    picker.hidden = false;
+    selectPlatform(detectPlatform());
+
+    if (navigator.clipboard?.writeText) {
+      for (const button of document.querySelectorAll('[data-copy]')) {
+        button.hidden = false;
+        button.addEventListener('click', async () => {
+          const source = document.getElementById(button.dataset.copy);
+          const status = document.getElementById(button.dataset.status);
+          try {
+            await navigator.clipboard.writeText(source.textContent.trim());
+            status.textContent = 'Copied.';
+          } catch {
+            status.textContent = 'Clipboard unavailable. Select and copy the text instead.';
+          }
+        });
+      }
+    }
+
+    (function initGenesisSingularity() {
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+      const finePointer = window.matchMedia('(pointer: fine)');
+      const stage = document.getElementById('page-stage');
+      const hero = document.getElementById('hero');
+      const backdrop = document.getElementById('genesis-backdrop');
+      const bgCanvas = document.getElementById('genesis-backdrop-canvas');
+      const topologyStage = document.getElementById('topology-stage');
+      const fxCanvas = document.getElementById('genesis-fx-canvas');
+      const coreEl = document.getElementById('topology-core');
+      const replayBtn = document.getElementById('genesis-replay');
+      if (!stage || !hero || !backdrop || !bgCanvas || !topologyStage || !fxCanvas || !coreEl) return;
+
+      const bgCtx = bgCanvas.getContext('2d', { alpha: true });
+      const fxCtx = fxCanvas.getContext('2d', { alpha: true });
+      if (!bgCtx || !fxCtx) return;
+
+      const SVG_W = 460;
+      const SVG_H = 172;
+      const CORE_X = 230;
+      const CORE_Y = 69;
+      const NODE_X = 74;
+      const BROWSER_X = 386;
+      const LEFT_START = 196;
+      const LEFT_END = 101;
+      const RIGHT_START = 264;
+      const RIGHT_END = 359;
+      const IGNITION_T = 0.95;
+
+      const PALETTE = [
+        [55, 219, 140],   // mint
+        [105, 238, 150],  // mint-light
+        [46, 232, 213],   // electric cyan-teal
+        [16, 185, 129],   // emerald
+      ];
+
+      let rafId = 0;
+      let running = false;
+      let heroVisible = true;
+      let seqStart = 0;
+      let pausedAt = 0;
+      let lastNow = 0;
+      let bgW = 1;
+      let bgH = 1;
+      let fxW = 1;
+      let fxH = 1;
+      let dpr = 1;
+      let bgCenter = { x: 260, y: 360 };
+      let pointer = { x: 0, y: 0, tx: 0, ty: 0, active: false, alpha: 0 };
+      let nextPulseAt = 2.6;
+      let pulseIndex = 0;
+
+      const state = {
+        bgFilaments: [],
+        fxFilaments: [],
+        bgInward: [],
+        fxInward: [],
+        sparks: [],
+        endpointSparks: [],
+        bgEmbers: [],
+        fxEmbers: [],
+        ambientPulses: [],
+      };
+
+      const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+      const smoothstep = (e0, e1, x) => {
+        const t = clamp((x - e0) / (e1 - e0), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
+      const rgba = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a.toFixed(4)})`;
+
+      function buildScene() {
+        const span = Math.max(240, Math.min(540, bgW * 0.42));
+        state.bgFilaments = Array.from({ length: 22 }, (_, i) => {
+          const baseAngle = (i / 22) * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
+          return {
+            angle: baseAngle,
+            radius: span * (0.58 + Math.random() * 0.52),
+            eccX: 1.05 + Math.random() * 0.3,
+            eccY: 0.78 + Math.random() * 0.24,
+            twist: 1.15 + Math.random() * 0.75,
+            delay: (i % 5) * 0.026 + Math.random() * 0.04,
+            tail: 0.22 + Math.random() * 0.16,
+            width: 1.2 + Math.random() * 1.6,
+            color: PALETTE[i % PALETTE.length],
+            wobble: (Math.random() - 0.5) * 0.22,
+          };
+        });
+
+        state.fxFilaments = Array.from({ length: 14 }, (_, i) => ({
+          angle: (i / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.2,
+          radius: 105 + Math.random() * 125,
+          eccX: 1.25 + Math.random() * 0.25,
+          eccY: 0.65 + Math.random() * 0.2,
+          twist: 1.3 + Math.random() * 0.7,
+          delay: (i % 4) * 0.03 + Math.random() * 0.04,
+          tail: 0.26 + Math.random() * 0.15,
+          width: 1.0 + Math.random() * 1.1,
+          color: PALETTE[i % PALETTE.length],
+        }));
+
+        state.bgInward = Array.from({ length: 84 }, (_, i) => ({
+          angle: Math.random() * Math.PI * 2,
+          radius: span * (0.28 + Math.random() * 0.9),
+          eccX: 1.18,
+          eccY: 0.86,
+          twist: 0.9 + Math.random() * 1.4,
+          delay: Math.random() * 0.14,
+          size: 0.9 + Math.random() * 1.8,
+          color: PALETTE[i % PALETTE.length],
+        }));
+
+        state.fxInward = Array.from({ length: 34 }, (_, i) => ({
+          angle: Math.random() * Math.PI * 2,
+          radius: 56 + Math.random() * 165,
+          eccX: 1.35,
+          eccY: 0.72,
+          twist: 1.1 + Math.random() * 1.2,
+          delay: Math.random() * 0.12,
+          size: 0.8 + Math.random() * 1.4,
+          color: PALETTE[i % PALETTE.length],
+        }));
+
+        state.sparks = Array.from({ length: 30 }, (_, i) => {
+          const angle = (i / 30) * Math.PI * 2 + (Math.random() - 0.5) * 0.18;
+          return {
+            angle,
+            speed: 55 + Math.random() * 120,
+            size: 1.0 + Math.random() * 1.6,
+            life: 0.45 + Math.random() * 0.42,
+            color: i % 3 === 0 ? [224, 255, 242] : PALETTE[i % PALETTE.length],
+          };
+        });
+
+        state.endpointSparks = [];
+        for (const cx of [NODE_X, BROWSER_X]) {
+          for (let i = 0; i < 10; i++) {
+            const angle = (i / 10) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+            state.endpointSparks.push({
+              cx,
+              cy: CORE_Y,
+              angle,
+              speed: 26 + Math.random() * 44,
+              size: 0.9 + Math.random() * 1.1,
+              life: 0.34 + Math.random() * 0.26,
+              color: i % 2 === 0 ? [216, 255, 238] : [55, 219, 140],
+            });
+          }
+        }
+
+        state.bgEmbers = Array.from({ length: 36 }, (_, i) => ({
+          x: Math.random() * bgW,
+          y: Math.random() * bgH,
+          vx: (Math.random() - 0.5) * 6,
+          vy: -(4 + Math.random() * 10),
+          size: 0.8 + Math.random() * 1.6,
+          phase: Math.random() * Math.PI * 2,
+          twinkle: 1.2 + Math.random() * 1.8,
+          color: PALETTE[i % PALETTE.length],
+        }));
+
+        state.fxEmbers = Array.from({ length: 16 }, (_, i) => ({
+          x: 16 + Math.random() * (SVG_W - 32),
+          y: 12 + Math.random() * (SVG_H - 24),
+          vx: (Math.random() - 0.5) * 5,
+          vy: -(3 + Math.random() * 6),
+          size: 0.7 + Math.random() * 1.1,
+          phase: Math.random() * Math.PI * 2,
+          twinkle: 1.4 + Math.random() * 1.8,
+          color: PALETTE[i % PALETTE.length],
+        }));
+
+        state.ambientPulses = [];
+        nextPulseAt = 2.55;
+        pulseIndex = 0;
+      }
+
+      function measure() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const bdRect = backdrop.getBoundingClientRect();
+        const fxRect = topologyStage.getBoundingClientRect();
+
+        bgW = Math.max(1, Math.round(bdRect.width));
+        bgH = Math.max(1, Math.round(bdRect.height));
+        fxW = Math.max(1, Math.round(fxRect.width));
+        fxH = Math.max(1, Math.round(fxRect.height));
+
+        if (bgCanvas.width !== Math.round(bgW * dpr) || bgCanvas.height !== Math.round(bgH * dpr)) {
+          bgCanvas.width = Math.round(bgW * dpr);
+          bgCanvas.height = Math.round(bgH * dpr);
+        }
+        if (fxCanvas.width !== Math.round(fxW * dpr) || fxCanvas.height !== Math.round(fxH * dpr)) {
+          fxCanvas.width = Math.round(fxW * dpr);
+          fxCanvas.height = Math.round(fxH * dpr);
+        }
+
+        if (fxRect.width > 0 && fxRect.height > 0) {
+          bgCenter.x = (fxRect.left - bdRect.left) + fxRect.width * (CORE_X / SVG_W);
+          bgCenter.y = (fxRect.top - bdRect.top) + fxRect.height * (CORE_Y / SVG_H);
         }
       }
-    } catch {
-      // The release and manual links remain available if lookup fails.
-    } finally {
-      clearTimeout(timeout);
-      link.removeAttribute('aria-busy');
-    }
-    const checksum = document.getElementById('windows-release-checksum');
-    checksum.hidden = !target;
-    if (!target) {
-      document.querySelector('.windows-manual').open = true;
-      status.textContent = 'Direct download is unavailable. See All releases and checksums or Manual Windows setup below.';
-      return;
-    }
-    checksum.querySelector('a').href = `${releases}/download/${tag}/SHA256SUMS`;
-    status.textContent = `Opening installer ${tag}. Check SHA256SUMS from this release before opening it.`;
-    window.location.assign(target);
-  }
 
-  // ── Copy install command ─────────────────────────────────────────────────
-  function copyCmd() {
-    const btn   = document.getElementById('copy-btn');
-    const label = document.getElementById('copy-label');
-    writeToClipboard(INSTALL_CMD, () => {
-      label.textContent = 'Copied!';
-      btn.classList.add('copied');
-      setTimeout(() => { label.textContent = 'Copy'; btn.classList.remove('copied'); }, 2200);
-    });
-  }
+      function drawSpiralFilament(ctx, cx, cy, f, elapsed, maxT) {
+        const localT = (elapsed - f.delay) / (maxT - f.delay);
+        if (localT <= 0 || localT >= 1.06) return;
+        const headU = clamp(localT, 0, 1);
+        const tailU = clamp(headU - f.tail, 0, 1);
+        const steps = 12;
+        const pts = [];
+        for (let s = 0; s <= steps; s++) {
+          const u = tailU + ((headU - tailU) * s) / steps;
+          const accel = Math.pow(u, 2.25);
+          const r = f.radius * (1 - accel);
+          const theta = f.angle + f.twist * accel + (f.wobble || 0) * Math.sin(u * Math.PI);
+          pts.push([cx + Math.cos(theta) * r * f.eccX, cy + Math.sin(theta) * r * f.eccY, u]);
+        }
+        if (pts.length < 2) return;
 
-  // ── Terminal | Agent tabs ────────────────────────────────────────────────
-  function switchTab(tab) {
-    const isTerminal = tab === 'terminal';
-    document.getElementById('tab-terminal').classList.toggle('active', isTerminal);
-    document.getElementById('tab-agent').classList.toggle('active', !isTerminal);
-    document.getElementById('tab-terminal').setAttribute('aria-selected', isTerminal);
-    document.getElementById('tab-agent').setAttribute('aria-selected', !isTerminal);
-    document.getElementById('panel-terminal').style.display = isTerminal ? 'flex' : 'none';
-    document.getElementById('panel-agent').style.display    = isTerminal ? 'none' : 'flex';
-  }
+        const fadeIn = smoothstep(0, 0.16, headU);
+        const collapseFade = localT > 1 ? 1 - (localT - 1) / 0.06 : 1;
+        const alpha = fadeIn * collapseFade * (0.28 + 0.65 * Math.pow(headU, 1.4));
 
-  // ── Copy agent prompt ────────────────────────────────────────────────────
-  // Fetched from the same origin at runtime so the copied prompt can never
-  // drift from the served agent-prompt.txt. Cached in memory after first load.
-  let agentPromptContent = null;
+        const tailPt = pts[0];
+        const headPt = pts[pts.length - 1];
+        const grad = ctx.createLinearGradient(tailPt[0], tailPt[1], headPt[0], headPt[1]);
+        grad.addColorStop(0, rgba(f.color, 0));
+        grad.addColorStop(0.55, rgba(f.color, alpha * 0.55));
+        grad.addColorStop(0.9, rgba([186, 255, 226], alpha * 0.92));
+        grad.addColorStop(1, rgba([240, 255, 248], alpha));
 
-  async function loadAgentPrompt() {
-    if (agentPromptContent) return agentPromptContent;
-    const res = await fetch('/agent-prompt.txt');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    agentPromptContent = await res.text();
-    return agentPromptContent;
-  }
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let s = 1; s < pts.length; s++) ctx.lineTo(pts[s][0], pts[s][1]);
+        ctx.strokeStyle = grad;
+        ctx.lineCap = 'round';
+        ctx.lineWidth = f.width * 2.6;
+        ctx.globalAlpha = 0.42;
+        ctx.stroke();
 
-  async function copyAgentPrompt() {
-    const btn   = document.getElementById('agent-copy-btn');
-    const label = document.getElementById('agent-copy-label');
-    try {
-      const text = await loadAgentPrompt();
-      writeToClipboard(text, () => {
-        label.textContent = 'Copied!';
-        btn.classList.add('copied');
-        setTimeout(() => { label.textContent = 'Copy'; btn.classList.remove('copied'); }, 2200);
+        ctx.lineWidth = f.width * 0.9;
+        ctx.globalAlpha = 1;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(headPt[0], headPt[1], f.width * 1.1, 0, Math.PI * 2);
+        ctx.fillStyle = rgba([232, 255, 245], alpha * 0.95);
+        ctx.fill();
+      }
+
+      function drawInwardParticles(ctx, cx, cy, list, elapsed, maxT) {
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i];
+          const u = (elapsed - p.delay) / (maxT - p.delay);
+          if (u <= 0 || u >= 1) continue;
+          const accel = Math.pow(u, 2.35);
+          const prevU = Math.max(0, u - 0.045);
+          const prevAccel = Math.pow(prevU, 2.35);
+
+          const r = p.radius * (1 - accel);
+          const th = p.angle + p.twist * accel;
+          const x = cx + Math.cos(th) * r * p.eccX;
+          const y = cy + Math.sin(th) * r * p.eccY;
+
+          const pr = p.radius * (1 - prevAccel);
+          const pth = p.angle + p.twist * prevAccel;
+          const px = cx + Math.cos(pth) * pr * p.eccX;
+          const py = cy + Math.sin(pth) * pr * p.eccY;
+
+          const alpha = smoothstep(0, 0.2, u) * (0.25 + 0.75 * u) * (1 - smoothstep(0.95, 1, u) * 0.35);
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(x, y);
+          ctx.strokeStyle = rgba(p.color, alpha * 0.75);
+          ctx.lineWidth = p.size;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(x, y, p.size * 0.65, 0, Math.PI * 2);
+          ctx.fillStyle = rgba([224, 255, 242], alpha);
+          ctx.fill();
+        }
+      }
+
+      function drawShockwave(ctx, cx, cy, u, maxR, primary) {
+        if (u <= 0 || u >= 1) return;
+        const ease = 1 - Math.pow(1 - u, primary ? 3.1 : 2.6);
+        const r = 14 + (maxR - 14) * ease;
+        const env = smoothstep(0, 0.06, u) * Math.pow(1 - u, primary ? 1.55 : 1.75);
+
+        const trailW = (primary ? 24 : 18) * (1 - 0.45 * u);
+        const g = ctx.createRadialGradient(cx, cy, Math.max(0, r - trailW), cx, cy, r + 4);
+        if (primary) {
+          g.addColorStop(0, 'rgba(55,219,140,0)');
+          g.addColorStop(0.62, `rgba(46,232,213,${(env * 0.22).toFixed(4)})`);
+          g.addColorStop(0.9, `rgba(105,238,150,${(env * 0.52).toFixed(4)})`);
+          g.addColorStop(0.97, `rgba(232,255,244,${(env * 0.85).toFixed(4)})`);
+          g.addColorStop(1, 'rgba(232,255,244,0)');
+        } else {
+          g.addColorStop(0, 'rgba(46,232,213,0)');
+          g.addColorStop(0.65, `rgba(46,232,213,${(env * 0.16).toFixed(4)})`);
+          g.addColorStop(0.92, `rgba(105,238,150,${(env * 0.34).toFixed(4)})`);
+          g.addColorStop(1, 'rgba(105,238,150,0)');
+        }
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 4, 0, Math.PI * 2);
+        ctx.fillStyle = g;
+        ctx.fill();
+
+        if (primary) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(236,255,246,${(env * 0.92).toFixed(4)})`;
+          ctx.lineWidth = Math.max(0.8, 2.1 * (1 - 0.55 * u));
+          ctx.stroke();
+        }
+      }
+
+      function drawAnamorphicFlare(ctx, cx, cy, e, maxHalfW, intensity, withGhosts) {
+        if (e < 0 || e > 0.95) return;
+        const flare = e < 0.04 ? e / 0.04 : Math.exp(-(e - 0.04) * 3.9);
+        const alpha = flare * intensity;
+        if (alpha < 0.004) return;
+        const halfW = maxHalfW * (0.22 + 0.78 * easeOutCubic(clamp(e / 0.22, 0, 1)));
+
+        // Broad atmospheric emerald-cyan wing
+        const g1 = ctx.createLinearGradient(cx - halfW, cy, cx + halfW, cy);
+        g1.addColorStop(0, 'rgba(46,232,213,0)');
+        g1.addColorStop(0.28, `rgba(46,232,213,${(alpha * 0.22).toFixed(4)})`);
+        g1.addColorStop(0.46, `rgba(105,238,150,${(alpha * 0.55).toFixed(4)})`);
+        g1.addColorStop(0.5, `rgba(240,255,248,${(alpha * 0.85).toFixed(4)})`);
+        g1.addColorStop(0.54, `rgba(105,238,150,${(alpha * 0.55).toFixed(4)})`);
+        g1.addColorStop(0.72, `rgba(46,232,213,${(alpha * 0.22).toFixed(4)})`);
+        g1.addColorStop(1, 'rgba(46,232,213,0)');
+        ctx.fillStyle = g1;
+        ctx.fillRect(cx - halfW, cy - 11, halfW * 2, 22);
+
+        // Crisp mid-core beam
+        const midW = halfW * 0.86;
+        const g2 = ctx.createLinearGradient(cx - midW, cy, cx + midW, cy);
+        g2.addColorStop(0, 'rgba(105,238,150,0)');
+        g2.addColorStop(0.35, `rgba(105,238,150,${(alpha * 0.45).toFixed(4)})`);
+        g2.addColorStop(0.5, `rgba(255,255,255,${(alpha * 0.98).toFixed(4)})`);
+        g2.addColorStop(0.65, `rgba(105,238,150,${(alpha * 0.45).toFixed(4)})`);
+        g2.addColorStop(1, 'rgba(105,238,150,0)');
+        ctx.fillStyle = g2;
+        ctx.fillRect(cx - midW, cy - 2.6, midW * 2, 5.2);
+
+        // Razor-sharp optical filament
+        const g3 = ctx.createLinearGradient(cx - halfW * 0.95, cy, cx + halfW * 0.95, cy);
+        g3.addColorStop(0, 'rgba(255,255,255,0)');
+        g3.addColorStop(0.42, `rgba(216,255,238,${(alpha * 0.72).toFixed(4)})`);
+        g3.addColorStop(0.5, `rgba(255,255,255,${alpha.toFixed(4)})`);
+        g3.addColorStop(0.58, `rgba(216,255,238,${(alpha * 0.72).toFixed(4)})`);
+        g3.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g3;
+        ctx.fillRect(cx - halfW * 0.95, cy - 0.85, halfW * 1.9, 1.7);
+
+        if (withGhosts) {
+          // Subtle vertical cross-glint
+          const vh = 48 * (0.4 + 0.6 * flare);
+          const gv = ctx.createLinearGradient(cx, cy - vh, cx, cy + vh);
+          gv.addColorStop(0, 'rgba(105,238,150,0)');
+          gv.addColorStop(0.5, `rgba(235,255,246,${(alpha * 0.55).toFixed(4)})`);
+          gv.addColorStop(1, 'rgba(105,238,150,0)');
+          ctx.fillStyle = gv;
+          ctx.fillRect(cx - 1.1, cy - vh, 2.2, vh * 2);
+
+          // Symmetrical optical lens ghosts
+          for (const [ratio, gr, ga] of [[0.34, 14, 0.24], [0.62, 9, 0.16]]) {
+            for (const dir of [-1, 1]) {
+              const gx = cx + dir * halfW * ratio;
+              const gg = ctx.createRadialGradient(gx, cy, 0, gx, cy, gr);
+              gg.addColorStop(0, `rgba(180,255,235,${(alpha * ga).toFixed(4)})`);
+              gg.addColorStop(0.5, `rgba(46,232,213,${(alpha * ga * 0.45).toFixed(4)})`);
+              gg.addColorStop(1, 'rgba(46,232,213,0)');
+              ctx.beginPath();
+              ctx.arc(gx, cy, gr, 0, Math.PI * 2);
+              ctx.fillStyle = gg;
+              ctx.fill();
+            }
+          }
+        }
+      }
+
+      function drawConduitPulse(ctx, x0, x1, y, u, power) {
+        if (u <= 0 || u >= 1) return;
+        const x = x0 + (x1 - x0) * u;
+        const dir = x1 > x0 ? 1 : -1;
+        const tailLen = 42 * power;
+        const tx = x - dir * Math.min(Math.abs(x - x0), tailLen);
+        const env = smoothstep(0, 0.08, u) * (1 - smoothstep(0.88, 1, u) * 0.35);
+
+        const g = ctx.createLinearGradient(tx, y, x, y);
+        g.addColorStop(0, 'rgba(55,219,140,0)');
+        g.addColorStop(0.6, `rgba(55,219,140,${(0.55 * env * power).toFixed(4)})`);
+        g.addColorStop(0.92, `rgba(180,255,224,${(0.9 * env * power).toFixed(4)})`);
+        g.addColorStop(1, `rgba(255,255,255,${(env * power).toFixed(4)})`);
+
+        ctx.beginPath();
+        ctx.moveTo(tx, y);
+        ctx.lineTo(x, y);
+        ctx.strokeStyle = g;
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 5.5 * power;
+        ctx.globalAlpha = 0.45;
+        ctx.stroke();
+
+        ctx.lineWidth = 2.0 * power;
+        ctx.globalAlpha = 1;
+        ctx.stroke();
+
+        const halo = ctx.createRadialGradient(x, y, 0, x, y, 13 * power);
+        halo.addColorStop(0, `rgba(255,255,255,${(0.95 * env * power).toFixed(4)})`);
+        halo.addColorStop(0.38, `rgba(105,238,150,${(0.55 * env * power).toFixed(4)})`);
+        halo.addColorStop(1, 'rgba(55,219,140,0)');
+        ctx.beginPath();
+        ctx.arc(x, y, 13 * power, 0, Math.PI * 2);
+        ctx.fillStyle = halo;
+        ctx.fill();
+      }
+
+      function drawArrivalBurst(ctx, x, y, e, power) {
+        if (e < 0 || e > 0.55) return;
+        const u = e / 0.55;
+        const ease = easeOutCubic(u);
+        const env = Math.pow(1 - u, 1.6) * power;
+        const r = 10 + 34 * ease;
+
+        // Crisp radial ring
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(195,255,228,${(env * 0.85).toFixed(4)})`;
+        ctx.lineWidth = Math.max(0.7, 1.8 * (1 - 0.5 * u));
+        ctx.stroke();
+
+        // Soft impact flash
+        const fg = ctx.createRadialGradient(x, y, 0, x, y, 28 * power);
+        fg.addColorStop(0, `rgba(240,255,248,${(env * 0.72).toFixed(4)})`);
+        fg.addColorStop(0.45, `rgba(55,219,140,${(env * 0.32).toFixed(4)})`);
+        fg.addColorStop(1, 'rgba(55,219,140,0)');
+        ctx.beginPath();
+        ctx.arc(x, y, 28 * power, 0, Math.PI * 2);
+        ctx.fillStyle = fg;
+        ctx.fill();
+
+        // Subtle horizontal micro-glint
+        const hw = 30 * power * (0.4 + 0.6 * ease);
+        const hg = ctx.createLinearGradient(x - hw, y, x + hw, y);
+        hg.addColorStop(0, 'rgba(105,238,150,0)');
+        hg.addColorStop(0.5, `rgba(235,255,245,${(env * 0.65).toFixed(4)})`);
+        hg.addColorStop(1, 'rgba(105,238,150,0)');
+        ctx.fillStyle = hg;
+        ctx.fillRect(x - hw, y - 0.8, hw * 2, 1.6);
+      }
+
+      function stepEmbers(list, dt, w, h) {
+        for (let i = 0; i < list.length; i++) {
+          const m = list[i];
+          m.x += (m.vx + Math.sin(m.phase + lastNow * 0.0007) * 3) * dt;
+          m.y += m.vy * dt;
+          if (m.y < -12) { m.y = h + 12; m.x = Math.random() * w; }
+          if (m.x < -12) m.x = w + 12;
+          if (m.x > w + 12) m.x = -12;
+        }
+      }
+
+      function renderBackdrop(t, dt) {
+        bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        bgCtx.clearRect(0, 0, bgW, bgH);
+        bgCtx.globalCompositeOperation = 'lighter';
+
+        const px = pointer.x * 8 * pointer.alpha;
+        const py = pointer.y * 6 * pointer.alpha;
+        const cx = bgCenter.x + px;
+        const cy = bgCenter.y + py;
+
+        // Act 1: Wide-field gravitational convergence (0.0s -> 0.95s)
+        if (t < IGNITION_T + 0.08) {
+          const p1 = clamp(t / IGNITION_T, 0, 1);
+          const pullR = 165 * (1 - Math.pow(p1, 1.7) * 0.82);
+          const pullA = 0.05 + 0.24 * Math.pow(p1, 1.8);
+          const pg = bgCtx.createRadialGradient(cx, cy, 0, cx, cy, pullR);
+          pg.addColorStop(0, `rgba(190,255,230,${(pullA * 0.85).toFixed(4)})`);
+          pg.addColorStop(0.4, `rgba(55,219,140,${(pullA * 0.5).toFixed(4)})`);
+          pg.addColorStop(1, 'rgba(16,185,129,0)');
+          bgCtx.beginPath();
+          bgCtx.arc(cx, cy, pullR, 0, Math.PI * 2);
+          bgCtx.fillStyle = pg;
+          bgCtx.fill();
+
+          for (let i = 0; i < state.bgFilaments.length; i++) {
+            drawSpiralFilament(bgCtx, cx, cy, state.bgFilaments[i], t, IGNITION_T);
+          }
+          drawInwardParticles(bgCtx, cx, cy, state.bgInward, t, IGNITION_T);
+        }
+
+        // Act 2: Volumetric birth bloom, wide anamorphic streak & dual shockwaves
+        const e = t - IGNITION_T;
+        if (e >= 0) {
+          if (e < 1.15) {
+            const flash = e < 0.045 ? e / 0.045 : Math.exp(-(e - 0.045) * 4.4);
+            const bloomR = 120 + 310 * (1 - Math.exp(-e * 4.8));
+            const bg = bgCtx.createRadialGradient(cx, cy, 0, cx, cy, bloomR);
+            bg.addColorStop(0, `rgba(238,255,248,${(flash * 0.48).toFixed(4)})`);
+            bg.addColorStop(0.24, `rgba(105,238,150,${(flash * 0.3).toFixed(4)})`);
+            bg.addColorStop(0.55, `rgba(46,232,213,${(flash * 0.12).toFixed(4)})`);
+            bg.addColorStop(1, 'rgba(16,185,129,0)');
+            bgCtx.beginPath();
+            bgCtx.arc(cx, cy, bloomR, 0, Math.PI * 2);
+            bgCtx.fillStyle = bg;
+            bgCtx.fill();
+          }
+
+          drawAnamorphicFlare(bgCtx, cx, cy, e, Math.min(580, bgW * 0.48), 0.52, false);
+
+          const maxShock = Math.min(540, Math.max(bgW * 0.42, 300));
+          drawShockwave(bgCtx, cx, cy, e / 0.98, maxShock, true);
+          drawShockwave(bgCtx, cx, cy, (e - 0.11) / 1.08, maxShock * 0.84, false);
+        }
+
+        // Act 3: Living ambient nebula halo + drifting micro-embers + subtle pointer glow
+        const idle = smoothstep(1.25, 2.05, t);
+        if (idle > 0.001) {
+          const breath = 0.5 + 0.5 * Math.sin((t - 1.5) * 1.4);
+          const nebR = 175 + breath * 36;
+          const nebA = idle * (0.085 + breath * 0.045);
+          const ng = bgCtx.createRadialGradient(cx, cy, 0, cx, cy, nebR);
+          ng.addColorStop(0, `rgba(55,219,140,${nebA.toFixed(4)})`);
+          ng.addColorStop(0.48, `rgba(25,158,133,${(nebA * 0.46).toFixed(4)})`);
+          ng.addColorStop(1, 'rgba(16,185,129,0)');
+          bgCtx.beginPath();
+          bgCtx.arc(cx, cy, nebR, 0, Math.PI * 2);
+          bgCtx.fillStyle = ng;
+          bgCtx.fill();
+
+          stepEmbers(state.bgEmbers, dt, bgW, bgH);
+          for (let i = 0; i < state.bgEmbers.length; i++) {
+            const m = state.bgEmbers[i];
+            const tw = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * m.twinkle + m.phase));
+            const a = idle * tw * 0.48;
+            bgCtx.beginPath();
+            bgCtx.arc(m.x, m.y, m.size, 0, Math.PI * 2);
+            bgCtx.fillStyle = rgba(m.color, a);
+            bgCtx.fill();
+          }
+
+          if (pointer.alpha > 0.01) {
+            const mx = pointer.tx;
+            const my = pointer.ty;
+            const pg = bgCtx.createRadialGradient(mx, my, 0, mx, my, 165);
+            pg.addColorStop(0, `rgba(55,219,140,${(0.065 * idle * pointer.alpha).toFixed(4)})`);
+            pg.addColorStop(0.55, `rgba(46,232,213,${(0.025 * idle * pointer.alpha).toFixed(4)})`);
+            pg.addColorStop(1, 'rgba(46,232,213,0)');
+            bgCtx.beginPath();
+            bgCtx.arc(mx, my, 165, 0, Math.PI * 2);
+            bgCtx.fillStyle = pg;
+            bgCtx.fill();
+          }
+        }
+      }
+
+      function renderTopologyFx(t, dt) {
+        fxCtx.setTransform((fxW / SVG_W) * dpr, 0, 0, (fxH / SVG_H) * dpr, 0, 0);
+        fxCtx.clearRect(0, 0, SVG_W, SVG_H);
+        fxCtx.globalCompositeOperation = 'lighter';
+
+        // Act 1: Singularity compression inside the topology card
+        if (t < IGNITION_T + 0.08) {
+          const p1 = clamp(t / IGNITION_T, 0, 1);
+          for (let i = 0; i < state.fxFilaments.length; i++) {
+            drawSpiralFilament(fxCtx, CORE_X, CORE_Y, state.fxFilaments[i], t, IGNITION_T);
+          }
+          drawInwardParticles(fxCtx, CORE_X, CORE_Y, state.fxInward, t, IGNITION_T);
+
+          // Contracting gravitational ring & intensifying singularity pinpoint
+          const collapse = Math.pow(p1, 2.0);
+          const ringR = 46 * (1 - collapse * 0.88);
+          fxCtx.beginPath();
+          fxCtx.arc(CORE_X, CORE_Y, Math.max(3, ringR), 0, Math.PI * 2);
+          fxCtx.strokeStyle = `rgba(180,255,226,${(0.18 + 0.65 * collapse).toFixed(4)})`;
+          fxCtx.lineWidth = 1.2 + collapse * 1.1;
+          fxCtx.stroke();
+
+          const coreR = 10 + 26 * (1 - collapse * 0.55);
+          const cg = fxCtx.createRadialGradient(CORE_X, CORE_Y, 0, CORE_X, CORE_Y, coreR);
+          cg.addColorStop(0, `rgba(255,255,255,${(0.2 + 0.8 * collapse).toFixed(4)})`);
+          cg.addColorStop(0.4, `rgba(105,238,150,${(0.15 + 0.55 * collapse).toFixed(4)})`);
+          cg.addColorStop(1, 'rgba(55,219,140,0)');
+          fxCtx.beginPath();
+          fxCtx.arc(CORE_X, CORE_Y, coreR, 0, Math.PI * 2);
+          fxCtx.fillStyle = cg;
+          fxCtx.fill();
+
+          if (p1 > 0.55) {
+            const glint = (p1 - 0.55) / 0.45;
+            const gw = 10 + glint * 34;
+            const gh = 6 + glint * 18;
+            const gH = fxCtx.createLinearGradient(CORE_X - gw, CORE_Y, CORE_X + gw, CORE_Y);
+            gH.addColorStop(0, 'rgba(255,255,255,0)');
+            gH.addColorStop(0.5, `rgba(245,255,250,${(glint * 0.9).toFixed(4)})`);
+            gH.addColorStop(1, 'rgba(255,255,255,0)');
+            fxCtx.fillStyle = gH;
+            fxCtx.fillRect(CORE_X - gw, CORE_Y - 0.8, gw * 2, 1.6);
+
+            const gV = fxCtx.createLinearGradient(CORE_X, CORE_Y - gh, CORE_X, CORE_Y + gh);
+            gV.addColorStop(0, 'rgba(255,255,255,0)');
+            gV.addColorStop(0.5, `rgba(210,255,235,${(glint * 0.65).toFixed(4)})`);
+            gV.addColorStop(1, 'rgba(255,255,255,0)');
+            fxCtx.fillStyle = gV;
+            fxCtx.fillRect(CORE_X - 0.8, CORE_Y - gh, 1.6, gh * 2);
+          }
+        }
+
+        // Act 2: Ignition Flash, Anamorphic Flare, Shockwaves, Crystallization Sparks, Conduit Bolts & Endpoint Bursts
+        const e = t - IGNITION_T;
+        if (e >= 0) {
+          if (e < 0.82) {
+            const flash = e < 0.035 ? e / 0.035 : Math.exp(-(e - 0.035) * 5.6);
+            const r = 18 + 115 * (1 - Math.exp(-e * 6.5));
+            const fg = fxCtx.createRadialGradient(CORE_X, CORE_Y, 0, CORE_X, CORE_Y, r);
+            fg.addColorStop(0, `rgba(255,255,255,${(flash * 0.98).toFixed(4)})`);
+            fg.addColorStop(0.28, `rgba(182,255,224,${(flash * 0.72).toFixed(4)})`);
+            fg.addColorStop(0.62, `rgba(55,219,140,${(flash * 0.3).toFixed(4)})`);
+            fg.addColorStop(1, 'rgba(55,219,140,0)');
+            fxCtx.beginPath();
+            fxCtx.arc(CORE_X, CORE_Y, r, 0, Math.PI * 2);
+            fxCtx.fillStyle = fg;
+            fxCtx.fill();
+          }
+
+          drawAnamorphicFlare(fxCtx, CORE_X, CORE_Y, e, 232, 1.0, true);
+          drawShockwave(fxCtx, CORE_X, CORE_Y, e / 0.85, 270, true);
+          drawShockwave(fxCtx, CORE_X, CORE_Y, (e - 0.1) / 0.95, 225, false);
+
+          // Crystallization sparks scattering from the Mintlayer mark
+          if (e < 0.95) {
+            for (let i = 0; i < state.sparks.length; i++) {
+              const s = state.sparks[i];
+              if (e > s.life) continue;
+              const u = e / s.life;
+              const dist = s.speed * (1 - Math.exp(-e * 4.4)) * 0.45;
+              const x = CORE_X + Math.cos(s.angle) * dist;
+              const y = CORE_Y + Math.sin(s.angle) * dist * 0.78;
+              const a = Math.pow(1 - u, 1.5);
+              fxCtx.beginPath();
+              fxCtx.arc(x, y, s.size * (1 - 0.45 * u), 0, Math.PI * 2);
+              fxCtx.fillStyle = rgba(s.color, a * 0.95);
+              fxCtx.fill();
+            }
+          }
+
+          // Twin high-energy conduit pulses firing outward to Node & Browser
+          const boltU = clamp((e - 0.07) / 0.34, 0, 1);
+          if (boltU > 0 && boltU < 1) {
+            const eased = 1 - Math.pow(1 - boltU, 2.2);
+            drawConduitPulse(fxCtx, LEFT_START, LEFT_END, CORE_Y, eased, 1.05);
+            drawConduitPulse(fxCtx, RIGHT_START, RIGHT_END, CORE_Y, eased, 1.05);
+          }
+
+          // Crisp arrival bursts at Node & Browser endpoints
+          const arriveE = e - 0.38;
+          if (arriveE >= 0 && arriveE < 0.65) {
+            drawArrivalBurst(fxCtx, NODE_X, CORE_Y, arriveE, 1.0);
+            drawArrivalBurst(fxCtx, BROWSER_X, CORE_Y, arriveE - 0.03, 1.0);
+            for (let i = 0; i < state.endpointSparks.length; i++) {
+              const s = state.endpointSparks[i];
+              const se = arriveE - (s.cx === BROWSER_X ? 0.03 : 0);
+              if (se <= 0 || se > s.life) continue;
+              const u = se / s.life;
+              const dist = s.speed * (1 - Math.exp(-se * 5.2)) * 0.55;
+              const x = s.cx + Math.cos(s.angle) * dist;
+              const y = s.cy + Math.sin(s.angle) * dist;
+              fxCtx.beginPath();
+              fxCtx.arc(x, y, s.size * (1 - 0.4 * u), 0, Math.PI * 2);
+              fxCtx.fillStyle = rgba(s.color, Math.pow(1 - u, 1.4));
+              fxCtx.fill();
+            }
+          }
+        }
+
+        // Act 3: Living ambient core breathing halo, micro-embers & periodic conduit pulses
+        const idle = smoothstep(1.35, 2.05, t);
+        if (idle > 0.001) {
+          const breath = 0.5 + 0.5 * Math.sin((t - 1.55) * 1.45);
+          const haloR = 54 + breath * 14;
+          const haloA = idle * (0.16 + breath * 0.11);
+          const hg = fxCtx.createRadialGradient(CORE_X, CORE_Y, 8, CORE_X, CORE_Y, haloR);
+          hg.addColorStop(0, `rgba(105,238,150,${(haloA * 0.85).toFixed(4)})`);
+          hg.addColorStop(0.55, `rgba(55,219,140,${(haloA * 0.35).toFixed(4)})`);
+          hg.addColorStop(1, 'rgba(55,219,140,0)');
+          fxCtx.beginPath();
+          fxCtx.arc(CORE_X, CORE_Y, haloR, 0, Math.PI * 2);
+          fxCtx.fillStyle = hg;
+          fxCtx.fill();
+
+          stepEmbers(state.fxEmbers, dt, SVG_W, SVG_H);
+          for (let i = 0; i < state.fxEmbers.length; i++) {
+            const m = state.fxEmbers[i];
+            const tw = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(t * m.twinkle + m.phase));
+            fxCtx.beginPath();
+            fxCtx.arc(m.x, m.y, m.size, 0, Math.PI * 2);
+            fxCtx.fillStyle = rgba(m.color, idle * tw * 0.44);
+            fxCtx.fill();
+          }
+
+          if (t >= nextPulseAt) {
+            const pattern = pulseIndex++ % 4;
+            if (pattern === 0) {
+              state.ambientPulses.push({ x0: LEFT_START, x1: LEFT_END, arrivalX: NODE_X, born: t, dur: 0.72 });
+            } else if (pattern === 1) {
+              state.ambientPulses.push({ x0: RIGHT_START, x1: RIGHT_END, arrivalX: BROWSER_X, born: t, dur: 0.72 });
+            } else if (pattern === 2) {
+              state.ambientPulses.push({ x0: LEFT_END, x1: LEFT_START, arrivalX: CORE_X, born: t, dur: 0.78 });
+            } else {
+              state.ambientPulses.push(
+                { x0: LEFT_START, x1: LEFT_END, arrivalX: NODE_X, born: t, dur: 0.68 },
+                { x0: RIGHT_START, x1: RIGHT_END, arrivalX: BROWSER_X, born: t, dur: 0.68 },
+              );
+            }
+            nextPulseAt = t + 2.4 + Math.random() * 1.4;
+          }
+
+          for (let i = state.ambientPulses.length - 1; i >= 0; i--) {
+            const p = state.ambientPulses[i];
+            const age = t - p.born;
+            if (age < p.dur) {
+              const u = 1 - Math.pow(1 - age / p.dur, 2);
+              drawConduitPulse(fxCtx, p.x0, p.x1, CORE_Y, u, 0.58 * idle);
+            } else if (age < p.dur + 0.42) {
+              drawArrivalBurst(fxCtx, p.arrivalX, CORE_Y, age - p.dur, 0.42 * idle);
+            } else {
+              state.ambientPulses.splice(i, 1);
+            }
+          }
+        }
+      }
+
+      function tick(now) {
+        if (!running) return;
+        const dt = lastNow ? Math.min(0.05, (now - lastNow) / 1000) : 0.016;
+        lastNow = now;
+        const t = (now - seqStart) / 1000;
+
+        pointer.alpha += ((pointer.active ? 1 : 0) - pointer.alpha) * Math.min(1, dt * 6);
+        pointer.x += ((pointer.tx / Math.max(1, bgW) - 0.5) * 2 - pointer.x) * Math.min(1, dt * 5);
+        pointer.y += ((pointer.ty / Math.max(1, bgH) - 0.5) * 2 - pointer.y) * Math.min(1, dt * 5);
+
+        renderBackdrop(t, dt);
+        renderTopologyFx(t, dt);
+        rafId = requestAnimationFrame(tick);
+      }
+
+      function startLoop() {
+        if (running || reducedMotion.matches || document.hidden || !heroVisible) return;
+        const now = performance.now();
+        if (pausedAt > 0) {
+          seqStart += now - pausedAt;
+          pausedAt = 0;
+        } else if (seqStart === 0) {
+          seqStart = now;
+        }
+        lastNow = now;
+        running = true;
+        rafId = requestAnimationFrame(tick);
+      }
+
+      function stopLoop() {
+        if (!running) return;
+        running = false;
+        pausedAt = performance.now();
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      }
+
+      function clearCanvases() {
+        bgCtx.setTransform(1, 0, 0, 1, 0, 0);
+        bgCtx.clearRect(0, 0, bgCanvas.width, bgCanvas.height);
+        fxCtx.setTransform(1, 0, 0, 1, 0, 0);
+        fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+      }
+
+      function replaySequence() {
+        if (reducedMotion.matches) return;
+        measure();
+        buildScene();
+        seqStart = performance.now();
+        pausedAt = 0;
+        lastNow = seqStart;
+
+        topologyStage.classList.add('is-resetting');
+        void topologyStage.offsetWidth;
+        topologyStage.classList.remove('is-resetting');
+
+        if (replayBtn) {
+          replayBtn.classList.remove('is-spinning');
+          void replayBtn.offsetWidth;
+          replayBtn.classList.add('is-spinning');
+          setTimeout(() => replayBtn.classList.remove('is-spinning'), 380);
+        }
+
+        if (!running) startLoop();
+      }
+
+      function syncMotionPreference() {
+        if (reducedMotion.matches) {
+          stopLoop();
+          clearCanvases();
+          topologyStage.classList.remove('is-interactive');
+          if (replayBtn) replayBtn.hidden = true;
+          return;
+        }
+        topologyStage.classList.add('is-interactive');
+        if (replayBtn) replayBtn.hidden = false;
+        measure();
+        if (!state.bgFilaments.length) buildScene();
+        startLoop();
+      }
+
+      if (replayBtn) replayBtn.addEventListener('click', replaySequence);
+      coreEl.addEventListener('click', replaySequence);
+
+      if (finePointer.matches) {
+        stage.addEventListener('pointermove', event => {
+          const rect = backdrop.getBoundingClientRect();
+          pointer.tx = event.clientX - rect.left;
+          pointer.ty = event.clientY - rect.top;
+          pointer.active = pointer.ty >= 0 && pointer.ty <= rect.height;
+        }, { passive: true });
+        stage.addEventListener('pointerleave', () => { pointer.active = false; }, { passive: true });
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) stopLoop();
+        else startLoop();
       });
-      countAgentCopy();
-    } catch (err) {
-      label.textContent = 'Error';
-      setTimeout(() => { label.textContent = 'Copy'; }, 2200);
-    }
-  }
 
-  // Track Agent-copy usage as an Umami event (self-hosted at a.tux.it).
-  // Fire-and-forget: the guard also covers clicks before the deferred
-  // analytics script has finished loading.
-  function countAgentCopy() {
-    try { window.umami && window.umami.track('agent-copy'); } catch (e) {}
-  }
+      if ('IntersectionObserver' in window) {
+        const io = new IntersectionObserver(entries => {
+          heroVisible = entries.some(entry => entry.isIntersecting);
+          if (heroVisible) startLoop();
+          else stopLoop();
+        }, { threshold: 0.01 });
+        io.observe(hero);
+      }
 
-  // ── Clipboard helper ─────────────────────────────────────────────────────
-  function writeToClipboard(text, onDone) {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(onDone).catch(() => clipboardFallback(text, onDone));
-    } else {
-      clipboardFallback(text, onDone);
-    }
-  }
+      if ('ResizeObserver' in window) {
+        const ro = new ResizeObserver(() => measure());
+        ro.observe(backdrop);
+        ro.observe(topologyStage);
+      } else {
+        window.addEventListener('resize', measure, { passive: true });
+      }
 
-  function clipboardFallback(text, onDone) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    onDone();
-  }
+      if (document.fonts?.ready) {
+        document.fonts.ready.then(measure);
+      }
 
-  // ── Modal ────────────────────────────────────────────────────────────────
-  let scriptContent = null;   // cached after first fetch
+      if (typeof reducedMotion.addEventListener === 'function') {
+        reducedMotion.addEventListener('change', syncMotionPreference);
+      }
 
-  function openModal() {
-    document.getElementById('modal-backdrop').classList.add('open');
-    document.body.style.overflow = 'hidden';
-    if (!scriptContent) fetchScript();
-  }
-
-  function closeModal() {
-    document.getElementById('modal-backdrop').classList.remove('open');
-    document.body.style.overflow = '';
-  }
-
-  // Close on backdrop click
-  document.addEventListener('DOMContentLoaded', () => {
-    document.getElementById('modal-backdrop').addEventListener('click', e => {
-      if (e.target === e.currentTarget) closeModal();
-    });
-    // Close on Escape
-    document.addEventListener('keydown', e => {
-      if (e.key === 'Escape') closeModal();
-    });
-    // Keyboard activation for the link
-    document.getElementById('view-script-link').addEventListener('keydown', e => {
-      if (e.key === 'Enter' || e.key === ' ') openModal();
-    });
-  });
-
-  async function fetchScript() {
-    const body = document.getElementById('modal-body');
-    try {
-      const res  = await fetch(`/${SCRIPT_FILE}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const text = await res.text();
-      scriptContent = text;
-      renderScript(text);
-    } catch (err) {
-      body.innerHTML = `<div class="modal-error">Could not load ${SCRIPT_FILE}: ${err.message}</div>`;
-    }
-  }
-
-  function renderScript(text) {
-    const lines = text.split('\n');
-    document.getElementById('modal-line-count').textContent =
-      `${lines.length} lines`;
-
-    const highlighted = highlight(text);
-    document.getElementById('modal-body').innerHTML =
-      `<pre>${highlighted}</pre>`;
-  }
-
-  // ── Syntax highlighter (bash) ────────────────────────────────────────────
-  function highlight(raw) {
-    const esc = raw
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-
-    const lines = esc.split('\n');
-
-    // Keyword/builtin sets: PowerShell for windows.ps1, bash otherwise
-    const PS_FILE = SCRIPT_FILE.endsWith('.ps1');
-    const kwRe = PS_FILE
-      ? /\b(if|else|elseif|switch|foreach|for|while|do|until|function|return|param|try|catch|finally|throw|break|continue|trap)\b/g
-      : /\b(if|then|else|elif|fi|for|while|do|done|case|esac|in|function|return|local|break|exit)\b/g;
-    const biRe = PS_FILE
-      ? /\b(Write-Host|Read-Host|Get-Command|Join-Path|Test-Path|New-Item|Set-Location|Remove-Item|Get-Item|Clear-Host|Start-Process|Out-Null)\b/g
-      : /\b(echo|printf|read|source|export|declare|shift|set|unset|cd|mkdir|cat|curl|chmod|command|sleep)\b/g;
-
-    // Bash / PowerShell highlighter
-    return lines.map(line => {
-      if (/^\s*#/.test(line))
-        return `<span class="sh-comment">${line}</span>`;
-      return line
-        .replace(/((?:^|[^&])\s)(#[^{].*)/g, '$1<span class="sh-comment">$2</span>')
-        .replace(/"((?:[^"\\]|\\.)*)"/g, '<span class="sh-string">"$1"</span>')
-        .replace(/'([^']*)'/g, '<span class="sh-string">\'$1\'</span>')
-        .replace(kwRe, '<span class="sh-keyword">$1</span>')
-        .replace(biRe, '<span class="sh-builtin">$1</span>')
-        .replace(/(\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*)/g,
-          '<span class="sh-var">$1</span>')
-        .replace(/\b(\d+)\b/g, '<span class="sh-number">$1</span>');
-    }).join('\n');
-  }
-
-  // ── Copy script ──────────────────────────────────────────────────────────
-  function copyScript() {
-    if (!scriptContent) return;
-    const btn   = document.getElementById('modal-copy-btn');
-    const label = document.getElementById('modal-copy-label');
-    writeToClipboard(scriptContent, () => {
-      label.textContent = 'Copied!';
-      setTimeout(() => { label.textContent = 'Copy all'; }, 2200);
-    });
-  }
-</script>
-
+      syncMotionPreference();
+    })();
+  </script>
 </body>
 </html>

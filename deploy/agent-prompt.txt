@@ -1,149 +1,56 @@
-MINTLAYER STACK INSTALL - AGENT PROMPT
-=======================================
+Install Mintlayer Nexus with a coding agent
 
-You are an AI coding agent installing the Mintlayer stack on this machine:
-node-daemon + wallet-rpc-daemon + web GUI, all in Docker, via the official
-installer script. Work autonomously, verify each step, and report results.
-Do not skip verification.
+1. Plan the install
 
+Start at https://get.mintlayer.org/. Confirm the target OS, processor,
+installation directory, and whether this is a new setup or an upgrade.
+The browser and the target machine may be different. For upgrades, consult
+the release notes and agree on a backup and upgrade plan first. Do not run
+new setup over an existing deployment.
 
-1. CHECK PREREQUISITES
-----------------------
-Run these first and fix what is missing before continuing:
+Explain how you would check for Docker, Compose v2, and free disk space.
+Linux and macOS also need Python 3. Windows x64 uses Docker Desktop in Linux
+containers mode with WSL 2. Allow roughly 50 GB for Mintlayer mainnet or
+5 GB for testnet as a starting point, plus room for growth. The optional
+Bitcoin node has separate storage requirements.
 
-  docker info                 # Docker installed and daemon running
-  docker compose version      # Compose v2 (bundled with Docker Desktop)
-  df -h .                     # ~50 GB free for mainnet, ~5 GB for testnet
+Read the platform instructions and review the linked installer source. On
+Windows x64, prefer the guided EXE when a stable release includes it and
+SHA256SUMS. Choose the matching script or package on Linux or macOS. Verify
+versioned downloads against SHA256SUMS from the same release before opening
+them. If a matching asset or checksum is missing, explain the alternatives.
 
-Windows: use Docker Desktop (WSL2 backend) and PowerShell 5.1+. Docker must
-be running (whale icon in the system tray); check with "docker info" in
-PowerShell. For disk use "Get-PSDrive".
+Summarise the plan and wait for explicit approval before running commands,
+installing software, changing permissions or firewall rules, starting Docker
+services, or restarting the machine. Say which network will be used and where
+Nexus will store its files. Recommend testnet if the operator wants to try
+Nexus without real funds.
 
-If Docker is missing: on Linux run
-  curl -fsSL https://get.docker.com | sh
-then add the current user to the docker group and log back in. On macOS or
-Windows, install Docker Desktop (Windows: winget install Docker.DockerDesktop
-as Administrator). Do not continue until docker info succeeds.
+2. Run the approved setup with the operator
 
+After approval, use the installation method agreed with the operator. The
+operator handles system and vendor prompts, including whether to install
+Docker Desktop. The wizard is interactive: the operator chooses the network
+and features and sets up the password and authenticator app locally. Do not
+switch to unattended setup without the operator agreeing to that change.
 
-2. REVIEW THE INSTALLER BEFORE RUNNING IT
------------------------------------------
-Download and read the installer source (a single file) before running it:
+If a step requires a new permission, a restart, or a change to the agreed
+plan, stop and explain what is needed. On Windows, after any required restart,
+reopen Mintlayer Nexus Setup from Start on the target machine.
 
-  Linux/macOS:
-    curl -fsSL https://get.mintlayer.org/linux.sh -o /tmp/mintlayer-install.sh
-    less /tmp/mintlayer-install.sh          # on macOS use mac.sh instead
+3. Check the result
 
-  Windows (PowerShell):
-    curl.exe -fsSL https://get.mintlayer.org/windows.ps1 -o $env:TEMP\mintlayer-install.ps1
-    Get-Content $env:TEMP\mintlayer-install.ps1 | more
+Once setup says the services are running, use the address printed by the
+wizard. With the default local setup, open http://localhost:4321/setup on
+the target computer. From the installation directory, `docker compose ps`
+can confirm the node daemon, wallet daemon, and web interface are running.
+Check the sync status in the browser. The node may still be syncing even when
+all services are up. Do not create a wallet or send funds to test setup.
 
-Confirm to the operator: it writes only to INSTALL_DIR (default ~/mintlayer,
-on Windows %USERPROFILE%\mintlayer), generates all credentials locally, and
-requires no input when run with ML_NONINTERACTIVE=1.
+Report which steps succeeded, anything that needs the operator's attention,
+and how to open the interface. Do not expose the node or wallet RPC ports.
+Do not request, copy, log, or display passwords, authenticator codes or QR
+codes, wallet recovery phrases, private keys, or wallet files.
 
-
-3. RUN THE INSTALLER (NON-INTERACTIVE)
---------------------------------------
-Linux / macOS:
-
-  ML_NONINTERACTIVE=1 NETWORK=mainnet bash /tmp/mintlayer-install.sh
-
-Windows (PowerShell):
-
-  $env:ML_NONINTERACTIVE = "1"; $env:NETWORK = "mainnet"
-  powershell -ExecutionPolicy Bypass -File $env:TEMP\mintlayer-install.ps1
-
-Optional env overrides:
-  INSTALL_DIR       install location          (default: ~/mintlayer)
-  NETWORK           mainnet | testnet         (default: mainnet)
-  WEB_UI_PASSWORD   web login password        (default: generated, printed once)
-  ML_USER_ID        container uid             (default: your uid; 1000 on Windows)
-  ML_GROUP_ID       container gid             (default: your gid; 1000 on Windows)
-
-Notes:
-  - On macOS run mac.sh instead of linux.sh.
-  - The installer writes .env, generates a TOTP 2FA secret, and starts the
-    stack with docker compose.
-  - The web UI password is printed ONCE at the end, in the Summary block,
-    labeled "Web UI password:". Capture it and hand it to the operator
-    through a secure channel. Do not repeat it in logs or chat.
-  - The TOTP secret is written to <INSTALL_DIR>/mintlayer-totp.txt
-    (permissions 600 on Unix). Tell the operator to add it to their
-    authenticator app before first login, then delete the file.
-  - Do not echo any of these values yourself.
-
-
-4. VERIFY THE INSTALL
----------------------
-  cd <INSTALL_DIR>                          (default ~/mintlayer; on Windows
-                                            %USERPROFILE%\mintlayer)
-  docker compose ps                         # node-daemon, wallet-rpc-daemon
-                                            # and web-gui listed as running
-  curl -sI http://localhost:4321            # web GUI answers HTTP 302
-                                            # (redirect to /login while
-                                            # unauthenticated; bound to
-                                            # 127.0.0.1 only; on Windows use
-                                            # curl.exe or Invoke-WebRequest)
-  docker compose logs --tail 20 node-daemon # block height increasing = syncing
-
-First mainnet sync takes hours. Report the current height and move on;
-the wallet UI shows balances only after the node is fully synced.
-
-
-5. OPS CHEAT SHEET (do not guess any of this)
----------------------------------------------
-Ports:
-  4321   Web GUI. Published on 127.0.0.1 only. Never expose it without a
-         TLS reverse proxy.
-  3030   Node JSON-RPC. Container-internal by default. NEVER expose publicly.
-  3034   Wallet JSON-RPC. Container-internal by default. NEVER expose
-         publicly.
-  13031  P2P (testnet; 3031 on mainnet). Not published by default.
-  3000   Indexer REST API, 80/443 Caddy TLS. Optional compose profiles
-         (indexer, https) only.
-
-Firewall:
-  The default install needs ZERO inbound ports. Open inbound P2P (13031
-  testnet / 3031 mainnet) ONLY if the goal is serving the network to peers.
-
-Paths:
-  <INSTALL_DIR>/mintlayer-data on the host maps to /home/mintlayer inside
-  the containers. Wallet files are referenced in RPC calls as
-  /home/mintlayer/<file>.
-  Windows: <INSTALL_DIR> is a Windows path (e.g. C:\Users\you\mintlayer);
-  the same mapping applies via Docker Desktop file sharing. If the SQLite
-  prefs DB is not created, check Docker Desktop → Settings → Resources →
-  File Sharing for the drive in question.
-
-Environment (.env):
-  ML_MAINNET_* and ML_TESTNET_* variables are both present; each daemon
-  reads only the ones matching the active NETWORK. Changing NETWORK in
-  .env switches the whole stack after a restart.
-  ML_USER_ID / ML_GROUP_ID must match the host user that owns
-  mintlayer-data, or containers cannot read/write it. On Windows with
-  Docker Desktop this is always 1000 (WSL2 VM mapping) - leave it.
-
-Known failure modes:
-  - Staking setup can exit when the node and wallet are not yet in sync.
-    That is expected, not a crash: wait for sync and retry.
-  - Images are tagged :latest. Run "docker compose pull" to pick up new
-    releases, then "docker compose up -d".
-
-
-6. SAFETY RULES
----------------
-  - Never print passwords, TOTP secrets, seed phrases, private keys, or
-    wallet file contents into chat, logs, or commit messages. Reference
-    file paths instead.
-  - Never expose the RPC ports (3030, 3034) or edit the compose file to
-    publish them.
-  - Do not create wallets, send funds, or change firewall rules without
-    explicit operator approval.
-
-
-DOCUMENTATION
--------------
-  Install from Docker:  https://github.com/mintlayer/mintlayer-core/wiki/Install-from-docker
-  Node daemon options:  https://github.com/mintlayer/mintlayer-core/wiki/Node-Daemon-Options-Guide
-  General docs:         https://docs.mintlayer.org
+Release notes and downloads:
+https://github.com/mintlayer/mintlayer-nexus/releases
