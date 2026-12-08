@@ -44,7 +44,9 @@ function docker {
     if ($script:ExistingProject -and $args[2] -eq 'volume') { return 'synthetic-volume' }
 }
 
-$temp = Join-Path ([IO.Path]::GetTempPath()) ('nexus-deployment-test-' + [Guid]::NewGuid().ToString('n'))
+# Use the job's scratch drive rather than a possibly redirected profile TEMP.
+$fixtureRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$temp = Join-Path $fixtureRoot ('nexus-deployment-test-' + [Guid]::NewGuid().ToString('n'))
 $env:ML_PACKAGED_INSTALL = '1'
 $script:NonInteractive = $true
 $script:DockerEndpoint = 'npipe:////./pipe/dockerDesktopLinuxEngine'
@@ -74,7 +76,13 @@ try {
         if ($script:InstallDir -ne $expected -or (Test-Path -LiteralPath (Split-Path -Parent $expected))) {
             throw 'Relative location selection must resolve once without creating a directory'
         }
-        Invoke-Bootstrap
+        try { Invoke-Bootstrap } catch {
+            for ($parent = [IO.DirectoryInfo]::new($expected).Parent; $parent; $parent = $parent.Parent) {
+                $item = Get-Item -LiteralPath $parent.FullName -Force -ErrorAction SilentlyContinue
+                if ($item) { Write-Host "Fixture ancestor: $($item.FullName) [$($item.GetType().Name): $($item.Attributes)]" }
+            }
+            throw
+        }
         if ((Get-Location).Path -ne $expected) { throw 'Bootstrap entered the wrong directory' }
         $compose = Get-Content -LiteralPath (Join-Path $expected 'docker-compose.yml') -TotalCount 1
         if ($compose -ne "name: $script:ComposeProject" -or $script:ComposeProject -notmatch '^nexus-[0-9a-f]{32}$') {

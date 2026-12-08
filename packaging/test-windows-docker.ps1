@@ -371,6 +371,8 @@ try {
         $rejected = $true
     }
     if (-not $rejected -or $script:ComposeCalls) { throw 'Alternate dotenv records reached Compose' }
+    $envHandle = [IO.File]::Open($envFile, 'Open', 'ReadWrite', 'None')
+    $envHandle.Dispose()
     [IO.File]::WriteAllText($envFile, $settings)
     $script:FixtureOS = 'windows'
     $rejected = $false
