@@ -12,7 +12,9 @@ name: Mintlayer Daemon Images
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
+  # The release workflow calls this for tags so asset publication can wait
+  # for the multi-arch manifests.
+  workflow_call:
 
 env:
   REGISTRY: ghcr.io

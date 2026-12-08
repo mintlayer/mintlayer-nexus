@@ -258,6 +258,38 @@
     }
     .platform-note a:hover { text-decoration: underline; }
 
+    .windows-setup {
+      max-width: 640px;
+      margin: 0 auto 44px;
+      padding: 24px 18px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .windows-setup h2 { font-size: 20px; margin-bottom: 8px; }
+    .windows-setup p {
+      max-width: 460px;
+      margin: 0 auto 16px;
+      color: var(--txt-dim);
+      line-height: 1.55;
+    }
+    .windows-setup .copy-btn {
+      display: inline-flex;
+      justify-content: center;
+      min-height: 44px;
+      font-size: 15px;
+      text-decoration: none;
+    }
+    .windows-setup .platform-note { margin: 12px 0 0; }
+    .windows-setup .download-status { margin: 0; }
+    .windows-setup .download-status:not(:empty) { margin: 8px auto 0; }
+    .windows-manual { max-width: 460px; margin: 16px auto 0; text-align: left; }
+    .windows-manual summary { color: var(--mint); cursor: pointer; }
+    .windows-manual ol { padding-left: 22px; color: var(--txt-dim); line-height: 1.55; }
+    .windows-manual li { margin-top: 8px; }
+    .windows-manual a { color: var(--mint); }
+    .windows-manual code { display: block; overflow-wrap: anywhere; margin-top: 4px; color: var(--txt); }
+
     /* ── Modal ───────────────────────────────────────────────────────── */
     .modal-backdrop {
       display: none;
@@ -573,6 +605,7 @@
 
     .footer-links {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 24px;
       font-size: 13px;
@@ -634,7 +667,7 @@
     <span id="badge-text">Linux &amp; macOS installer</span>
   </div>
 
-  <h1>One command.<br>Full <span class="accent">Mintlayer</span> stack.</h1>
+  <h1 id="hero-title">One command.<br>Full <span class="accent">Mintlayer</span> stack.</h1>
 
   <p class="subtitle">
     Node, wallet daemon, and web interface - all running in Docker.
@@ -642,7 +675,7 @@
   </p>
 
   <!-- Install command -->
-  <div class="install-wrap">
+  <div class="install-wrap" id="command-install">
     <div class="install-tabs" role="tablist" aria-label="Install method">
       <button class="install-tab active" id="tab-terminal" role="tab" aria-selected="true" aria-controls="panel-terminal" onclick="switchTab('terminal')">Terminal</button>
       <button class="install-tab" id="tab-agent" role="tab" aria-selected="false" aria-controls="panel-agent" onclick="switchTab('agent')">Agent</button>
@@ -671,7 +704,7 @@
     </div>
   </div>
 
-  <p class="platform-note">
+  <p class="platform-note" id="command-install-note">
     <span id="os-label">Linux &amp; macOS</span>
     <span class="sep">·</span>
     Requires Docker
@@ -679,7 +712,32 @@
     <a id="view-script-link" onclick="openModal()" role="button" tabindex="0">View script source</a>
     <span class="sep">·</span>
     <a href="/agent-prompt.txt" target="_blank" rel="noopener">View agent prompt</a>
+    <span class="sep">·</span>
+    <a href="https://github.com/mintlayer/mintlayer-nexus/releases">Linux packages and SHA-256 checksums</a>
   </p>
+
+  <section class="windows-setup" aria-labelledby="windows-setup-title">
+    <h2 id="windows-setup-title">Windows x64</h2>
+    <p>Compare the download's SHA-256 with <code>SHA256SUMS</code> from the same release before opening it. The EXE is not code-signed.</p>
+    <p>Click Finish to launch the Nexus wizard. If Docker Desktop is missing, the wizard checks WSL 2 and asks before downloading Docker. If you need to restart Windows, reopen <strong>Mintlayer Nexus Setup</strong> from Start.</p>
+    <a class="copy-btn" id="windows-download" href="https://github.com/mintlayer/mintlayer-nexus/releases">Download Windows Setup</a>
+    <p class="download-status" id="windows-download-status" role="status"></p>
+    <p hidden id="windows-release-checksum"><a>SHA256SUMS for this installer</a></p>
+    <div class="platform-note">
+      <a href="https://github.com/mintlayer/mintlayer-nexus/releases">All releases and checksums</a>
+      <span class="sep" aria-hidden="true">·</span>
+      <a href="https://github.com/mintlayer/mintlayer-nexus/blob/main/deploy/windows.ps1">View PowerShell source</a>
+    </div>
+    <details class="windows-manual">
+      <summary>Manual Windows setup</summary>
+      <p>For new deployments only. For an existing deployment, back up your data and follow the <a href="https://github.com/mintlayer/mintlayer-nexus/releases">release notes</a> to upgrade. For prereleases, use the Windows ZIP and <code>SHA256SUMS</code> from the same release.</p>
+      <ol>
+        <li>Install and start <a href="https://docs.docker.com/desktop/setup/install/windows-install/">Docker Desktop</a> in Linux containers mode.</li>
+        <li><a href="/windows.ps1" download="windows.ps1">Download the PowerShell script</a> to Downloads. Review the script before running it. If Windows marks it as downloaded, you can unblock the reviewed file in its Properties. Do not change your system's execution policy.</li>
+        <li>Open PowerShell and run the downloaded file:<code>powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$HOME\Downloads\windows.ps1" -Fresh</code></li>
+      </ol>
+    </details>
+  </section>
 
   <!-- What's included -->
   <p class="section-label">What's included</p>
@@ -815,34 +873,75 @@
   // ── OS detection ────────────────────────────────────────────────────────
   const u = navigator.userAgent.toLowerCase();
   const p = (navigator.platform || '').toLowerCase();
-  const IS_WINDOWS = u.includes('win') || p.includes('win');
-  const OS = IS_WINDOWS
-    ? 'windows'
-    : (p.includes('mac') || u.includes('mac os')) ? 'macos' : 'linux';
-
-  const SCRIPT_FILE = { windows: 'windows.ps1', macos: 'mac.sh', linux: 'linux.sh' }[OS];
-  const INSTALL_CMD = OS === 'windows'
-    ? 'powershell -c "irm https://get.mintlayer.org/windows.ps1 | iex"'
-    : `bash <(curl -fsSL https://get.mintlayer.org/${SCRIPT_FILE})`;
-  const PROMPT_CHAR = OS === 'windows' ? 'PS>' : '$';
+  const IS_WINDOWS = u.includes('windows') || p.startsWith('win');
+  const OS = (p.includes('mac') || u.includes('mac os')) ? 'macos' : 'linux';
+  const SCRIPT_FILE = OS === 'macos' ? 'mac.sh' : 'linux.sh';
+  const INSTALL_CMD = `bash <(curl -fsSL https://get.mintlayer.org/${SCRIPT_FILE})`;
 
   // ── Patch hero on load ───────────────────────────────────────────────────
   document.addEventListener('DOMContentLoaded', () => {
     // Command box
     document.getElementById('install-cmd').textContent = INSTALL_CMD;
-    document.getElementById('terminal-prompt').textContent = PROMPT_CHAR;
-
-    // Badge + OS label
-    document.getElementById('badge-text').textContent  =
-      OS === 'windows' ? 'Windows installer' : OS === 'macos' ? 'macOS installer' : 'Linux installer';
-    document.getElementById('os-label').textContent    =
-      IS_WINDOWS ? 'Windows detected - Docker Desktop'
-      : OS === 'macos' ? 'macOS detected' : 'Linux detected';
+    // The Windows download is always available, including when visiting from another OS.
+    if (IS_WINDOWS) {
+      document.getElementById('hero-title').textContent = 'Set up Mintlayer Nexus on Windows.';
+      document.getElementById('badge-text').textContent = 'Windows installer';
+      document.getElementById('command-install').hidden = true;
+      document.getElementById('command-install-note').style.display = 'none';
+    } else {
+      document.getElementById('badge-text').textContent = OS === 'macos' ? 'macOS installer' : 'Linux installer';
+      document.getElementById('os-label').textContent = OS === 'macos' ? 'macOS detected' : 'Linux detected';
+    }
+    document.getElementById('windows-download').addEventListener('click', downloadWindowsSetup);
 
     // Modal filenames
     document.getElementById('modal-filename').textContent = SCRIPT_FILE;
     document.getElementById('modal-footer-file').textContent = SCRIPT_FILE;
   });
+
+  // With no JavaScript the link opens all releases. With JavaScript, stay on
+  // the page and show alternatives if there is no stable EXE to download.
+  async function downloadWindowsSetup(event) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const link = event.currentTarget;
+    if (link.getAttribute('aria-busy') === 'true') return;
+    link.setAttribute('aria-busy', 'true');
+    const status = document.getElementById('windows-download-status');
+    status.textContent = 'Checking the latest release…';
+    const releases = 'https://github.com/mintlayer/mintlayer-nexus/releases';
+    const filename = 'mintlayer-nexus-windows-x64-setup.exe';
+    let target, tag;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch('https://api.github.com/repos/mintlayer/mintlayer-nexus/releases/latest', { signal: controller.signal });
+      if (res.ok) {
+        const release = await res.json();
+        if (/^v\d+\.\d+\.\d+$/.test(release.tag_name) &&
+            release.assets?.some(asset => asset.name === filename && asset.state === 'uploaded') &&
+            release.assets.some(asset => asset.name === 'SHA256SUMS' && asset.state === 'uploaded')) {
+          tag = release.tag_name;
+          target = `${releases}/download/${tag}/${filename}`;
+        }
+      }
+    } catch {
+      // The release and manual links remain available if lookup fails.
+    } finally {
+      clearTimeout(timeout);
+      link.removeAttribute('aria-busy');
+    }
+    const checksum = document.getElementById('windows-release-checksum');
+    checksum.hidden = !target;
+    if (!target) {
+      document.querySelector('.windows-manual').open = true;
+      status.textContent = 'Direct download is unavailable. See All releases and checksums or Manual Windows setup below.';
+      return;
+    }
+    checksum.querySelector('a').href = `${releases}/download/${tag}/SHA256SUMS`;
+    status.textContent = `Opening installer ${tag}. Check SHA256SUMS from this release before opening it.`;
+    window.location.assign(target);
+  }
 
   // ── Copy install command ─────────────────────────────────────────────────
   function copyCmd() {

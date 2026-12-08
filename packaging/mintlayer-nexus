@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+dir=/usr/share/mintlayer-nexus
+# The portable archive keeps the launcher and its files in the same folder.
+launcher_dir=$(dirname -- "${BASH_SOURCE[0]}")
+if [[ -f "$launcher_dir/VERSION" ]]; then
+  dir=$launcher_dir
+fi
+
+case "${1:-}" in
+  --version)
+    read -r version < "$dir/VERSION"
+    printf 'Mintlayer Nexus %s\n' "$version"
+    ;;
+  setup)
+    if (( EUID == 0 )); then
+      printf '%s\n' 'Run mintlayer-nexus setup as the user who will run Nexus, not as root.' >&2
+      exit 1
+    fi
+    export ML_PACKAGED_INSTALL=1
+    exec bash "$dir/linux.sh"
+    ;;
+  ''|--help|-h)
+    printf '%s\n' 'Usage: mintlayer-nexus setup | --version' 'Setup requires a running Docker Engine with Compose.'
+    ;;
+  *)
+    printf 'Unknown command: %s\n' "$1" >&2
+    exit 2
+    ;;
+esac

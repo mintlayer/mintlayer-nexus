@@ -116,7 +116,7 @@ prompt() {
 prompt_secret() {
   local var="$1" question="$2"
   printf "${CYAN}│${RESET}  ${question} "
-  read -rs input
+  IFS= read -rs input
   printf '\n'
   printf -v "$var" '%s' "$input"
 }
@@ -172,8 +172,8 @@ rand_pass() {
   fi
 }
 
-# ── Bootstrap: create install dir and write docker-compose.yml ────────────────
-bootstrap_remote() {
+# ── Select the location without writing deployment files ──────────────────────
+select_install_dir() {
   printf "\n"
   printf "${CYAN}◆${RESET} ${BOLD}Install location${RESET}\n"
   if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
@@ -202,13 +202,92 @@ bootstrap_remote() {
     INSTALL_DIR="${INSTALL_DIR:-${HOME}/mintlayer}"
   done
 
-  mkdir -p "$INSTALL_DIR"
-  cd "$INSTALL_DIR"
+  if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
+    INSTALL_DIR=$(fresh_deployment_path "$INSTALL_DIR")
+  elif [[ "$INSTALL_DIR" != /* ]]; then
+    INSTALL_DIR="$(pwd -P)/$INSTALL_DIR"
+  fi
+  divider
+}
 
-  if [[ -f docker-compose.yml ]]; then
+fresh_deployment_path() {
+  [[ ! -e "$1" && ! -L "$1" ]] || die "Packaged setup requires a new directory. Existing installs must be upgraded separately."
+  local physical
+  physical=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]), end="")' "$1")
+  [[ "$physical" == /* && ! "$physical" =~ [[:space:]] && "$physical" != *:* ]] ||
+    die "The physical install path must not contain whitespace or colons."
+  [[ ! -e "$physical" && ! -L "$physical" ]] || die "Packaged setup requires a new directory. Existing installs must be upgraded separately."
+  printf '%s' "$physical"
+}
+
+create_fresh_deployment_directory() {
+  python3 - "$1" <<'PY'
+import os
+import stat
+import sys
+
+# The path is physical and absolute. Walk it using directory handles so a
+# replacement symlink in a parent cannot redirect directory creation.
+parts = sys.argv[1].split('/')[1:]
+if not parts or any(part in ('', '.', '..') for part in parts):
+    sys.exit('A canonical, new deployment location is required.')
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+trusted = {0, os.geteuid()}
+
+def verify_parent(fd):
+    info = os.fstat(fd)
+    # A trusted sticky directory (such as /tmp) protects trusted child names.
+    if info.st_uid not in trusted or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+        sys.exit('Choose a location whose parent directories are controlled by you or root.')
+
+fd = os.open('/', flags)
+try:
+    for part in parts[:-1]:
+        verify_parent(fd)
+        try:
+            os.mkdir(part, 0o700, dir_fd=fd)
+        except FileExistsError:
+            pass
+        child = os.open(part, flags, dir_fd=fd)
+        os.close(fd)
+        fd = child
+    verify_parent(fd)
+    os.mkdir(parts[-1], 0o700, dir_fd=fd)
+except OSError:
+    sys.exit('Could not create a new directory at the verified location.')
+finally:
+    os.close(fd)
+PY
+}
+
+# ── Bootstrap: create install dir and write docker-compose.yml ────────────────
+bootstrap_remote() {
+  if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
+    NEXUS_PROJECT_NAME=$(python3 -c 'import uuid; print("nexus-" + uuid.uuid4().hex)')
+    assert_new_compose_project "$NEXUS_DOCKER_HOST" "$NEXUS_PROJECT_NAME"
+    [[ "$(fresh_deployment_path "$INSTALL_DIR")" == "$INSTALL_DIR" ]] ||
+      die "The install location changed. Choose a different new directory."
+    create_fresh_deployment_directory "$INSTALL_DIR"
+  else
+    mkdir -p -- "$INSTALL_DIR"
+  fi
+  cd -P -- "$INSTALL_DIR"
+  if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
+    [[ "$(pwd -P)" == "$INSTALL_DIR" ]] || die 'The install location changed; no deployment files were written.'
+    set -o noclobber
+    printf '%s\n' "$NEXUS_DOCKER_HOST" > .nexus-docker-host
+  else
+    INSTALL_DIR=$(pwd -P)
+  fi
+
+  if [[ "${ML_PACKAGED_INSTALL:-}" != 1 && -f docker-compose.yml ]]; then
     ok "docker-compose.yml already exists - skipping"
   else
-    cat > docker-compose.yml << 'COMPOSE_EOF'
+    {
+      if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
+        printf 'name: %s\n\n' "$NEXUS_PROJECT_NAME"
+      fi
+      cat << 'COMPOSE_EOF'
 x-common: &common
   volumes:
     - "./mintlayer-data:/home/mintlayer"
@@ -235,7 +314,7 @@ services:
     # Images update via Watchtower (opt-in, profile "watchtower") or manual pulls.
     # For strict supply-chain pinning, set ML_*_IMAGE env overrides to a
     # digest-pinned ref, e.g. ML_NODE_DAEMON_IMAGE=mintlayer/node-daemon@sha256:<digest>.
-    image: "${ML_NODE_DAEMON_IMAGE:-ghcr.io/mintlayer/web-gui/node-daemon:latest}"
+    image: "${ML_NODE_DAEMON_IMAGE:-mintlayer/node-daemon:latest}"
     command: "node-daemon ${NETWORK:-mainnet}"
     environment:
       <<: [*common-env, *node-rpc-env]
@@ -251,7 +330,7 @@ services:
   # ─────────────────────────────────────────
   wallet-rpc-daemon:
     <<: *common
-    image: "${ML_WALLET_RPC_DAEMON_IMAGE:-ghcr.io/mintlayer/web-gui/wallet-rpc-daemon:latest}"
+    image: "${ML_WALLET_RPC_DAEMON_IMAGE:-mintlayer/wallet-rpc-daemon:latest}"
     command: "${WALLET_RPC_CMD:-wallet-rpc-daemon mainnet}"
     depends_on:
       - node-daemon
@@ -365,7 +444,7 @@ services:
 
   api-blockchain-scanner-daemon:
     <<: *common
-    image: "${ML_API_SCANNER_IMAGE:-ghcr.io/mintlayer/web-gui/api-blockchain-scanner-daemon:latest}"
+    image: "${ML_API_SCANNER_IMAGE:-mintlayer/api-blockchain-scanner-daemon:latest}"
     # No baked-in CMD in the runtime image - pass the binary explicitly.
     command: "/usr/bin/api-blockchain-scanner-daemon"
     depends_on:
@@ -387,7 +466,7 @@ services:
     restart: unless-stopped
 
   api-web-server:
-    image: "${ML_API_WEB_SERVER_IMAGE:-ghcr.io/mintlayer/web-gui/api-web-server:latest}"
+    image: "${ML_API_WEB_SERVER_IMAGE:-mintlayer/api-web-server:latest}"
     # No baked-in CMD in the runtime image - pass the binary explicitly.
     command: "/usr/bin/api-web-server"
     depends_on:
@@ -512,7 +591,16 @@ volumes:
   caddy-data:
   caddy-config:
 COMPOSE_EOF
+    } > docker-compose.yml
     ok "docker-compose.yml written to ${INSTALL_DIR}"
+  fi
+  if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
+    {
+      printf '#!/usr/bin/env bash\nset -euo pipefail\n'
+      declare -f die err assert_deployment_env is_local_docker_host docker_at assert_compatible_engine assert_new_compose_project start_fresh_project
+      printf 'RED=""; RESET=""\nstart_fresh_project "$(dirname -- "${BASH_SOURCE[0]}")"\n'
+    } > nexus-start.sh
+    chmod 700 nexus-start.sh
   fi
 
   printf "${GRAY}└─────────────────────────────────────────${RESET}\n"
@@ -543,7 +631,17 @@ docker_install_hint() {
 
 # ── Prerequisite checks ───────────────────────────────────────────────────────
 check_prereqs() {
-  if [[ "$NONINTERACTIVE_MODE" == "yes" ]] && ! command -v docker &>/dev/null; then
+  if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
+    command -v docker &>/dev/null || die "Docker Engine with Compose v2 is required. See https://docs.docker.com/engine/install/"
+    command -v python3 &>/dev/null || die 'Python 3 is required.'
+    NEXUS_DOCKER_HOST=$(local_docker_host)
+    assert_compatible_engine "$NEXUS_DOCKER_HOST"
+    local uid gid
+    uid=$(id -u); gid=$(id -g)
+    [[ "$uid" -ge 1000 && "$gid" -ge 1000 && "${ML_USER_ID:-$uid}" == "$uid" && "${ML_GROUP_ID:-$gid}" == "$gid" ]] ||
+      die 'Packaged setup requires the app UID and GID to match your login user and group (both at least 1000).'
+    return
+  elif [[ "$NONINTERACTIVE_MODE" == "yes" ]] && ! command -v docker &>/dev/null; then
     die "Docker is not installed or not in PATH. Install Docker first, then re-run this script."
   fi
   if ! command -v docker &>/dev/null; then
@@ -666,11 +764,159 @@ compose_cmd() {
   fi
 }
 
+is_local_docker_host() {
+  [[ "$1" == unix:///* && "$1" != *$'\n'* && "$1" != *$'\r'* ]]
+}
+
+local_docker_host() {
+  local endpoint
+  if [[ -n "${DOCKER_HOST:-}" && -z "${DOCKER_CONTEXT:-}" ]]; then
+    endpoint=$DOCKER_HOST
+  else
+    endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+  fi
+  is_local_docker_host "$endpoint" || die 'Packaged setup needs a local Docker Unix socket. Select your local Docker context and retry.'
+  printf '%s' "$endpoint"
+}
+
+docker_at() (
+  local endpoint="$1"; shift
+  # Pin the local endpoint even if the invoking shell has changed contexts.
+  unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+  docker --host "$endpoint" "$@"
+)
+
+assert_compatible_engine() {
+  local endpoint="$1" security_options
+  docker_at "$endpoint" compose version &>/dev/null || die 'Docker Compose v2 is required.'
+  [[ "$(docker_at "$endpoint" info --format '{{.OSType}}')" == linux ]] ||
+    die 'Start your local Linux Docker engine and make sure your user can access it.'
+  security_options=$(docker_at "$endpoint" info --format '{{json .SecurityOptions}}') || die 'Could not verify Docker user mapping.'
+  [[ "$security_options" == '['*']' && "$security_options" != *rootless* && "$security_options" != *userns* ]] ||
+    die 'Packaged setup requires rootful Docker without user-namespace remapping so the app can write its bind mounts.'
+}
+
+assert_new_compose_project() {
+  local endpoint="$1" project="$2" resources volumes name filter="label=com.docker.compose.project=$2"
+  resources=$(docker_at "$endpoint" ps --all --quiet --filter "$filter" &&
+              docker_at "$endpoint" network ls --quiet --filter "$filter" &&
+              docker_at "$endpoint" volume ls --quiet --filter "$filter") || die "Could not verify that the new Docker Compose project is unused."
+  [[ -z "$resources" ]] || die "Docker Compose project $project already has resources. No services were started. Leave those resources untouched."
+  volumes=$(docker_at "$endpoint" volume ls --quiet) || die 'Could not check reserved Compose volume names.'
+  # Check the named volumes in the generated template even if they lack labels.
+  while IFS= read -r name; do
+    case "$name" in
+      "${project}_postgres-data"|"${project}_caddy-data"|"${project}_caddy-config")
+        die "Docker Compose project $project already has a reserved volume. No services were started." ;;
+    esac
+  done <<< "$volumes"
+}
+
+safe_dotenv_credential() {
+  [[ "$1" =~ ^[A-Za-z0-9_.:@+/=%~-]+$ ]]
+}
+
+assert_deployment_env() {
+  # Validate required records without sourcing the file or printing secrets.
+  python3 - "$1" <<'PY'
+import os
+import re
+import sys
+
+validators = {
+    'NETWORK': r'mainnet|testnet', 'WALLET_RPC_CMD': r'wallet-rpc-daemon (?:mainnet|testnet)',
+    'SESSION_SECRET': r'[0-9a-fA-F]{64}', 'BITCOIN_WALLET_SEED_KEY': r'[0-9a-fA-F]{64}',
+    'NODE_RPC_USERNAME': r'[A-Za-z0-9_]+', 'WALLET_RPC_USERNAME': r'[A-Za-z0-9_]+',
+    'NODE_RPC_PASSWORD': r'[A-Za-z0-9_.:@+/=%~-]{8,}',
+    'WALLET_RPC_PASSWORD': r'[A-Za-z0-9_.:@+/=%~-]{8,}',
+    'ML_USER_ID': r'[1-9][0-9]{3,9}', 'ML_GROUP_ID': r'[1-9][0-9]{3,9}',
+    'INDEXER_ENABLED': r'true|false', 'ENABLE_HTTPS': r'true|false',
+    'COMPOSE_PROFILES': r'[a-z,]*', 'DOMAIN': r'[A-Za-z0-9.-]*',
+    'DUCKDNS_SUBDOMAIN': r'[A-Za-z0-9-]*', 'DUCKDNS_TOKEN': r'[A-Za-z0-9_.:@+/=%~-]*',
+}
+settings = {}
+with open(sys.argv[1], encoding='utf-8') as file:
+    for line in file:
+        line = line.rstrip('\r\n')
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        match = re.fullmatch(r'([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.:@+/=%~,-]*|wallet-rpc-daemon (?:mainnet|testnet))', line)
+        if not match:
+            sys.exit('Unsupported syntax in saved deployment settings.')
+        key, value = match.groups()
+        if (key.startswith('COMPOSE_') and key != 'COMPOSE_PROFILES') or key in settings:
+            sys.exit('Unsupported or repeated deployment setting: ' + key)
+        if key in validators and not re.fullmatch(validators[key], value):
+            sys.exit('Invalid deployment setting: ' + key)
+        settings[key] = value
+if not validators.keys() <= settings.keys() or settings['WALLET_RPC_CMD'] != 'wallet-rpc-daemon ' + settings['NETWORK']:
+    sys.exit('Required deployment settings are missing or inconsistent.')
+profiles = []
+if settings['INDEXER_ENABLED'] == 'true':
+    if not all(settings.get(key) for key in ('POSTGRES_PASSWORD', 'POSTGRES_USER', 'POSTGRES_DB')):
+        sys.exit('Indexer database settings are incomplete.')
+    profiles.append('indexer')
+if settings['ENABLE_HTTPS'] == 'true':
+    if not settings['DOMAIN']:
+        sys.exit('HTTPS domain is missing.')
+    profiles.append('https')
+    subdomain = settings['DUCKDNS_SUBDOMAIN']
+    if subdomain:
+        if not re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', subdomain) or not settings['DUCKDNS_TOKEN'] or settings['DOMAIN'] != subdomain + '.duckdns.org':
+            sys.exit('DuckDNS settings are inconsistent.')
+        profiles.append('duckdns')
+if settings['COMPOSE_PROFILES'] != ','.join(profiles):
+    sys.exit('Saved profiles do not match selected features.')
+identity = (int(settings['ML_USER_ID']), int(settings['ML_GROUP_ID']))
+for path in ('mintlayer-data', 'mintlayer-data/prefs', 'mintlayer-data/uploads', 'mintlayer-data/plugins', 'mintlayer-data/prefs/mintlayer_prefs.sqlite'):
+    info = os.stat(path, follow_symlinks=False)
+    if os.path.islink(path) or (info.st_uid, info.st_gid) != identity:
+        sys.exit('Saved Docker identity does not match the deployment files.')
+PY
+}
+
+start_fresh_project() (
+  CDPATH= cd -P -- "$1"
+  local endpoint project line variable dir
+  dir=$(pwd -P)
+  mkdir -m 700 -- .nexus-start-lock || die 'First startup is already running or cannot be locked. Check this deployment before retrying.'
+  trap 'rmdir -- .nexus-start-lock' EXIT
+  [[ ! -e .nexus-started && ! -L .nexus-started ]] || die 'This deployment has already completed first startup.'
+  local db=mintlayer-data/prefs/mintlayer_prefs.sqlite
+  [[ -f .env && ! -L .env && -f .nexus-ready && -f docker-compose.yml && -f .nexus-docker-host &&
+     -f "$db" && ! -L "$db" && -s "$db" && -w "$db" &&
+     -w mintlayer-data/prefs && -w mintlayer-data/uploads && -w mintlayer-data/plugins ]] ||
+    die 'Deployment files or writable seeded preferences are missing. Do not start an incomplete setup.'
+  assert_deployment_env .env
+  IFS= read -r endpoint < .nexus-docker-host
+  is_local_docker_host "$endpoint" || die 'The saved Docker endpoint is not a supported local socket.'
+  assert_compatible_engine "$endpoint"
+  read -r line < docker-compose.yml
+  [[ "$line" =~ ^name:\ (nexus-[0-9a-f]{32})$ ]] || die 'Missing or invalid deployment project name.'
+  project=${BASH_REMATCH[1]}
+  assert_new_compose_project "$endpoint" "$project"
+  # Values read from the generated files must beat ambient shell overrides.
+  while IFS= read -r variable; do unset "$variable"; done < <(
+    { compgen -v COMPOSE_ || true; grep -oE '\$\{[a-zA-Z_][a-zA-Z0-9_]*' docker-compose.yml | cut -c3- || true; }
+  )
+  local args=(compose --project-name "$project" --project-directory "$dir"
+              --file "$dir/docker-compose.yml" --env-file "$dir/.env")
+  printf '%s\n' 'Pulling images for this deployment…'
+  docker_at "$endpoint" "${args[@]}" pull --quiet || printf '%s\n' 'Image pull failed; trying to start with available images.' >&2
+  assert_new_compose_project "$endpoint" "$project"
+  printf '%s\n' 'Starting services…'
+  docker_at "$endpoint" "${args[@]}" up -d ||
+    die 'Startup failed. Keep the deployment files and credentials. Retry this helper only if no resources were created; otherwise inspect the partial project before any manual recovery.'
+  (set -o noclobber; : > .nexus-started)
+  printf '%s\n' 'Services started. Open your configured HTTPS address or http://127.0.0.1:4321/setup on this machine.'
+  printf '%s\n' 'For a remote host without HTTPS, use an SSH tunnel before opening the localhost address.'
+)
+
 # ─────────────────────────────────────────────────────────────────────────────
-# Bootstrap + prereqs
+# Prereqs and location selection
 # ─────────────────────────────────────────────────────────────────────────────
 check_prereqs
-bootstrap_remote
+select_install_dir
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Banner
@@ -945,7 +1191,7 @@ if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
   DOMAIN=""
   DUCKDNS_SUBDOMAIN=""
   DUCKDNS_TOKEN=""
-  ok "Skipped (non-interactive) - configure later by re-running the wizard or editing .env"
+  ok 'Skipped (non-interactive). Follow the documentation to configure HTTPS on an existing deployment.'
   divider
 else
 step "HTTPS / Public access"
@@ -985,7 +1231,7 @@ if [[ "$HTTPS_SETUP" == "yes" ]]; then
       hint "3. Copy the token shown at the top of the page"
       printf "${CYAN}│${RESET}\n"
       prompt DUCKDNS_SUBDOMAIN "Subdomain (without .duckdns.org):"
-      while [[ -z "$DUCKDNS_SUBDOMAIN" ]]; do
+      while [[ ! "$DUCKDNS_SUBDOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]; do
         printf "${CYAN}│${RESET}  ${RED}Subdomain cannot be empty${RESET}\n"
         prompt DUCKDNS_SUBDOMAIN "Subdomain:"
       done
@@ -1167,7 +1413,9 @@ fi
 SETUP_FIREWALL="no"
 OPEN_P2P_PORT="no"
 if [[ "${NETWORK:-mainnet}" == "mainnet" ]]; then _P2P_PORT=3031; else _P2P_PORT=13031; fi
-if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
+if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
+  ok 'Firewall: left unchanged. If needed, configure ports manually without replacing existing rules.'
+elif [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
   ok "Firewall: left unchanged (non-interactive) - the default stack needs zero inbound ports"
 elif [[ "$OS" == "linux" ]]; then
   step "Firewall"
@@ -1218,6 +1466,13 @@ divider
 # ─────────────────────────────────────────────────────────────────────────────
 # Summary
 # ─────────────────────────────────────────────────────────────────────────────
+for credential in NODE_RPC_PASSWORD WALLET_RPC_PASSWORD POSTGRES_PASSWORD DUCKDNS_TOKEN; do
+  value=${!credential:-}
+  if [[ -n "$value" ]] && ! safe_dotenv_credential "$value"; then
+    die "$credential cannot be written as a literal Compose value. Use letters, digits, or ._:@+/=%~-. No deployment files were written."
+  fi
+done
+unset value
 printf "\n"
 step "Summary"
 printf "${CYAN}│${RESET}\n"
@@ -1231,8 +1486,8 @@ printf "${CYAN}│${RESET}  %-22s %s\n" "Telegram:"     "${BOLD}$([ -n "$TELEGRA
 printf "${CYAN}│${RESET}\n"
 
 if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
-  printf "${CYAN}│${RESET}  ${BOLD}Web UI password: ${RESET}${UI_PASSWORD}\n"
-  printf "${CYAN}│${RESET}  %-22s %s\n" "TOTP secret:" "written to $(pwd)/mintlayer-totp.txt (never shown on screen)"
+  printf "${CYAN}│${RESET}  ${BOLD}Web UI password: ${RESET}%s\n" "$UI_PASSWORD"
+  printf "${CYAN}│${RESET}  %-22s %s\n" "TOTP secret:" "written to $INSTALL_DIR/mintlayer-totp.txt (never shown on screen)"
   printf "${CYAN}│${RESET}\n"
   warn "Save the web UI password now - it is printed only this once."
   printf "${CYAN}│${RESET}\n"
@@ -1243,11 +1498,11 @@ fi
 # ─────────────────────────────────────────────────────────────────────────────
 PROCEED="yes"
 if [[ "$NONINTERACTIVE_MODE" != "yes" ]]; then
-  confirm PROCEED "Write .env and continue?" "Y"
+  confirm PROCEED "Write deployment files and continue?" "Y"
 fi
 
 if [[ "$PROCEED" != "yes" ]]; then
-  printf "\n${YELLOW}Setup cancelled. Nothing was written.${RESET}\n\n"
+  printf "\n${YELLOW}Setup cancelled. No deployment files were written. Any separately installed prerequisites remain installed.${RESET}\n\n"
   exit 0
 fi
 
@@ -1265,6 +1520,7 @@ if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
 else
 _raw_uid=$(id -u 2>/dev/null || echo "1000")
 fi
+bootstrap_remote
 if (( _raw_uid < 1000 )); then
   ML_USER_ID=1000
 else
@@ -1286,7 +1542,7 @@ WALLET_RPC_CMD="wallet-rpc-daemon ${NETWORK}"
 
 # Keep the Bitcoin storage key when re-running the installer.
 BITCOIN_WALLET_SEED_KEY=""
-if [[ -f .env ]]; then
+if [[ "${ML_PACKAGED_INSTALL:-}" != 1 && -f .env ]]; then
   BITCOIN_WALLET_SEED_KEY=$(awk '/^BITCOIN_WALLET_SEED_KEY=/{sub(/^[^=]*=/, ""); print; exit}' .env)
 fi
 if [[ -z "$BITCOIN_WALLET_SEED_KEY" ]]; then
@@ -1299,7 +1555,7 @@ fi
 
 # .env holds SESSION_SECRET + RPC passwords: create it group/world-readonly
 # from the start (umask 077), and harden any pre-existing file too.
-if [[ -f .env ]]; then
+if [[ "${ML_PACKAGED_INSTALL:-}" != 1 && -f .env ]]; then
   ENV_BACKUP=".env.bak.$(date +%Y%m%d-%H%M%S)"
   cp .env "$ENV_BACKUP" && chmod 600 "$ENV_BACKUP"
   warn "Existing .env detected - old credentials saved to $ENV_BACKUP."
@@ -1380,7 +1636,7 @@ COMPOSE_PROFILES_LIST=""
 [[ "$ENABLE_INDEXER" == "yes" ]] && COMPOSE_PROFILES_LIST="indexer"
 [[ "$HTTPS_SETUP" == "yes" ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}https"
 [[ "$HTTPS_SETUP" == "yes" && -n "$DUCKDNS_SUBDOMAIN" ]] && COMPOSE_PROFILES_LIST="$COMPOSE_PROFILES_LIST,duckdns"
-[[ -n "$COMPOSE_PROFILES_LIST" ]] && printf "\nCOMPOSE_PROFILES=%s\n" "$COMPOSE_PROFILES_LIST" >> .env
+printf "\nCOMPOSE_PROFILES=%s\n" "$COMPOSE_PROFILES_LIST" >> .env
 ok ".env written"
 
 # ── Non-interactive: persist TOTP secret to a file instead of stdout ─────────
@@ -1400,7 +1656,7 @@ Or scan this URI:
   ${TOTP_URI}
 
 This file contains a secret. Delete it after setup:
-  rm "$(pwd)/mintlayer-totp.txt"
+  $(printf 'rm -- %q' "$INSTALL_DIR/mintlayer-totp.txt")
 EOF
   )
   chmod 600 mintlayer-totp.txt 2>/dev/null || true
@@ -1426,6 +1682,22 @@ sql_json() {
 pref_sql() {
   printf "INSERT OR REPLACE INTO prefs VALUES ('%s', '\"%s\"');\n" "$1" "$(sql_json "$2")"
 }
+seed_preferences() (
+  local dir="$INSTALL_DIR/mintlayer-data/prefs" db tmp
+  db="$dir/mintlayer_prefs.sqlite"
+  if [[ "${ML_PACKAGED_INSTALL:-}" != 1 ]]; then
+    docker run --rm -i -v "$dir:/prefs" alpine sh -c \
+      'apk add -q --no-progress sqlite >/dev/null 2>&1 && sqlite3 /prefs/mintlayer_prefs.sqlite && chmod 600 /prefs/mintlayer_prefs.sqlite && chmod 700 /prefs'
+    return
+  fi
+  tmp=$(mktemp "$dir/.nexus-seed-XXXXXXXX") || return 1
+  trap 'rm -f -- "$tmp"' EXIT
+  docker_at "$NEXUS_DOCKER_HOST" run --rm -i -v "$dir:/prefs" alpine sh -c \
+    'apk add -q --no-progress sqlite >/dev/null 2>&1 && sqlite3 "/prefs/$1"' sh "${tmp##*/}" || return 1
+  [[ -f "$tmp" && -s "$tmp" ]] || return 1
+  # An exclusive hard link publishes the finished DB, never replacing the target.
+  python3 -c 'import os,sys; os.link(sys.argv[1], sys.argv[2], follow_symlinks=False)' "$tmp" "$db"
+)
 {
   echo "CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
   pref_sql 'auth.password_hash' "${UI_PASSWORD_HASH}"
@@ -1435,16 +1707,20 @@ pref_sql() {
   [ -n "$PINATA_JWT"         ] && pref_sql 'ipfs.pinata_jwt'     "${PINATA_JWT}" || true
   [ -n "$TELEGRAM_BOT_TOKEN" ] && pref_sql 'telegram.bot_token'  "${TELEGRAM_BOT_TOKEN}" || true
   [ -n "$TELEGRAM_CHAT_ID"   ] && pref_sql 'telegram.chat_id'    "${TELEGRAM_CHAT_ID}" || true
-} | docker run --rm -i \
-    -v "$(pwd)/mintlayer-data/prefs:/prefs" \
-    alpine \
-    sh -c 'apk add -q --no-progress sqlite >/dev/null 2>&1 && sqlite3 /prefs/mintlayer_prefs.sqlite && chmod 600 /prefs/mintlayer_prefs.sqlite && chmod 700 /prefs'
+} | seed_preferences ||
+    die "Could not seed preferences. Preserve $INSTALL_DIR and its credentials; do not rerun setup over it. Resolve the Docker error before starting services, or choose a different new directory if no wallet was created."
 # The seeding container runs as root; hand the prefs DB back to the ids the
 # app actually runs as (ML_USER_ID/ML_GROUP_ID after the >=1000 clamp - the
 # raw invoking uid can be below 1000, which the app container can never
 # write, and SQLite needs the -wal/-shm siblings).
-docker run --rm -v "$(pwd)/mintlayer-data/prefs:/prefs" alpine \
-  chown -R "${ML_USER_ID:-1000}:${ML_GROUP_ID:-1000}" /prefs 2>/dev/null || true
+if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
+  [[ -w mintlayer-data/prefs && -w mintlayer-data/uploads && -w mintlayer-data/plugins &&
+     -w mintlayer-data/prefs/mintlayer_prefs.sqlite ]] || die 'The deployment bind mounts must be writable by your user.'
+  : > .nexus-ready
+else
+  docker run --rm -v "$INSTALL_DIR/mintlayer-data/prefs:/prefs" alpine \
+    chown -R "${ML_USER_ID:-1000}:${ML_GROUP_ID:-1000}" /prefs 2>/dev/null || true
+fi
 ok "Credentials written to mintlayer-data/prefs/mintlayer_prefs.sqlite"
 
 # ── Create data directory ─────────────────────────────────────────────────────
@@ -1460,40 +1736,45 @@ if [[ "$NONINTERACTIVE_MODE" != "yes" ]]; then
   confirm START "Start services now with docker compose?" "Y"
 fi
 
-COMPOSE=$(compose_cmd)
+if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then COMPOSE='docker compose'; else COMPOSE=$(compose_cmd); fi
+read -r -a compose_args <<< "$COMPOSE"
 
-if [[ "$START" == "yes" ]]; then
+if [[ "$START" == "yes" && "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
+  start_fresh_project "$INSTALL_DIR"
+  ok 'Services started'
+elif [[ "$START" == "yes" ]]; then
   printf "${CYAN}│${RESET}\n"
   hint "Pulling images and starting containers..."
   printf "${CYAN}│${RESET}\n"
 
-  PROFILES=""
+  profiles=()
   if [[ "$ENABLE_INDEXER" == "yes" ]]; then
-    PROFILES="$PROFILES --profile indexer"
+    profiles+=(--profile indexer)
   fi
   if [[ "$HTTPS_SETUP" == "yes" ]]; then
-    PROFILES="$PROFILES --profile https"
+    profiles+=(--profile https)
     if [[ -n "$DUCKDNS_SUBDOMAIN" ]]; then
-      PROFILES="$PROFILES --profile duckdns"
+      profiles+=(--profile duckdns)
     fi
   fi
 
-  # A failed pull must not abort: .env + prefs are already seeded, and
-  # dying here leaves a half-installed system whose rerun regenerates all
-  # secrets (the previously printed password/TOTP would go dead). Warn and
-  # let 'up' surface the real per-service error instead.
-  if ! $COMPOSE pull --quiet; then
+  if ! "${compose_args[@]}" "${profiles[@]}" pull --quiet; then
     warn "Image pull failed - check your network and the registry; continuing with 'up'"
   fi
-  $COMPOSE $PROFILES up -d
+  "${compose_args[@]}" "${profiles[@]}" up -d ||
+    die "Could not start services. Keep the deployment files and credentials. Once Docker is ready, run '$COMPOSE up -d' from $INSTALL_DIR instead of rerunning setup."
 
   ok "Services started"
+elif [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
+  hint "Deployment files are ready in $INSTALL_DIR. No services, firewall changes or shortcuts were started."
+  hint 'To start this deployment later, run bash ./nexus-start.sh from its directory.'
+  exit 0
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Apply firewall rules
 # ─────────────────────────────────────────────────────────────────────────────
-if [[ "$SETUP_FIREWALL" == "yes" ]]; then
+if [[ "${ML_PACKAGED_INSTALL:-}" != 1 && "$SETUP_FIREWALL" == "yes" ]]; then
   printf "${CYAN}│${RESET}\n"
   hint "Applying firewall rules..."
 
@@ -1548,7 +1829,9 @@ if [[ "$OS" == "linux" ]] && [[ "$NONINTERACTIVE_MODE" != "yes" ]] && command -v
     mkdir -p "$_icon_dir" "$_app_dir"
 
     # Download the Mintlayer SVG icon (best quality for Linux desktops)
-    _icon_path="$_icon_dir/mintlayer.svg"
+    _shortcut_id='mintlayer-web-gui'
+    if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then _shortcut_id+="-$NEXUS_PROJECT_NAME"; fi
+    _icon_path="$_icon_dir/$_shortcut_id.svg"
     if command -v curl &>/dev/null; then
       curl -fsSL https://get.mintlayer.org/apple-touch-icon.svg -o "$_icon_path" 2>/dev/null || true
     fi
@@ -1557,7 +1840,7 @@ if [[ "$OS" == "linux" ]] && [[ "$NONINTERACTIVE_MODE" != "yes" ]] && command -v
     _gui_url="http://localhost:4321"
     [[ "$HTTPS_SETUP" == "yes" && -n "$DOMAIN" ]] && _gui_url="https://${DOMAIN}"
 
-    cat > "$_app_dir/mintlayer-web-gui.desktop" <<EOF
+    cat > "$_app_dir/$_shortcut_id.desktop" <<EOF
 [Desktop Entry]
 Version=1.0
 Name=Mintlayer Web GUI
@@ -1595,10 +1878,12 @@ else
 fi
 
 
-printf "  ${DIM}Other useful commands:${RESET}\n"
-printf "  ${GRAY}${COMPOSE} logs -f wallet-rpc-daemon   # watch wallet daemon logs${RESET}\n"
-printf "  ${GRAY}${COMPOSE} run --rm wallet-cli         # interactive CLI${RESET}\n"
-printf "  ${GRAY}${COMPOSE} down                        # stop everything${RESET}\n"
+if [[ "${ML_PACKAGED_INSTALL:-}" != 1 ]]; then
+  printf "  ${DIM}Other useful commands:${RESET}\n"
+  printf "  ${GRAY}${COMPOSE} logs -f wallet-rpc-daemon   # watch wallet daemon logs${RESET}\n"
+  printf "  ${GRAY}${COMPOSE} run --rm wallet-cli         # interactive CLI${RESET}\n"
+  printf "  ${GRAY}${COMPOSE} down                        # stop everything${RESET}\n"
+fi
 printf "\n"
 printf "  ${DIM}Note: mainnet sync takes hours on first run.${RESET}\n"
 printf "  ${DIM}Balance and history appear once the node is fully synced.${RESET}\n"

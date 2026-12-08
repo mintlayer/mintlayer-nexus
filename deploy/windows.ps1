@@ -1,10 +1,10 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 # ─────────────────────────────────────────────────────────────────────────────
 # Mintlayer Web GUI - Windows installer (Docker Desktop, WSL2 backend)
 # Served at https://get.mintlayer.org/windows.ps1
 #
-# Wizard:
-#   powershell -ExecutionPolicy Bypass -Command "irm https://get.mintlayer.org/windows.ps1 | iex"
+# Fresh setup (after downloading and reviewing this file):
+#   powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\windows.ps1 -Fresh
 #
 # Non-interactive (for AI agents / automation):
 #   $env:ML_NONINTERACTIVE = "1"          # alias: NONINTERACTIVE=1
@@ -17,9 +17,10 @@
 # written to mintlayer-totp.txt in the install directory (never to stdout).
 # See agent-prompt.txt.
 # ─────────────────────────────────────────────────────────────────────────────
-param()
+param([switch]$Guided, [switch]$Fresh)
 
 $ErrorActionPreference = 'Stop'
+if ($Fresh) { $env:ML_PACKAGED_INSTALL = '1' }
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 # ── Non-interactive mode ──────────────────────────────────────────────────────
@@ -27,22 +28,14 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 # taken from the environment with sane defaults:
 #   INSTALL_DIR ($HOME\mintlayer)  NETWORK (mainnet)  WEB_UI_PASSWORD (generated)
 # Intended for AI coding agents and automation - see agent-prompt.txt.
-$script:NonInteractive = ($env:ML_NONINTERACTIVE -eq '1' -or $env:NONINTERACTIVE -eq '1')
+function Test-NonInteractiveSetup([bool]$IsGuided) {
+    return (-not $IsGuided -and ($env:ML_NONINTERACTIVE -eq '1' -or $env:NONINTERACTIVE -eq '1'))
+}
+$script:NonInteractive = Test-NonInteractiveSetup $Guided.IsPresent
 
 function Exit-ML([int]$Code = 0) {
     if (-not $script:NonInteractive) { Read-Host "Press Enter to close" | Out-Null }
     exit $Code
-}
-
-# ── Execution policy check (only when run as a saved file) ────────────────────
-if (-not [string]::IsNullOrEmpty($PSCommandPath)) {
-    $policy = Get-ExecutionPolicy -Scope CurrentUser
-    if ($policy -eq 'Restricted') {
-        Write-Host "ExecutionPolicy is Restricted. Run this first:" -ForegroundColor Yellow
-        Write-Host "  Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned" -ForegroundColor Cyan
-        Write-Host "Then re-run the script." -ForegroundColor Gray
-        Exit-ML 1
-    }
 }
 
 # ── Admin detection (Windows only; non-Windows/dev runs stay non-admin) ───────
@@ -115,10 +108,14 @@ function Choose-ML([string]$Question, [string[]]$Options) {
     }
 }
 
-function Confirm-ML([string]$Question, [string]$Default = 'Y') {
+function Confirm-ML([string]$Question, [string]$Default = 'Y', [switch]$Explicit) {
     $hint = if ($Default -eq 'Y') { 'Y/n' } else { 'y/N' }
     Write-Host "${CYAN}│${RESET}  $Question ${GRAY}[$hint]${RESET} " -NoNewline
     $val = Read-Host
+    if ($Explicit) {
+        if (([string]$val).Trim() -in @('y', 'yes')) { return 'yes' }
+        return 'no'
+    }
     if ([string]::IsNullOrEmpty($val)) { $val = $Default }
     if ($val -match '^[Yy]') { return 'yes' }
     return 'no'
@@ -183,14 +180,17 @@ function New-SessionSecret {
     return ([BitConverter]::ToString($b) -replace '-').ToLower()
 }
 
-function ConvertTo-DockerPath([string]$p) {
-    $p = $p -replace '\\', '/'
-    if ($p -match '^([A-Za-z]):(.*)') { return '/' + $Matches[1].ToLower() + $Matches[2] }
-    return $p
-}
-
 function Write-Utf8([string]$Path, [string]$Content) {
-    [System.IO.File]::WriteAllText($Path, $Content, [System.Text.UTF8Encoding]::new($false))
+    $encoding = [System.Text.UTF8Encoding]::new($false)
+    if ($env:ML_PACKAGED_INSTALL -eq '1') {
+        $file = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
+        try {
+            $bytes = $encoding.GetBytes("$Content")
+            $file.Write($bytes, 0, $bytes.Length)
+        } finally { $file.Dispose() }
+    } else {
+        [IO.File]::WriteAllText($Path, $Content, $encoding)
+    }
 }
 
 function Get-HomeDir {
@@ -200,8 +200,93 @@ function Get-HomeDir {
 }
 
 # ── Docker helpers ────────────────────────────────────────────────────────────
+function Get-DockerDesktopInstallRecords {
+    foreach ($hive in @('HKCU:\SOFTWARE', 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node')) {
+        Get-ItemProperty -LiteralPath "$hive\Docker Inc.\Docker Desktop" -ErrorAction SilentlyContinue
+        Get-ItemProperty -LiteralPath "$hive\Microsoft\Windows\CurrentVersion\Uninstall\Docker Desktop" -ErrorAction SilentlyContinue
+    }
+}
+
+function Test-DockerInstalled {
+    return ((Get-Command docker -CommandType Application -ErrorAction SilentlyContinue) -or
+        @(Get-DockerDesktopInstallRecords).Count -gt 0)
+}
+
+function Test-AbsoluteWindowsPath([string]$Path) {
+    return ($Path -match '^[a-zA-Z]:[\\/]')
+}
+
+function Find-DockerDesktop {
+    $programFiles = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+    $roots = @(
+        if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop' }
+        foreach ($record in @(Get-DockerDesktopInstallRecords)) {
+            foreach ($root in @($record.InstallLocation, $record.InstallPath)) {
+                # Only inspect registered, absolute local locations; never run a registry command line.
+                if ($root -is [string] -and (Test-AbsoluteWindowsPath $root)) {
+                    try { [IO.Path]::GetFullPath($root) } catch { }
+                }
+            }
+        }
+        if ($programFiles) { Join-Path $programFiles 'Docker\Docker' }
+    )
+    foreach ($root in $roots) {
+        $app = Join-Path $root 'Docker Desktop.exe'
+        if (Test-Path -LiteralPath $app -PathType Leaf) { return $app }
+    }
+}
+
+function Add-DockerDesktopToPath([string]$App) {
+    # A new per-user installation does not update this PowerShell process's PATH.
+    $cli = Join-Path (Split-Path -Parent $App) 'resources\bin'
+    if ((Test-Path -LiteralPath (Join-Path $cli 'docker.exe') -PathType Leaf) -and
+        ($env:PATH -split ';') -notcontains $cli) {
+        $env:PATH = "$cli;$env:PATH"
+    }
+}
+
+function Test-LocalDockerEndpoint([string]$Endpoint) {
+    return ($Endpoint -in @('npipe:////./pipe/docker_engine', 'npipe:////./pipe/dockerDesktopLinuxEngine'))
+}
+
+function Get-LocalDockerEndpoint {
+    $endpoint = if ($env:DOCKER_HOST -and -not $env:DOCKER_CONTEXT) { $env:DOCKER_HOST } else {
+        $value = & docker context inspect --format '{{.Endpoints.docker.Host}}'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read the active Docker context.' }
+        [string]$value
+    }
+    if (-not (Test-LocalDockerEndpoint $endpoint)) {
+        throw 'Fresh setup needs the local Docker Desktop engine. Select its local context and retry.'
+    }
+    return $endpoint
+}
+
+function Invoke-LocalDocker {
+    param([string]$Endpoint, [string[]]$Arguments, [string]$InputText)
+    $saved = @{}
+    try {
+        foreach ($key in @('DOCKER_CONTEXT', 'DOCKER_HOST', 'DOCKER_TLS', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH')) {
+            $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+            [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+        }
+        if ($PSBoundParameters.ContainsKey('InputText')) {
+            $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+            $InputText | & docker --host $Endpoint @Arguments
+        } else {
+            & docker --host $Endpoint @Arguments
+        }
+    } finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
+    }
+}
+
 function Test-DockerRunning {
-    docker info 2>$null | Out-Null
+    $endpoint = if ($env:ML_PACKAGED_INSTALL -eq '1') { Get-LocalDockerEndpoint }
+    # Windows PowerShell 5.1 can treat redirected native stderr as an error.
+    # An engine that is still starting is an expected failure, not fatal.
+    $ErrorActionPreference = 'Continue'
+    if ($endpoint) { Invoke-LocalDocker $endpoint @('info') 2>$null | Out-Null }
+    else { docker info 2>$null | Out-Null }
     return ($LASTEXITCODE -eq 0)
 }
 
@@ -247,12 +332,17 @@ function Invoke-EnsureWsl2 {
 
 # ── check_prereqs ─────────────────────────────────────────────────────────────
 function Invoke-CheckPrereqs {
-    $dockerInstalled = (Get-ItemProperty 'HKLM:\SOFTWARE\Docker Inc.\Docker Desktop' `
-        -Name Version -ErrorAction SilentlyContinue) -or
-        (Get-Command docker -ErrorAction SilentlyContinue)
+    if ($Guided) {
+        . (Join-Path $PSScriptRoot 'windows-docker.ps1')
+        Initialize-GuidedDocker
+    }
+
+    $dockerDesktop = Find-DockerDesktop
+    if ($dockerDesktop) { Add-DockerDesktopToPath $dockerDesktop }
+    $dockerInstalled = $dockerDesktop -or (Test-DockerInstalled)
 
     if (-not $dockerInstalled) {
-        if ($script:NonInteractive) {
+        if ($script:NonInteractive -or $env:ML_PACKAGED_INSTALL -eq '1') {
             Die-ML "Docker Desktop is not installed. Install it from https://docs.docker.com/desktop/install/windows-install/ (WSL2 backend), launch it once, then re-run this script."
         }
         Warn-ML "Docker Desktop is not installed."
@@ -296,32 +386,167 @@ function Invoke-CheckPrereqs {
         Die-ML "Docker Desktop is installed but not running. Start Docker Desktop (whale icon in the system tray), wait for it to finish loading, then re-run this script."
     }
 
-    docker compose version 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0 -and -not (Get-Command docker-compose -ErrorAction SilentlyContinue)) {
+    if ($env:ML_PACKAGED_INSTALL -eq '1') {
+        $script:DockerEndpoint = Get-LocalDockerEndpoint
+        Invoke-LocalDocker $script:DockerEndpoint @('compose', 'version') 2>$null | Out-Null
+    } else {
+        docker compose version 2>$null | Out-Null
+    }
+    if ($LASTEXITCODE -ne 0 -and ($env:ML_PACKAGED_INSTALL -eq '1' -or -not (Get-Command docker-compose -ErrorAction SilentlyContinue))) {
         Die-ML "Docker Compose is not available. Reinstall Docker Desktop (Compose v2 is bundled): https://docs.docker.com/desktop/install/windows-install/"
+    }
+    if ($script:DockerEndpoint) {
+        Assert-LinuxDockerEngine $script:DockerEndpoint
     }
 }
 
-# ── bootstrap: install dir + docker-compose.yml ───────────────────────────────
-function Invoke-Bootstrap {
+# ── Select a literal filesystem path without writing deployment files ─────────
+function Resolve-InstallDirectory([string]$Path) {
+    $provider = $drive = $null
+    $absolute = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+        $Path, [ref]$provider, [ref]$drive)
+    if ($provider.Name -ne 'FileSystem' -or -not (Test-AbsoluteWindowsPath $absolute)) {
+        throw 'Choose a directory on a local Windows drive.'
+    }
+    $absolute = [IO.Path]::GetFullPath($absolute)
+    if ($absolute -eq [IO.Path]::GetPathRoot($absolute)) { return $absolute }
+    return $absolute.TrimEnd([char[]]@('\', '/'))
+}
+
+function Select-InstallDirectory {
     Write-Host ""
     Write-Host "${CYAN}◆${RESET} ${BOLD}Install location${RESET}"
     if ($script:NonInteractive) {
         $script:InstallDir = if ($env:INSTALL_DIR) { $env:INSTALL_DIR } else { Join-Path (Get-HomeDir) 'mintlayer' }
         Write-Host "${GRAY}│  Non-interactive: installing to $($script:InstallDir)${RESET}"
-    } else {
-        Write-Host "${GRAY}│  Where should Mintlayer Web GUI be installed?${RESET}"
-        $default = Join-Path (Get-HomeDir) 'mintlayer'
-        Write-Host "${CYAN}│${RESET}  Directory: ${GRAY}($default)${RESET} " -NoNewline
-        $val = Read-Host
-        $script:InstallDir = if ([string]::IsNullOrEmpty($val)) { $default } else { $val }
+        $script:InstallDir = Resolve-InstallDirectory $script:InstallDir
+        if ($env:ML_PACKAGED_INSTALL -eq '1' -and (Test-Path -LiteralPath $script:InstallDir)) {
+            Die-ML 'Packaged setup needs a new directory it can create. Existing installs must be upgraded separately.'
+        }
+        Divider-ML
+        return
     }
 
-    New-Item -ItemType Directory -Force -Path $script:InstallDir | Out-Null
-    Set-Location $script:InstallDir
+    $default = Join-Path (Get-HomeDir) 'mintlayer'
+    while ($true) {
+        Write-Host "${GRAY}│  Where should Mintlayer Web GUI be installed?${RESET}"
+        Write-Host "${CYAN}│${RESET}  Directory: ${GRAY}($default)${RESET} " -NoNewline
+        $val = Read-Host
+        $chosen = if ([string]::IsNullOrEmpty($val)) { $default } else { $val }
+        $script:InstallDir = Resolve-InstallDirectory $chosen
+
+        if ($env:ML_PACKAGED_INSTALL -ne '1' -or -not (Test-Path -LiteralPath $script:InstallDir)) {
+            break
+        }
+
+        $hasItems = @(Get-ChildItem -LiteralPath $script:InstallDir -Force -ErrorAction SilentlyContinue).Count -gt 0
+        if ($hasItems) {
+            Warn-ML "Directory '$($script:InstallDir)' already exists and is not empty."
+            $backupPrompt = 'Back up the existing directory and continue installing here?'
+        } else {
+            Warn-ML "Directory '$($script:InstallDir)' already exists."
+            $backupPrompt = 'Move the existing empty directory aside and continue installing here?'
+        }
+        $answer = Confirm-ML $backupPrompt 'N' -Explicit
+        if ($answer -eq 'yes') {
+            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+            $backupDir = "$($script:InstallDir).backup-$stamp"
+            $suffix = 1
+            while (Test-Path -LiteralPath $backupDir) {
+                $backupDir = "$($script:InstallDir).backup-$stamp-$suffix"
+                $suffix++
+            }
+            Move-Item -LiteralPath $script:InstallDir -Destination $backupDir
+            Ok-ML "Backed up existing directory to $backupDir"
+            break
+        }
+        Hint-ML 'Choose a different directory.'
+    }
+    Divider-ML
+}
+
+function Assert-TrustedInstallAncestors([string]$Path) {
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $trusted = @($user, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    $dangerous = [Security.AccessControl.FileSystemRights]'Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership, WriteAttributes, WriteExtendedAttributes'
+    for ($parent = [IO.DirectoryInfo]::new($Path).Parent; $parent; $parent = $parent.Parent) {
+        try { $item = Get-Item -LiteralPath $parent.FullName -Force -ErrorAction Stop }
+        catch [System.Management.Automation.ItemNotFoundException] { continue }
+        if ($item -isnot [IO.DirectoryInfo] -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'Choose a local directory without junctions or symbolic-link parents.'
+        }
+        $acl = Get-Acl -LiteralPath $item.FullName
+        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($owner -notin $trusted) { throw 'Choose a directory whose parents are controlled by you or Windows.' }
+        $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        foreach ($rule in $rules) {
+            # Inherit-only entries cannot replace the directory being checked.
+            if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted -and
+                -not ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
+                ($rule.FileSystemRights -band $dangerous)) {
+                throw 'The install location has parents that other accounts can modify. Choose a private directory.'
+            }
+        }
+    }
+}
+
+function New-PrivateInstallDirectory([string]$Path) {
+    Assert-TrustedInstallAncestors $Path
+    $parent = [IO.Path]::GetDirectoryName($Path)
+    [IO.Directory]::CreateDirectory($parent) | Out-Null
+    Assert-TrustedInstallAncestors $Path
+    $stage = Join-Path $parent ('.nexus-' + [Guid]::NewGuid().ToString('n'))
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    $trusted = @($user, $system)
+    $inheritance = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in $trusted) {
+        $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, 'FullControl', $inheritance, 'None', 'Allow'))
+    }
+
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    try {
+        Set-Acl -LiteralPath $stage -AclObject $acl
+        $actual = Get-Acl -LiteralPath $stage
+        $rules = @($actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+        if (-not $actual.AreAccessRulesProtected -or
+            @($rules | Where-Object { $_.IdentityReference -notin $trusted }).Count) {
+            throw 'The destination cannot enforce a private Windows ACL.'
+        }
+        foreach ($sid in $trusted) {
+            if (-not @($rules | Where-Object {
+                $_.IdentityReference -eq $sid -and $_.AccessControlType -eq 'Allow' -and
+                $_.FileSystemRights -eq 'FullControl' -and $_.InheritanceFlags -eq $inheritance -and
+                $_.PropagationFlags -eq 'None'
+            }).Count) { throw 'The destination did not retain the private Windows ACL.' }
+        }
+        # A same-volume rename claims the name without replacing an existing directory.
+        [IO.Directory]::Move($stage, $Path)
+    } finally {
+        if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage) }
+    }
+}
+
+# ── Bootstrap: create the directory and write docker-compose.yml ───────────────
+function Invoke-Bootstrap {
+    if ($env:ML_PACKAGED_INSTALL -eq '1') {
+        if (Test-Path -LiteralPath $script:InstallDir) {
+            Die-ML 'Packaged setup needs a new directory it can create. Existing installs must be upgraded separately.'
+        }
+        $script:ComposeProject = 'nexus-' + [Guid]::NewGuid().ToString('n')
+        Assert-NewComposeProject $script:DockerEndpoint $script:ComposeProject
+        New-PrivateInstallDirectory $script:InstallDir
+        Write-Utf8 (Join-Path $script:InstallDir '.nexus-docker-host') $script:DockerEndpoint
+    } else {
+        [IO.Directory]::CreateDirectory($script:InstallDir) | Out-Null
+    }
+    Set-Location -LiteralPath $script:InstallDir
 
     $composePath = Join-Path $script:InstallDir 'docker-compose.yml'
-    if (Test-Path $composePath) {
+    if ($env:ML_PACKAGED_INSTALL -ne '1' -and (Test-Path -LiteralPath $composePath)) {
         Ok-ML "docker-compose.yml already exists - skipping"
     } else {
         # Single-quoted here-string: PowerShell does NOT expand $ signs inside @'...'@
@@ -352,7 +577,7 @@ services:
     # Images update via Watchtower (opt-in, profile "watchtower") or manual pulls.
     # For strict supply-chain pinning, set ML_*_IMAGE env overrides to a
     # digest-pinned ref, e.g. ML_NODE_DAEMON_IMAGE=mintlayer/node-daemon@sha256:<digest>.
-    image: "${ML_NODE_DAEMON_IMAGE:-ghcr.io/mintlayer/web-gui/node-daemon:latest}"
+    image: "${ML_NODE_DAEMON_IMAGE:-mintlayer/node-daemon:latest}"
     command: "node-daemon ${NETWORK:-mainnet}"
     environment:
       <<: [*common-env, *node-rpc-env]
@@ -368,7 +593,7 @@ services:
   # ─────────────────────────────────────────
   wallet-rpc-daemon:
     <<: *common
-    image: "${ML_WALLET_RPC_DAEMON_IMAGE:-ghcr.io/mintlayer/web-gui/wallet-rpc-daemon:latest}"
+    image: "${ML_WALLET_RPC_DAEMON_IMAGE:-mintlayer/wallet-rpc-daemon:latest}"
     command: "${WALLET_RPC_CMD:-wallet-rpc-daemon mainnet}"
     depends_on:
       - node-daemon
@@ -478,7 +703,7 @@ services:
 
   api-blockchain-scanner-daemon:
     <<: *common
-    image: "${ML_API_SCANNER_IMAGE:-ghcr.io/mintlayer/web-gui/api-blockchain-scanner-daemon:latest}"
+    image: "${ML_API_SCANNER_IMAGE:-mintlayer/api-blockchain-scanner-daemon:latest}"
     # No baked-in CMD in the runtime image - pass the binary explicitly.
     command: "/usr/bin/api-blockchain-scanner-daemon"
     depends_on:
@@ -500,7 +725,7 @@ services:
     restart: unless-stopped
 
   api-web-server:
-    image: "${ML_API_WEB_SERVER_IMAGE:-ghcr.io/mintlayer/web-gui/api-web-server:latest}"
+    image: "${ML_API_WEB_SERVER_IMAGE:-mintlayer/api-web-server:latest}"
     # No baked-in CMD in the runtime image - pass the binary explicitly.
     command: "/usr/bin/api-web-server"
     depends_on:
@@ -625,16 +850,208 @@ volumes:
   caddy-config:
 
 '@
+        if ($script:ComposeProject) { $compose = "name: $($script:ComposeProject)`n`n$compose" }
         Write-Utf8 $composePath $compose
         Ok-ML "docker-compose.yml written to $($script:InstallDir)"
     }
+    if ($script:ComposeProject) {
+        $helper = foreach ($name in @('Test-AbsoluteWindowsPath', 'Get-DockerDesktopInstallRecords', 'Find-DockerDesktop',
+                'Add-DockerDesktopToPath', 'Test-LocalDockerEndpoint', 'Invoke-LocalDocker', 'Assert-NewComposeProject',
+                'Assert-LinuxDockerEngine', 'Assert-DeploymentEnvironment', 'Start-FreshComposeProject', 'Invoke-FirstComposeStart')) {
+            "function $name {`n$((Get-Item -LiteralPath "Function:\$name").Definition)`n}"
+        }
+        $content = (@('$ErrorActionPreference = "Stop"') + @($helper) + @('Start-FreshComposeProject $PSScriptRoot')) -join "`n"
+        Write-Utf8 (Join-Path $script:InstallDir 'nexus-start.ps1') $content
+    }
     Divider-ML
+}
+
+function Assert-LinuxDockerEngine([string]$Endpoint) {
+    $containerOS = (Invoke-LocalDocker $Endpoint @('info', '--format', '{{.OSType}}') 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $containerOS -ne 'linux') {
+        throw 'Start Docker Desktop in Linux containers mode before using this deployment.'
+    }
+}
+
+function Assert-NewComposeProject([string]$Endpoint, [string]$Project) {
+    $filter = "label=com.docker.compose.project=$Project"
+    foreach ($resource in @('container', 'network', 'volume')) {
+        $options = @('ls', '--quiet', '--filter', $filter)
+        if ($resource -eq 'container') { $options += '--all' }
+        $items = Invoke-LocalDocker $Endpoint (@($resource) + $options)
+        if ($LASTEXITCODE -ne 0 -or $items) {
+            throw "Cannot use Docker Compose project ${Project}: resources already exist or Docker could not check. No services were started."
+        }
+    }
+    $volumes = @(Invoke-LocalDocker $Endpoint @('volume', 'ls', '--quiet'))
+    if ($LASTEXITCODE -ne 0) { throw 'Could not check reserved Compose volume names.' }
+    foreach ($name in @('postgres-data', 'caddy-data', 'caddy-config')) {
+        if ($volumes -ccontains "${Project}_$name") {
+            throw "Docker Compose project $Project already has a reserved volume. No services were started."
+        }
+    }
+}
+
+function Assert-DeploymentEnvironment([string]$Path) {
+    # Check the generated format without evaluating dotenv syntax or showing values.
+    $validators = @{
+        NETWORK = '^(mainnet|testnet)$'
+        WALLET_RPC_CMD = '^wallet-rpc-daemon (mainnet|testnet)$'
+        SESSION_SECRET = '^[0-9a-fA-F]{64}$'
+        BITCOIN_WALLET_SEED_KEY = '^[0-9a-fA-F]{64}$'
+        NODE_RPC_USERNAME = '^[A-Za-z0-9_]+$'
+        WALLET_RPC_USERNAME = '^[A-Za-z0-9_]+$'
+        NODE_RPC_PASSWORD = '^[A-Za-z0-9_.:@+/=%~-]{8,}$'
+        WALLET_RPC_PASSWORD = '^[A-Za-z0-9_.:@+/=%~-]{8,}$'
+        ML_USER_ID = '^[1-9][0-9]{3,9}$'
+        ML_GROUP_ID = '^[1-9][0-9]{3,9}$'
+        INDEXER_ENABLED = '^(true|false)$'
+        ENABLE_HTTPS = '^(true|false)$'
+        COMPOSE_PROFILES = '^[a-z,]*$'
+        DOMAIN = '^[A-Za-z0-9.-]*$'
+        DUCKDNS_SUBDOMAIN = '^[A-Za-z0-9-]*$'
+        DUCKDNS_TOKEN = '^[A-Za-z0-9_.:@+/=%~-]*$'
+    }
+    $settings = @{}
+    foreach ($line in [IO.File]::ReadLines($Path)) {
+        if (-not $line.Trim() -or $line.TrimStart().StartsWith('#')) { continue }
+        if ($line -cnotmatch '^([A-Z][A-Z0-9_]*)=([A-Za-z0-9_.:@+/=%~,-]*|wallet-rpc-daemon (?:mainnet|testnet))$') {
+            throw 'Unsupported syntax in saved deployment settings.'
+        }
+        $key = $Matches[1]
+        $value = $Matches[2]
+        if (($key.StartsWith('COMPOSE_') -and $key -ne 'COMPOSE_PROFILES') -or $settings.ContainsKey($key)) {
+            throw "Unsupported or repeated deployment setting: $key"
+        }
+        if ($validators.ContainsKey($key) -and $value -cnotmatch $validators[$key]) { throw "Invalid deployment setting: $key" }
+        $settings[$key] = $value
+    }
+    foreach ($key in $validators.Keys) {
+        if (-not $settings.ContainsKey($key)) { throw "Required deployment settings are missing: $key" }
+    }
+    if ($settings.WALLET_RPC_CMD -cne "wallet-rpc-daemon $($settings.NETWORK)") {
+        throw 'Required deployment settings are inconsistent.'
+    }
+    $profiles = @()
+    if ($settings.INDEXER_ENABLED -eq 'true') {
+        if (-not ($settings.POSTGRES_USER -and $settings.POSTGRES_PASSWORD -and $settings.POSTGRES_DB)) {
+            throw 'Indexer database settings are incomplete.'
+        }
+        $profiles += 'indexer'
+    }
+    if ($settings.ENABLE_HTTPS -eq 'true') {
+        if (-not $settings.DOMAIN) { throw 'HTTPS domain is missing.' }
+        $profiles += 'https'
+        if ($settings.DUCKDNS_SUBDOMAIN) {
+            if ($settings.DUCKDNS_SUBDOMAIN -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$' -or
+                -not $settings.DUCKDNS_TOKEN -or $settings.DOMAIN -ne "$($settings.DUCKDNS_SUBDOMAIN).duckdns.org") {
+                throw 'DuckDNS settings are inconsistent.'
+            }
+            $profiles += 'duckdns'
+        }
+    }
+    if ($settings.COMPOSE_PROFILES -cne ($profiles -join ',')) {
+        throw 'Saved profiles do not match selected features.'
+    }
+}
+
+function Start-FreshComposeProject([string]$Path) {
+    $lockFile = Join-Path $Path '.nexus-start-lock'
+    try {
+        $lock = [IO.File]::Open($lockFile, 'OpenOrCreate', 'ReadWrite', 'None')
+    } catch {
+        throw 'First startup is already running or cannot be locked. Check this deployment before retrying.'
+    }
+    try {
+        Invoke-FirstComposeStart $Path
+    } finally {
+        $lock.Dispose()
+    }
+}
+
+function Invoke-FirstComposeStart([string]$Path) {
+    $firstStart = Join-Path $Path '.nexus-started'
+    if (Test-Path -LiteralPath $firstStart) { throw 'This deployment has already completed first startup.' }
+    $composePath = Join-Path $Path 'docker-compose.yml'
+    $envPath = Join-Path $Path '.env'
+    $hostFile = Join-Path $Path '.nexus-docker-host'
+    foreach ($file in @($composePath, $envPath, $hostFile, (Join-Path $Path '.nexus-ready'))) {
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw 'Deployment files or seeded preferences are missing. Do not start an incomplete setup.'
+        }
+    }
+    $dbPath = Join-Path $Path 'mintlayer-data\prefs\mintlayer_prefs.sqlite'
+    if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf) -or (Get-Item -LiteralPath $dbPath).Length -eq 0) {
+        throw 'Seeded preferences are missing. Do not start an incomplete setup.'
+    }
+    Assert-DeploymentEnvironment $envPath
+    $endpoint = [IO.File]::ReadAllText($hostFile).Trim()
+    if (-not (Test-LocalDockerEndpoint $endpoint)) { throw 'The saved Docker endpoint is not a supported local pipe.' }
+    $yaml = [IO.File]::ReadAllText($composePath)
+    if ($yaml -notmatch '^name: (nexus-[0-9a-f]{32})\r?\n') { throw 'Missing or invalid deployment project name.' }
+    $project = $Matches[1]
+    $desktop = Find-DockerDesktop
+    if ($desktop) { Add-DockerDesktopToPath $desktop }
+    Assert-LinuxDockerEngine $endpoint
+    Assert-NewComposeProject $endpoint $project
+
+    $keys = @((Get-ChildItem Env: | Where-Object Name -like 'COMPOSE_*').Name) + @(
+        [regex]::Matches($yaml, '\$\{([a-zA-Z_][a-zA-Z0-9_]*)') | ForEach-Object { $_.Groups[1].Value }
+    )
+    $saved = @{}
+    try {
+        foreach ($key in $keys | Where-Object { $_ } | Sort-Object -Unique) {
+            $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+            [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+        }
+        $options = @('compose', '--project-name', $project, '--project-directory', $Path, '--file', $composePath, '--env-file', $envPath)
+        Write-Host 'Pulling images for this deployment...'
+        Invoke-LocalDocker $endpoint ($options + @('pull', '--quiet'))
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'Image pull failed; trying to start with available images.' }
+        Assert-NewComposeProject $endpoint $project
+        Write-Host 'Starting services...'
+        Invoke-LocalDocker $endpoint ($options + @('up', '-d'))
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Startup failed. Keep the deployment files and credentials. Retry nexus-start.ps1 only if no resources were created; otherwise inspect the partial project before any manual recovery.'
+        }
+        $marker = [IO.File]::Open($firstStart, 'CreateNew', 'Write', 'None')
+        $marker.Dispose()
+        Write-Host 'Services started. Open your configured HTTPS address or http://127.0.0.1:4321/setup on this PC.'
+    } finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
+    }
+}
+
+function Publish-FreshPreferences([string]$Endpoint, [string]$Directory, [string]$Sql) {
+    $tempName = '.nexus-seed-' + [Guid]::NewGuid().ToString('n')
+    $seedPath = Join-Path $Directory $tempName
+    $target = Join-Path $Directory 'mintlayer_prefs.sqlite'
+    $tempFile = [IO.File]::Open($seedPath, 'CreateNew', 'Write', 'None')
+    $tempFile.Dispose()
+    try {
+        # Keep argv[0] and the installer-generated basename distinct in Windows PowerShell.
+        $command = 'apk add -q --no-progress sqlite >/dev/null 2>&1 && sqlite3 /prefs/$1'
+        $argsForDocker = @('run', '--rm', '-i', '-v', "${Directory}:/prefs", 'alpine', 'sh', '-c', $command, 'sh', $tempName)
+        Invoke-LocalDocker $Endpoint $argsForDocker -InputText $Sql
+        if ($LASTEXITCODE -ne 0 -or [IO.FileInfo]::new($seedPath).Length -eq 0) {
+            throw 'Docker did not seed a usable preferences database.'
+        }
+        [IO.File]::Move($seedPath, $target)
+    } finally {
+        if (Test-Path -LiteralPath $seedPath) { Remove-Item -LiteralPath $seedPath -Force }
+    }
 }
 
 # ── Trap unhandled exceptions so the window never silently closes ─────────────
 trap {
     Write-Host ""
     Err-ML "Unexpected error: $_"
+    if ($script:DeploymentFilesWritten) {
+        Hint-ML "Keep the files and credentials in $($script:InstallDir). Do not rerun setup over them."
+        if (-not $script:PrefsSeeded) {
+            Hint-ML 'Resolve the Docker error before starting services. If no wallet was created, you can retry with a different new directory.'
+        }
+    }
     if (-not $script:NonInteractive) {
         Write-Host ""
         Read-Host "Press Enter to close" | Out-Null
@@ -643,10 +1060,10 @@ trap {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Prereqs + bootstrap
+# Prereqs and location selection
 # ─────────────────────────────────────────────────────────────────────────────
 Invoke-CheckPrereqs
-Invoke-Bootstrap
+Select-InstallDirectory
 
 # ── Banner ────────────────────────────────────────────────────────────────────
 if (-not $script:NonInteractive) { Clear-Host }
@@ -670,7 +1087,7 @@ if ($script:NonInteractive) {
 # ─────────────────────────────────────────────────────────────────────────────
 if ($script:NonInteractive) {
     Step-ML "Network"
-    $Network = if ($env:NETWORK) { $env:NETWORK } else { 'mainnet' }
+    $Network = if ($env:NETWORK) { $env:NETWORK.ToLowerInvariant() } else { 'mainnet' }
     if ($Network -ne 'mainnet' -and $Network -ne 'testnet') {
         Die-ML "Invalid NETWORK='$Network'. Must be 'mainnet' or 'testnet'."
     }
@@ -811,7 +1228,7 @@ if ($script:NonInteractive) {
 $httpsSetup = 'no'; $Domain = ''; $DuckdnsSubdomain = ''; $DuckdnsToken = ''
 if ($script:NonInteractive) {
     Step-ML "HTTPS / Public access"
-    Ok-ML "Skipped (non-interactive) - configure later by re-running the wizard or editing .env"
+    Ok-ML 'Skipped (non-interactive). Follow the documentation to configure HTTPS on an existing deployment.'
     Divider-ML
 } else {
     Step-ML "HTTPS / Public access"
@@ -837,7 +1254,9 @@ if ($script:NonInteractive) {
             Hint-ML "2. Create a subdomain, e.g. 'mywallet' → mywallet.duckdns.org"
             Hint-ML "3. Copy the token shown at the top of the page"
             Write-Host "${CYAN}│${RESET}"
-            do { $DuckdnsSubdomain = Prompt-ML "Subdomain (without .duckdns.org):" } while ([string]::IsNullOrEmpty($DuckdnsSubdomain))
+            do {
+                $DuckdnsSubdomain = Prompt-ML 'Subdomain (one DNS label, without .duckdns.org):'
+            } while ($DuckdnsSubdomain -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$')
             do { $DuckdnsToken = PromptSecret-ML "DuckDNS token:" } while ([string]::IsNullOrEmpty($DuckdnsToken))
             $Domain = "$DuckdnsSubdomain.duckdns.org"
             Ok-ML "DuckDNS configured - $Domain"
@@ -961,7 +1380,7 @@ if ($script:NonInteractive) {
     Hint-ML ""
     if (-not $script:IsAdmin) {
         Hint-ML "Skipping - not running as Administrator."
-        Hint-ML "Re-run as Administrator to configure Windows Firewall, or add rules manually."
+        Hint-ML 'If firewall changes are needed, configure Windows Firewall manually as an administrator.'
     } else {
         $setupFirewall = Confirm-ML "Add Windows Firewall rules now?" 'N'
         if ($setupFirewall -eq 'yes') {
@@ -974,6 +1393,13 @@ if ($script:NonInteractive) {
 # ─────────────────────────────────────────────────────────────────────────────
 # Summary
 # ─────────────────────────────────────────────────────────────────────────────
+foreach ($name in @('NodeRpcPassword', 'WalletRpcPassword', 'PostgresPassword', 'DuckdnsToken')) {
+    $value = Get-Variable -Name $name -ValueOnly
+    if ($value -and $value -cnotmatch '^[A-Za-z0-9_.:@+/=%~-]+$') {
+        Die-ML "$name cannot be written as a literal Compose value. Use letters, digits, or ._:@+/=%~-. No deployment files were written."
+    }
+}
+Remove-Variable value
 Write-Host ""
 Step-ML "Summary"
 Write-Host "${CYAN}│${RESET}"
@@ -995,11 +1421,11 @@ if ($script:NonInteractive) {
     Write-Host "${CYAN}│${RESET}"
     $proceed = 'yes'
 } else {
-    $proceed = Confirm-ML "Write .env and continue?" 'Y'
+    $proceed = Confirm-ML 'Write deployment files and continue?' 'Y'
 }
 if ($proceed -ne 'yes') {
     Write-Host ""
-    Warn-ML "Setup cancelled. Nothing was written."
+    Warn-ML 'Setup cancelled. No deployment files were written. Any Docker Desktop installation remains installed.'
     Exit-ML 0
 }
 Divider-ML
@@ -1009,7 +1435,7 @@ Divider-ML
 # ─────────────────────────────────────────────────────────────────────────────
 $existingEnvPath = Join-Path $script:InstallDir '.env'
 $BitcoinWalletSeedKey = ''
-if (Test-Path $existingEnvPath) {
+if ($env:ML_PACKAGED_INSTALL -ne '1' -and (Test-Path -LiteralPath $existingEnvPath)) {
     $savedKey = Get-Content -LiteralPath $existingEnvPath | Where-Object { $_ -clike 'BITCOIN_WALLET_SEED_KEY=*' } | Select-Object -First 1
     if ($savedKey) { $BitcoinWalletSeedKey = $savedKey.Substring('BITCOIN_WALLET_SEED_KEY='.Length) }
 }
@@ -1106,10 +1532,12 @@ BITCOIN_EXPLORER_URL=
 # Active compose profiles
 COMPOSE_PROFILES=$($composeProfiles -join ',')
 "@
+Invoke-Bootstrap
+$script:DeploymentFilesWritten = $true
 $envPath = Join-Path $script:InstallDir '.env'
-if (Test-Path $envPath) {
+if ($env:ML_PACKAGED_INSTALL -ne '1' -and (Test-Path -LiteralPath $envPath)) {
     $envBackup = "$envPath.bak.$(Get-Date -Format yyyyMMdd-HHmmss)"
-    Copy-Item $envPath $envBackup
+    Copy-Item -LiteralPath $envPath -Destination $envBackup
     Warn-ML "Existing .env backed up to $envBackup."
     Warn-ML "Re-running setup REGENERATES the password, 2FA secret and RPC credentials; you will be logged out and must re-scan TOTP."
 }
@@ -1137,7 +1565,7 @@ Or paste this URI into your app's import field:
   $TotpUri
 
 This file contains a secret. Delete it after setup:
-  Remove-Item "$totpFile"
+  Remove-Item -LiteralPath '$($totpFile.Replace("'", "''"))'
 "@
     Write-Utf8 $totpFile $totpContent
     Ok-ML "TOTP setup file written: $totpFile"
@@ -1145,11 +1573,11 @@ This file contains a secret. Delete it after setup:
 
 # ── Write credentials to SQLite via temporary alpine container ────────────────
 $prefsDir = Join-Path $script:InstallDir 'mintlayer-data\prefs'
-New-Item -ItemType Directory -Force -Path $prefsDir | Out-Null
+[IO.Directory]::CreateDirectory($prefsDir) | Out-Null
 # Pre-create uploads/ as the invoking user (docker would create it root-owned,
 # and web-gui - running as ML_USER_ID - must write uploads there).
-New-Item -ItemType Directory -Force -Path (Join-Path $script:InstallDir 'mintlayer-data\uploads') | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $script:InstallDir 'mintlayer-data\plugins') | Out-Null
+[IO.Directory]::CreateDirectory((Join-Path $script:InstallDir 'mintlayer-data\uploads')) | Out-Null
+[IO.Directory]::CreateDirectory((Join-Path $script:InstallDir 'mintlayer-data\plugins')) | Out-Null
 
 $sqlLines = [System.Collections.Generic.List[string]]::new()
 # sql_lit: escape a value for use inside a JSON-string row stored as an SQL
@@ -1166,39 +1594,30 @@ if ($FilebaseToken)    { $sqlLines.Add("INSERT OR REPLACE INTO prefs VALUES ('ip
 if ($PinataJwt)        { $sqlLines.Add("INSERT OR REPLACE INTO prefs VALUES ('ipfs.pinata_jwt',     '`"$(sql_lit $PinataJwt)`"');") }
 if ($TelegramBotToken) { $sqlLines.Add("INSERT OR REPLACE INTO prefs VALUES ('telegram.bot_token',  '`"$(sql_lit $TelegramBotToken)`"');") }
 if ($TelegramChatId)   { $sqlLines.Add("INSERT OR REPLACE INTO prefs VALUES ('telegram.chat_id',    '`"$(sql_lit $TelegramChatId)`"');") }
-# (The real $LASTEXITCODE check lives after the docker-run seeding step
-# below - checking before the command would read a stale status.)
-
-$sql     = $sqlLines -join "`n"
-$sqlFile = [System.IO.Path]::GetTempFileName()
-Write-Utf8 $sqlFile $sql
-
-$prefsDirDocker = ConvertTo-DockerPath $prefsDir
-$sqlFileDocker  = ConvertTo-DockerPath $sqlFile
-
-docker run --rm `
-    -v "${prefsDirDocker}:/prefs" `
-    -v "${sqlFileDocker}:/init.sql:ro" `
-    alpine sh -c 'apk add -q --no-progress sqlite >/dev/null 2>&1 && sqlite3 /prefs/mintlayer_prefs.sqlite < /init.sql'
-if ($LASTEXITCODE -ne 0) { throw "prefs seeding failed (sqlite3 exit $LASTEXITCODE)" }
-
-Remove-Item $sqlFile -ErrorAction SilentlyContinue
-
-# Harden the prefs DB (holds the TOTP secret + password hash) and the .env
-# (holds SESSION_SECRET + RPC passwords) to the current user only.
+# Stream SQL as UTF-8 without storing another copy of credentials in %TEMP%.
 $dbPath = Join-Path $prefsDir 'mintlayer_prefs.sqlite'
-if (Test-Path $dbPath) { icacls $dbPath /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null }
-$envPath = Join-Path $script:InstallDir '.env'
-if (Test-Path $envPath) { icacls $envPath /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null }
-if (-not (Test-Path $dbPath) -or (Get-Item $dbPath).Length -eq 0) {
-    Warn-ML "SQLite file was not created. Docker Desktop file sharing may be misconfigured."
-    Hint-ML "Open Docker Desktop → Settings → Resources → File Sharing"
-    Hint-ML "Ensure the drive containing '$($script:InstallDir)' is listed, then re-run the script."
+$dockerArgs = @('run', '--rm', '-i', '-v', "${prefsDir}:/prefs", 'alpine', 'sh', '-c')
+$seed = 'apk add -q --no-progress sqlite >/dev/null 2>&1 && sqlite3 /prefs/'
+if ($script:ComposeProject) {
+    Publish-FreshPreferences $script:DockerEndpoint $prefsDir ($sqlLines -join "`n")
 } else {
-    Ok-ML "Credentials written to mintlayer-data\prefs\mintlayer_prefs.sqlite"
+    & {
+        $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        ($sqlLines -join "`n") | & docker @dockerArgs ($seed + 'mintlayer_prefs.sqlite')
+        if ($LASTEXITCODE -ne 0) { throw "prefs seeding failed (sqlite3 exit $LASTEXITCODE)" }
+    }
 }
-
-New-Item -ItemType Directory -Force -Path (Join-Path $script:InstallDir 'mintlayer-data') | Out-Null
+if ($env:ML_PACKAGED_INSTALL -ne '1') {
+    # Existing, unpackaged setups may not have inherited the fresh-directory ACL.
+    if (Test-Path -LiteralPath $dbPath) { icacls $dbPath /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null }
+    icacls $envPath /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null
+}
+if (-not (Test-Path -LiteralPath $dbPath) -or (Get-Item -LiteralPath $dbPath).Length -eq 0) {
+    throw 'SQLite file was not created. Check Docker Desktop file sharing for the install drive.'
+}
+$script:PrefsSeeded = $true
+if ($script:ComposeProject) { Write-Utf8 (Join-Path $script:InstallDir '.nexus-ready') '' }
+Ok-ML 'Credentials written to mintlayer-data\prefs\mintlayer_prefs.sqlite'
 Ok-ML "mintlayer-data\ directory ready"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1210,7 +1629,10 @@ if (-not $script:NonInteractive) {
     $start = Confirm-ML "Start services now with docker compose?" 'Y'
 }
 
-if ($start -eq 'yes') {
+if ($start -eq 'yes' -and $script:ComposeProject) {
+    Start-FreshComposeProject $script:InstallDir
+    Ok-ML 'Services started'
+} elseif ($start -eq 'yes') {
     Write-Host "${CYAN}│${RESET}"
     Hint-ML "Pulling images and starting containers..."
     Write-Host "${CYAN}│${RESET}"
@@ -1220,14 +1642,15 @@ if ($start -eq 'yes') {
     if ($httpsSetup -eq 'yes')           { $profiles += '--profile', 'https' }
     if ($DuckdnsSubdomain)               { $profiles += '--profile', 'duckdns' }
 
-    # A failed pull must not abort: .env + prefs are already seeded, and
-    # dying here leaves a half-installed system whose rerun regenerates all
-    # secrets. Warn and let 'up' surface the real per-service error.
-    docker compose pull --quiet
+    & docker compose @profiles pull --quiet
     if ($LASTEXITCODE -ne 0) { Write-Host "${YELLOW}Image pull failed - continuing with 'up'; check the registry if services fail to start${RESET}" }
-    & docker compose @($profiles + @('up', '-d'))
+    & docker compose @profiles up -d
     if ($LASTEXITCODE -ne 0) { throw "stack start failed (docker compose up exit $LASTEXITCODE)" }
     Ok-ML "Services started"
+} elseif ($script:ComposeProject) {
+    Hint-ML "Deployment files are ready in $($script:InstallDir). No services, firewall changes or shortcuts were started."
+    Hint-ML 'To start this deployment later, run powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\nexus-start.ps1 from its directory.'
+    Exit-ML 0
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1236,12 +1659,14 @@ if ($start -eq 'yes') {
 if ($setupFirewall -eq 'yes' -and $script:IsAdmin) {
     Write-Host "${CYAN}│${RESET}"
     Hint-ML "Applying Windows Firewall rules..."
-    Get-NetFirewallRule -DisplayName 'Mintlayer*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    New-NetFirewallRule -DisplayName 'Mintlayer Web GUI (HTTP)'  -Direction Inbound -Protocol TCP -LocalPort 80   -Action Allow | Out-Null
-    New-NetFirewallRule -DisplayName 'Mintlayer Web GUI (HTTPS)' -Direction Inbound -Protocol TCP -LocalPort 443  -Action Allow | Out-Null
-    New-NetFirewallRule -DisplayName 'Mintlayer Web GUI (App)'   -Direction Inbound -Protocol TCP -LocalPort 4321 -Action Allow | Out-Null
+    $rulePrefix = if ($script:ComposeProject) { 'Mintlayer-' + $script:ComposeProject } else {
+        'Mintlayer-Nexus-' + [Guid]::NewGuid().ToString('n')
+    }
+    New-NetFirewallRule -Name "$rulePrefix-http" -DisplayName 'Mintlayer Web GUI (HTTP)' -Direction Inbound -Protocol TCP -LocalPort 80 -Action Allow | Out-Null
+    New-NetFirewallRule -Name "$rulePrefix-https" -DisplayName 'Mintlayer Web GUI (HTTPS)' -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow | Out-Null
+    New-NetFirewallRule -Name "$rulePrefix-app" -DisplayName 'Mintlayer Web GUI (App)' -Direction Inbound -Protocol TCP -LocalPort 4321 -Action Allow | Out-Null
     if ($openP2pPort -eq 'yes') {
-        New-NetFirewallRule -DisplayName "Mintlayer Node P2P ($P2pPort)" -Direction Inbound -Protocol TCP -LocalPort $P2pPort -Action Allow | Out-Null
+        New-NetFirewallRule -Name "$rulePrefix-p2p" -DisplayName "Mintlayer Node P2P ($P2pPort)" -Direction Inbound -Protocol TCP -LocalPort $P2pPort -Action Allow | Out-Null
         Ok-ML "Firewall rules added - HTTP (80), HTTPS (443), App (4321), P2P ($P2pPort)"
     } else {
         Ok-ML "Firewall rules added - HTTP (80), HTTPS (443), App (4321)"
@@ -1268,12 +1693,9 @@ if (-not $script:NonInteractive) {
         $desktop   = [Environment]::GetFolderPath('Desktop')
         $startMenu = [Environment]::GetFolderPath('Programs')
 
-        [System.IO.File]::WriteAllText(
-            (Join-Path $desktop   'Mintlayer Web GUI.url'), $urlContent,
-            [System.Text.ASCIIEncoding]::new())
-        [System.IO.File]::WriteAllText(
-            (Join-Path $startMenu 'Mintlayer Web GUI.url'), $urlContent,
-            [System.Text.ASCIIEncoding]::new())
+        $shortcutName = if ($script:ComposeProject) { "Mintlayer Web GUI ($($script:ComposeProject)).url" } else { 'Mintlayer Web GUI.url' }
+        Write-Utf8 (Join-Path $desktop $shortcutName) $urlContent
+        Write-Utf8 (Join-Path $startMenu $shortcutName) $urlContent
 
         Ok-ML "Shortcuts created on Desktop and Start Menu → $shortcutUrl"
     }
@@ -1291,7 +1713,9 @@ Write-Host ""
 if ($script:NonInteractive) {
     Write-Host "  ${BOLD}Next steps${RESET}"
     Write-Host ""
-    Write-Host "  ${YELLOW}1.${RESET} Verify:  ${CYAN}docker compose ps${RESET}   (from $($script:InstallDir))"
+    if (-not $script:ComposeProject) {
+        Write-Host "  ${YELLOW}1.${RESET} Verify:  ${CYAN}docker compose ps${RESET}   (from $($script:InstallDir))"
+    }
     Write-Host "  ${YELLOW}2.${RESET} Web UI:  ${CYAN}http://localhost:4321${RESET}  (bound to 127.0.0.1 only)"
     Write-Host "  ${YELLOW}3.${RESET} Hand the web UI password and mintlayer-totp.txt to the operator"
     Write-Host ""
@@ -1305,10 +1729,12 @@ Write-Host ""
 Write-Host "  ${YELLOW}1.${RESET} Create your wallet via the web UI:"
 Write-Host "     ${CYAN}$guiUrl/setup${RESET}"
 Write-Host ""
-Write-Host "  ${DIM}Other useful commands (run from $($script:InstallDir)):${RESET}"
-Write-Host "  ${GRAY}docker compose logs -f wallet-rpc-daemon${RESET}"
-Write-Host "  ${GRAY}docker compose run --rm wallet-cli${RESET}"
-Write-Host "  ${GRAY}docker compose down${RESET}"
+if (-not $script:ComposeProject) {
+    Write-Host "  ${DIM}Other useful commands (run from $($script:InstallDir)):${RESET}"
+    Write-Host "  ${GRAY}docker compose logs -f wallet-rpc-daemon${RESET}"
+    Write-Host "  ${GRAY}docker compose run --rm wallet-cli${RESET}"
+    Write-Host "  ${GRAY}docker compose down${RESET}"
+}
 Write-Host ""
 Write-Host "  ${DIM}Note: mainnet sync takes hours on first run.${RESET}"
 Write-Host "  ${DIM}Balance and history appear once the node is fully synced.${RESET}"

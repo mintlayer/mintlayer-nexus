@@ -1,0 +1,30 @@
+name: mintlayer-nexus
+arch: amd64
+version: ${NEXUS_VERSION}
+vendor: Mintlayer
+homepage: https://get.mintlayer.org/
+description: Setup wizard for the self-hosted Mintlayer Nexus node and wallet. Requires Docker Desktop to run the stack.
+msi:
+  product_name: Mintlayer Nexus
+  manufacturer: Mintlayer
+  install_dir: Mintlayer Nexus
+  shortcuts:
+    - name: Mintlayer Nexus Setup (managed)
+      target: /mintlayer-nexus.cmd
+      description: Run the Mintlayer Nexus setup wizard
+contents:
+  - src: ${NEXUS_STAGE}/mintlayer-nexus.cmd
+    dst: /mintlayer-nexus.cmd
+    expand: true
+  - src: ${NEXUS_STAGE}/setup.ps1
+    dst: /setup.ps1
+    expand: true
+  - src: ${NEXUS_STAGE}/windows.ps1
+    dst: /windows.ps1
+    expand: true
+  - src: ${NEXUS_STAGE}/VERSION
+    dst: /VERSION
+    expand: true
+  - src: ${NEXUS_STAGE}/README.txt
+    dst: /README.txt
+    expand: true

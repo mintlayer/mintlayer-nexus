@@ -1,0 +1,33 @@
+name: mintlayer-nexus
+arch: all
+version: ${NEXUS_VERSION}
+section: utils
+maintainer: Mintlayer <info@mintlayer.org>
+vendor: Mintlayer
+homepage: https://get.mintlayer.org/
+description: Setup wizard for the self-hosted Mintlayer Nexus node and wallet. Requires Docker and Compose to run the stack.
+depends:
+  - bash
+  - python3
+  - findutils
+  - ca-certificates
+overrides:
+  archlinux:
+    depends:
+      - bash
+      - python
+      - findutils
+      - ca-certificates
+contents:
+  - src: ${NEXUS_STAGE}/mintlayer-nexus
+    dst: /usr/bin/mintlayer-nexus
+    expand: true
+    file_info: {mode: 0755}
+  - src: ${NEXUS_STAGE}/linux.sh
+    dst: /usr/share/mintlayer-nexus/linux.sh
+    expand: true
+    file_info: {mode: 0644}
+  - src: ${NEXUS_STAGE}/VERSION
+    dst: /usr/share/mintlayer-nexus/VERSION
+    expand: true
+    file_info: {mode: 0644}

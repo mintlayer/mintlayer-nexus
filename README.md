@@ -47,7 +47,25 @@ and unsupported.
 
 ## Running
 
-### Recommended - interactive setup
+### Install from a release package
+
+Download the package for your system from the [release assets](https://github.com/mintlayer/mintlayer-nexus/releases). Compare its SHA-256 hash with `SHA256SUMS` from the same release. These are direct downloads, not packages from an APT, DNF, pacman or WinGet repository. The RPM and Windows installers are not code-signed.
+
+| System | Install the downloaded package |
+|---|---|
+| Ubuntu / Debian | `sudo apt install ./mintlayer-nexus_<version>_all.deb` |
+| Fedora / RHEL family | `sudo dnf install ./mintlayer-nexus-<version>-1.noarch.rpm` |
+| openSUSE | `sudo zypper install --allow-unsigned-rpm ./mintlayer-nexus-<version>-1.noarch.rpm` |
+| Arch Linux | `sudo pacman -U ./mintlayer-nexus-<version>-1-any.pkg.tar.zst` |
+| Windows x64 | Open `mintlayer-nexus-windows-x64-setup.exe` and click **Finish** with **Launch Mintlayer Nexus Setup** selected. Use the MSI if you don't want setup to start automatically. For pre-releases, use the ZIP. |
+
+**Windows:** The guided EXE launches the wizard as your user. If Docker Desktop is missing, the wizard checks WSL 2 before asking permission to download and run Docker's verified installer. If prompted to set up WSL 2, run `wsl --install --no-distribution` in administrator PowerShell, restart, and open **Mintlayer Nexus Setup** from Start. Complete Docker's own first-run prompts. The MSI (**Mintlayer Nexus Setup (managed)** in Start) and portable ZIP don't install Docker; install and start Docker Desktop in Linux container mode before using them.
+
+**Linux:** Install local, rootful Docker Engine with Compose v2, then run `mintlayer-nexus setup` as your regular user. The packaged wizard requires matching host and container user/group IDs (both at least 1000) and does not support rootless or user-namespace-remapped Docker. This keeps the generated bind mounts and private preferences accessible to the app. On a distribution that doesn't use these package formats, extract the Linux archive and run `./mintlayer-nexus setup` (requires Bash and Python 3). For macOS and other installation paths, see [get.mintlayer.org](https://get.mintlayer.org/).
+
+Setup is for a **new directory**. For values saved directly in the Compose environment file (RPC/database passwords and the DuckDNS token), use letters, digits, or `._:@+/=%~-` so Compose reads the value as entered. Installing, upgrading or removing the package only changes the wizard files; it does not change a running stack or its wallet data. Back up existing deployments and follow the release notes to upgrade the stack. Do not rerun setup over an existing deployment. To start a fresh deployment after deferring startup, run `bash ./nexus-start.sh` on Linux or `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\nexus-start.ps1` on Windows, from the deployment directory. These helpers use the saved Docker endpoint and refuse to start an incomplete setup or a project that already has resources. If startup partially succeeded, keep the files and credentials and inspect that project before any manual recovery.
+
+### Interactive setup from a source checkout
 
 ```bash
 ./init.sh
