@@ -44,9 +44,8 @@ function docker {
     if ($script:ExistingProject -and $args[2] -eq 'volume') { return 'synthetic-volume' }
 }
 
-# Use the job's scratch drive rather than a possibly redirected profile TEMP.
-$fixtureRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
-$temp = Join-Path $fixtureRoot ('nexus-deployment-test-' + [Guid]::NewGuid().ToString('n'))
+# The Actions scratch drive is not necessarily owned by a trusted principal.
+$temp = Join-Path ([IO.Path]::GetTempPath()) ('nexus-deployment-test-' + [Guid]::NewGuid().ToString('n'))
 $env:ML_PACKAGED_INSTALL = '1'
 $script:NonInteractive = $true
 $script:DockerEndpoint = 'npipe:////./pipe/dockerDesktopLinuxEngine'

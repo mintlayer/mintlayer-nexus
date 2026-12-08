@@ -478,14 +478,16 @@ function Assert-TrustedInstallAncestors([string]$Path) {
         }
         $acl = Get-Acl -LiteralPath $parent.FullName
         $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-        if ($owner -notin $trusted) { throw 'Choose a directory whose parents are controlled by you or Windows.' }
+        if ($owner -notin $trusted) {
+            throw "Choose a directory whose parents are controlled by you or Windows. Untrusted owner on: $($parent.FullName)"
+        }
         $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
         foreach ($rule in $rules) {
             # Inherit-only entries cannot replace the directory being checked.
             if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted -and
                 -not ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
                 ($rule.FileSystemRights -band $dangerous)) {
-                throw 'The install location has parents that other accounts can modify. Choose a private directory.'
+                throw "The install location has parents that other accounts can modify. Choose a private directory. Check: $($parent.FullName)"
             }
         }
     }
