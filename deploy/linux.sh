@@ -422,14 +422,61 @@ def status_json(command, env, *args):
         return {}
 
 
+def tailnet_service_problem(command, env):
+    raw = probe(command, env, 'ps', '--all', '--format', 'json', 'tailscale')
+    try:
+        rows = json.loads(raw)
+    except ValueError:
+        try:
+            rows = [json.loads(line) for line in raw.splitlines()]
+        except ValueError:
+            rows = []
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list):
+        rows = []
+    service = next((row for row in rows if isinstance(row, dict) and row.get('Service') == 'tailscale'), {})
+    status = str(service.get('State') or '').lower()
+    # Inspect only this service. Never display raw logs, which can contain approval URLs.
+    logs = probe(command, env, 'logs', '--no-color', '--tail', '30', 'tailscale').decode(errors='replace').lower()
+    if 'not able to issue tls certs' in logs or 'https is not enabled' in logs:
+        return ('Tailscale cannot issue the Nexus certificate. In the Tailscale admin console, '
+                'open DNS and enable HTTPS Certificates.', None)
+    if 'failed to read serve config' in logs:
+        return ('Tailscale could not read its HTTPS configuration. Check that '
+                'tailscale/serve-config.json still exists in this Nexus installation. Do not reinstall Nexus.', None)
+    if status == 'restarting':
+        return 'The Tailscale service keeps restarting. Opening another approval link will not fix this.', 'restart'
+    if status in ('created', 'dead', 'exited'):
+        return 'The Tailscale service stopped before setup finished. Nexus and its files were left in place.', 'start'
+    if status == 'running':
+        return 'The Tailscale container is running but did not respond to a status check.', 'restart'
+    if not probe(['docker'], env, 'info', '--format', '{{.ServerVersion}}'):
+        return 'Docker is not responding. Start Docker, then check Tailscale again.', None
+    return 'Docker is running, but the Tailscale service did not start for this installation.', 'start'
+
+
+def restart_tailnet_service(command, env, action):
+    args = ('restart', '--no-deps', 'tailscale') if action == 'restart' else ('up', '-d', '--no-deps', 'tailscale')
+    try:
+        subprocess.run([*command, *args], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       check=True, timeout=45)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def wait_tailnet(command, env):
     print('Connecting Nexus to your private Tailscale network.', flush=True)
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     last_link = ''
+    last_message = ''
+    tried_recovery = False
     while True:
         deadline = time.monotonic() + (90 if interactive else 0)
-        last_message = ''
         unanswered = 0
+        recovery = None
+        question = 'Check the Tailscale service again?'
         while True:
             state = status_json(command, env, 'status', '--json', '--peers=false')
             mode = state.get('BackendState')
@@ -440,35 +487,60 @@ def wait_tailnet(command, env):
                 if url and is_listening(LOCAL_URL):
                     print(f'Private access is ready. Open {url} on a device connected to your Tailscale network.')
                     return True
-                message = ('Waiting for the Nexus web UI.' if url else
-                           'Tailscale is connected, but private HTTPS is not ready. Check MagicDNS and HTTPS in your tailnet.')
+                if url:
+                    message = 'Tailscale is connected. Waiting for the Nexus web UI to respond.'
+                    question = 'Check the Nexus web UI again?'
+                else:
+                    message = ('Tailscale sign-in is complete, but private HTTPS is not ready. '
+                               'Check MagicDNS and HTTPS Certificates under DNS in the Tailscale admin console.')
+                    question = 'Check private HTTPS again?'
             elif mode == 'NeedsMachineAuth':
-                message = 'Waiting for a tailnet admin to approve this Nexus device in the Tailscale admin console.'
+                message = ('Browser sign-in is complete. A tailnet admin must approve this Nexus device '
+                           'on the Machines page of the Tailscale admin console.')
+                question = 'Check whether the admin has approved the device?'
             elif mode == 'NeedsLogin':
-                if interactive:
-                    link = approval_url(state)
-                    if not link:
-                        logs = probe(command, env, 'logs', '--no-color', '--tail', '40', 'tailscale').decode(errors='replace')
-                        links = AUTH_LINK.findall(logs)
-                        link = links[-1] if links else None
-                    if link and link != last_link:
-                        print(f'Open this approval link in your browser: {link}', flush=True)
-                        print('Sign in and approve this Nexus device. Setup will continue here.', flush=True)
-                        last_link = link
-                message = 'Waiting for Tailscale browser approval.' if interactive else 'Browser approval requires an interactive terminal.'
+                if interactive and (link := approval_url(state)) and link != last_link:
+                    label = 'Approval link changed. Use this new link instead' if last_link else 'Open this approval link in your browser'
+                    print(f'{label}: {link}', flush=True)
+                    if not last_link:
+                        print('Sign in and approve this Nexus device. The installer checks for confirmation automatically.', flush=True)
+                    last_link = link
+                if not interactive:
+                    message = 'Browser approval requires an interactive terminal.'
+                elif last_link:
+                    message = 'Waiting for Tailscale to confirm browser approval of this Nexus device.'
+                    question = 'Tailscale has not confirmed browser approval. Check again for up to 90 seconds?'
+                else:
+                    message = 'Waiting for Tailscale to create a browser approval link.'
+                    question = 'Check again for a browser approval link?'
             else:
                 message = 'Waiting for the Tailscale service to respond.'
+                question = 'Check the Tailscale service again?'
             if message != last_message:
                 print(message, flush=True)
                 last_message = message
             if unanswered >= 4:
-                print('The Tailscale service did not answer. Check its container, then retry private access.')
+                problem, recovery = tailnet_service_problem(command, env)
+                print(problem, flush=True)
+                if recovery and not tried_recovery:
+                    action = 'Restart' if recovery == 'restart' else 'Start'
+                    question = f'{action} only the Tailscale service once (Nexus data stays untouched)?'
+                elif tried_recovery:
+                    print('The retry did not restore private access. The Nexus stack was left in place.', flush=True)
+                    return False
+                else:
+                    question = 'After resolving this, check the Tailscale service again?'
                 break
             if time.monotonic() >= deadline:
                 break
             time.sleep(3)
-        if not interactive or input('Keep waiting for private access? [y/N] ').strip().lower() not in ('y', 'yes'):
+        if not interactive or input(f'{question} [y/N] ').strip().lower() not in ('y', 'yes'):
             return False
+        if recovery:
+            tried_recovery = True
+            if not restart_tailnet_service(command, env, recovery):
+                print('Docker could not start the Tailscale service. No other services were changed.', flush=True)
+                return False
 
 
 def export_ca(cert):
@@ -526,9 +598,9 @@ def run_access(start=False):
         started.touch(exist_ok=False)
     try:
         if mode == 'tailscale' and wait_tailnet(command, env):
-            return
+            return True
         if mode == 'lan' and wait_lan(command, env, settings):
-            return
+            return True
         if mode in ('local', 'public'):
             domain = settings.get('DOMAIN', '')
             if mode == 'public' and not re.fullmatch(r'[A-Za-z0-9.-]+', domain):
@@ -538,12 +610,19 @@ def run_access(start=False):
                 if is_listening(url):
                     suffix = ' on this computer' if mode == 'local' else ''
                     print(f'Open {url}{suffix} to set up your wallet.')
-                    return
+                    return True
                 time.sleep(1)
     except (KeyboardInterrupt, EOFError):
         print('\nStopped waiting. Your deployment was kept.')
-    print('Services were left in place. Access has not been confirmed.')
-    print(f'Check again from any directory: python3 {shlex.quote(str(Path(__file__).resolve()))}')
+    path = shlex.quote(str(Path(__file__).resolve()))
+    if mode == 'tailscale':
+        print('Tailscale setup is paused. Nexus was not stopped or reinstalled.')
+        print(f'To resume Tailscale setup on this machine, paste: python3 {path}')
+        print('This checks your existing installation; it does not recreate your wallet or reset approval.')
+    else:
+        print('Services were left in place. Access has not been confirmed.')
+        print(f'Check again from any directory: python3 {path}')
+    return False
 
 
 if __name__ == '__main__':
@@ -554,7 +633,7 @@ if __name__ == '__main__':
         elif len(sys.argv) == 5 and sys.argv[1] == 'port':
             port_available(*sys.argv[2:])
         elif sys.argv[1:] in ([], ['--start']):
-            run_access(start=sys.argv[1:] == ['--start'])
+            sys.exit(0 if run_access(start=sys.argv[1:] == ['--start']) else 2)
         else:
             raise ValueError('Expected no arguments, --start, interfaces, or port ADDRESS NETWORK PORT.')
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1048,8 +1127,8 @@ COMPOSE_EOF
   if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
     {
       printf '#!/usr/bin/env bash\nset -euo pipefail\n'
-      declare -f die err assert_deployment_env is_local_docker_host docker_at assert_compatible_engine assert_new_compose_project start_fresh_project
-      printf 'RED=""; RESET=""\nstart_fresh_project "$(dirname -- "${BASH_SOURCE[0]}")"\n'
+      declare -f die err assert_deployment_env is_local_docker_host docker_at assert_compatible_engine assert_new_compose_project start_fresh_project report_access
+      printf 'RED=""; RESET=""\ndir="$(dirname -- "${BASH_SOURCE[0]}")"\nstart_fresh_project "$dir"\nreport_access "$dir" || [[ $? == 2 ]]\n'
     } > nexus-start.sh
     chmod 700 nexus-start.sh
   fi
@@ -1483,7 +1562,16 @@ start_fresh_project() (
     die 'Startup failed. Keep the deployment files and credentials. Retry this helper only if no resources were created; otherwise inspect the partial project before any manual recovery.'
   (set -o noclobber; : > .nexus-started)
   printf '%s\n' 'Services started.'
-  python3 .nexus-access.py || printf 'Recheck access after resolving the reported error: python3 %q\n' "$dir/.nexus-access.py"
+)
+
+report_access() (
+  cd -P -- "$1"
+  if python3 .nexus-access.py; then
+    return 0
+  elif [[ $? != 2 ]]; then
+    printf 'After resolving the reported error, resume access setup: python3 %q\n' "$(pwd -P)/.nexus-access.py"
+  fi
+  return 2
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2534,7 +2622,6 @@ else
 
   (set -o noclobber; : > .nexus-web-started)
   ok 'Services started.'
-  python3 .nexus-access.py || printf 'Recheck access after resolving the reported error: python3 %q\n' "$INSTALL_DIR/.nexus-access.py"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2581,6 +2668,11 @@ if [[ "${ML_PACKAGED_INSTALL:-}" != 1 && "$SETUP_FIREWALL" == "yes" ]]; then
 fi
 
 divider
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Report access before offering unrelated desktop or operational commands.
+# ─────────────────────────────────────────────────────────────────────────────
+if ! report_access "$INSTALL_DIR"; then exit 0; fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Desktop shortcut (Linux only, skip on headless servers)
