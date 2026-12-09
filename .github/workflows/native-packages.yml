@@ -114,6 +114,7 @@ jobs:
         run: |
           ./packaging/test-windows-docker.ps1
           ./packaging/test-windows-deployment.ps1
+          ./packaging/test-windows-access.ps1
           $version = (Get-Content app/package.json -Raw | ConvertFrom-Json).version
           if (Test-Path -LiteralPath 'packages/mintlayer-nexus-windows-x64-setup.exe') {
             ./packaging/smoke-guided-windows.ps1 -Version $version

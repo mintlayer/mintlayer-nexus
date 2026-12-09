@@ -20,7 +20,7 @@ class RenderInstallerTest(unittest.TestCase):
             path = Path(tmp)
             write_installers(path)
             self.assertEqual((path / 'linux.sh').read_bytes(), (path / 'mac.sh').read_bytes())
-            for script in path.iterdir():
+            for script in (path / 'linux.sh', path / 'mac.sh'):
                 self.assertTrue(script.stat().st_mode & 0o100)
                 subprocess.run(['bash', '-n', script], check=True)
 
@@ -44,6 +44,25 @@ class RenderInstallerTest(unittest.TestCase):
             self.assertIn('image: "${ML_WEB_GUI_IMAGE:-mintlayer/web-gui:latest}"', source)
             self.assertIn('  KUBO_SETUP_AVAILABLE=yes #', source)
             self.assertEqual((path / 'mac.sh').read_text(), source)
+
+    def test_windows_standalone_shares_optional_services_and_kubo_preview(self):
+        from render_installer import fragments, render_windows
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            write_installers(path, kubo_preview_tag='v1.0.0-rc6', kubo_core_version='1.4.1')
+            raw = (path / 'windows.ps1').read_bytes()
+            self.assertTrue(raw.startswith(b'\xef\xbb\xbf'))
+            self.assertNotIn(b'\n', raw.replace(b'\r\n', b''))
+            windows = raw.decode('utf-8-sig').replace('\r\n', '\n')
+            options = fragments(windows)
+            linux = fragments(render_linux())
+            for key in ('tailscale', 'tailscale-health', 'tailscale-serve', 'kubo', 'lan-caddy'):
+                self.assertEqual(options[key], linux[key])
+            self.assertNotIn('watchtower', options)
+            self.assertIn("$KuboPreviewTag = 'v1.0.0-rc6'", windows)
+            self.assertIn('ML_WEB_GUI_IMAGE=mintlayer/web-gui:1.0.0-rc6', windows)
+            self.assertIn('ML_NODE_DAEMON_IMAGE=mintlayer/node-daemon:1.4.1', windows)
+            self.assertIn("$KuboSetupAvailable = $false", render_windows())
 
     def test_rejects_invalid_or_disabled_preview(self):
         with tempfile.TemporaryDirectory() as tmp:

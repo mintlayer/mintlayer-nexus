@@ -32,19 +32,22 @@ class PackageStagingTests(unittest.TestCase):
             self.assertFalse((path / '.env').exists())
             self.assertTrue((path / 'windows.ps1').read_bytes().startswith(b'\xef\xbb\xbf#Requires'))
 
-    def test_tagged_linux_packages_use_the_matching_release_images(self):
+    def test_tagged_packages_use_the_matching_release_images(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
-            stage(path, '1.0.0-rc5', pin_linux_release=True)
-            source = (path / 'linux.sh').read_text()
-            self.assertIn('mintlayer/web-gui:1.0.0-rc5', source)
-            for image in DOCKERHUB_IMAGES[1:] + ('wallet-cli',):
-                self.assertIn(f'mintlayer/{image}:1.4.1', source)
-                self.assertNotIn(f'mintlayer/{image}:latest', source)
-            self.assertNotIn('mintlayer/web-gui:latest', source)
-            for image in SIDECAR_IMAGES:
-                self.assertIn(f'{REGISTRY}/{image}:latest', source)
-            self.assertIn('  KUBO_SETUP_AVAILABLE=yes #', source)
+            stage(path, '1.0.0-rc5', pin_release=True)
+            for name in ('linux.sh', 'windows.ps1'):
+                with self.subTest(name=name):
+                    source = (path / name).read_text(encoding='utf-8-sig')
+                    self.assertIn('mintlayer/web-gui:1.0.0-rc5', source)
+                    self.assertNotIn('mintlayer/web-gui:latest', source)
+                    for image in DOCKERHUB_IMAGES[1:] + ('wallet-cli',):
+                        self.assertIn(f'mintlayer/{image}:1.4.1', source)
+                        self.assertNotIn(f'mintlayer/{image}:latest', source)
+                    for image in SIDECAR_IMAGES:
+                        self.assertIn(f'{REGISTRY}/{image}:latest', source)
+            self.assertIn('  KUBO_SETUP_AVAILABLE=yes #', (path / 'linux.sh').read_text())
+            self.assertIn('$KuboSetupAvailable = $true #', (path / 'windows.ps1').read_text(encoding='utf-8-sig'))
 
     def test_portable_linux_reports_version_without_docker(self):
         with tempfile.TemporaryDirectory() as temp:
