@@ -100,17 +100,19 @@ jobs:
           password: ${{ secrets.DOCKER_TOKEN }}
 
       # Tags:
-      #   v1.2.3 tag   → mintlayer/web-gui:1.2.3, mintlayer/web-gui:1.2, mintlayer/web-gui:latest
-      #   any tag      → mintlayer/web-gui:sha-<short-sha>
+      #   v1.2.3 tag     → 1.2.3, 1.2, latest
+      #   v1.2.3-rc1 tag → 1.2.3-rc1 only (no stable aliases)
+      #   any tag        → sha-<short-sha>
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: mintlayer/web-gui
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
+            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
             type=sha,prefix=sha-,format=short
 
       - name: Build and push Docker image
@@ -144,6 +146,11 @@ jobs:
           name: native-packages
           path: native-packages
 
+      - name: Verify release files
+        run: |
+          (cd native-packages && sha256sum --check SHA256SUMS)
+          sha256sum mintlayer-gui.tar.gz >> native-packages/SHA256SUMS
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -152,6 +159,7 @@ jobs:
             native-packages/*
           fail_on_unmatched_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
           generate_release_notes: true
 
   deploy-pages:
