@@ -26,6 +26,8 @@ def render_linux(source=None):
     if source is None:
         source = SOURCE.read_text()
     shared = fragments((ROOT / 'docker-compose.yml').read_text())
+    shared['tailscale-serve'] = (ROOT / 'tailscale/serve-config.json').read_text()
+    shared['tailscale-enroll'] = (ROOT / 'tailscale/enroll.sh').read_text()
     embedded = fragments(source)
     unknown = embedded.keys() - shared.keys()
     if unknown:

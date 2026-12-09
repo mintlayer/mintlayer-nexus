@@ -466,6 +466,7 @@ services:
   # First start without TS_AUTHKEY prints a login URL in this container's
   # logs: docker compose logs -f tailscale
   # ─────────────────────────────────────────
+  # BEGIN installer:tailscale
   tailscale:
     image: "${TAILSCALE_IMAGE:-tailscale/tailscale:stable}"
     hostname: "${TAILSCALE_HOSTNAME:-nexus}"
@@ -489,7 +490,7 @@ services:
       # Never adopt tailnet DNS settings: compose service names (web-gui,
       # wallet-rpc-daemon, ...) must keep resolving via Docker's DNS.
       TS_ACCEPT_DNS: "false"
-      TS_USERSPACE: "false"
+      TS_USERSPACE: "${NEXUS_TS_USERSPACE:-false}"
       # Serves the GUI on the tailnet at ${TS_CERT_DOMAIN}:443 - see
       # ./tailscale/serve-config.json.
       TS_SERVE_CONFIG: "/config/serve-config.json"
@@ -499,10 +500,12 @@ services:
     volumes:
       - "tailscale-state:/state"
       - "./tailscale:/config:ro"
+  # END installer:tailscale
     devices:
       - "/dev/net/tun:/dev/net/tun"
     cap_add:
       - NET_ADMIN
+  # BEGIN installer:tailscale-health
     healthcheck:
       # --json exits 0 whenever tailscaled answers, including NeedsLogin;
       # plain status exits 1 ("Logged out.") and would mark the sidecar
@@ -512,9 +515,9 @@ services:
       timeout: "10s"
       retries: "5"
       start_period: "30s"
-    profiles:
-      - tailscale
+    profiles: [tailscale]
     restart: unless-stopped
+  # END installer:tailscale-health
 
 volumes:
   postgres-data:
@@ -522,4 +525,6 @@ volumes:
   caddy-config:
   ca-public:
   feature-requests:
+  # BEGIN installer:tailscale-state
   tailscale-state:
+  # END installer:tailscale-state
