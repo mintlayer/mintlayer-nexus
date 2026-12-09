@@ -5,7 +5,7 @@ on:
     branches: ["**"] # run tests on feature branches too, not just at PR time
     tags: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [main, 'installer/**']
 
 jobs:
   test:
@@ -126,11 +126,8 @@ jobs:
 
       - name: Package deploy files
         run: |
-          mkdir mintlayer-gui
-          cp deploy/linux.sh           mintlayer-gui/
-          cp deploy/mac.sh             mintlayer-gui/
+          python3 packaging/render_installer.py mintlayer-gui
           cp deploy/docker-compose.yml mintlayer-gui/
-          chmod +x mintlayer-gui/linux.sh mintlayer-gui/mac.sh
           tar czf mintlayer-gui.tar.gz mintlayer-gui/
 
       - name: Upload artifact
@@ -177,12 +174,11 @@ jobs:
           cp deploy/index.html _site/
           cp deploy/CNAME      _site/
           # Installers + agent prompt
-          cp deploy/linux.sh         _site/linux.sh
-          cp deploy/mac.sh           _site/mac.sh
+          python3 packaging/render_installer.py _site
           # Windows PowerShell 5.1 needs a BOM when running a downloaded file.
           python3 -c "from pathlib import Path; Path('_site/windows.ps1').write_text(Path('deploy/windows.ps1').read_text(encoding='utf-8-sig'), encoding='utf-8-sig', newline='\r\n')"
           cp deploy/agent-prompt.txt _site/agent-prompt.txt
-          chmod +x _site/linux.sh _site/mac.sh _site/windows.ps1
+          chmod +x _site/windows.ps1
           # Favicons (same files as www.mintlayer.org)
           cp deploy/favicon.ico          _site/favicon.ico
           cp deploy/favicon.svg          _site/favicon.svg
