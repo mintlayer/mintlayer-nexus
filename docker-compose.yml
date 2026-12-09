@@ -15,19 +15,25 @@ x-node-rpc-env: &node-rpc-env
   ML_TESTNET_NODE_RPC_USERNAME: "${NODE_RPC_USERNAME}"
   ML_TESTNET_NODE_RPC_PASSWORD: "${NODE_RPC_PASSWORD}"
 
+# BEGIN installer:watchtower-targets
+x-watchtower-targets: &watchtower-targets
+  com.centurylinklabs.watchtower.enable: "${NEXUS_WATCHTOWER_ENABLED:-false}"
+  com.centurylinklabs.watchtower.monitor-only: "true"
+  com.centurylinklabs.watchtower.scope: "nexus-${COMPOSE_PROJECT_NAME}"
+# END installer:watchtower-targets
+
 services:
   # ─────────────────────────────────────────
   # Core: Mintlayer full node
   # ─────────────────────────────────────────
   node-daemon:
     <<: *common
-    # Images update via Watchtower (opt-in, profile "watchtower") or manual pulls.
+    # Watchtower can check for updates; apply updates manually.
     # For strict supply-chain pinning, set ML_*_IMAGE env overrides to a
     # digest-pinned ref, e.g. ML_NODE_DAEMON_IMAGE=mintlayer/node-daemon@sha256:<digest>.
     image: "${ML_NODE_DAEMON_IMAGE:-ghcr.io/mintlayer/web-gui/node-daemon:latest}"
     command: "node-daemon ${NETWORK:-mainnet}"
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
+    labels: *watchtower-targets
     environment:
       <<: [*common-env, *node-rpc-env]
       RUST_LOG: "${RUST_LOG:-info}"
@@ -47,8 +53,6 @@ services:
     <<: *common
     image: "${ML_WALLET_RPC_DAEMON_IMAGE:-ghcr.io/mintlayer/web-gui/wallet-rpc-daemon:latest}"
     command: "${WALLET_RPC_CMD:-wallet-rpc-daemon mainnet}"
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
     depends_on:
       - node-daemon
     environment:
@@ -252,25 +256,29 @@ services:
     restart: unless-stopped
 
   # ─────────────────────────────────────────
-  # Optional: Watchtower - auto-update Mintlayer images  (profile: watchtower)
-  # Checks Docker Hub daily at 04:00 and restarts any container whose image
-  # has changed. The web-gui (locally built) is intentionally excluded.
-  # Start with: docker compose --profile watchtower up -d
+  # Optional: Watchtower - monitor Mintlayer node and indexer images.
   # ─────────────────────────────────────────
+  # BEGIN installer:watchtower
   watchtower:
-    image: containrrr/watchtower
+    image: ghcr.io/nicholas-fedor/watchtower:1.25.0@sha256:319ead263bd498962c50c15fa7ba829cbbda002ca59a059847e72b3668c7f907
+    networks: [watchtower-egress]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    command: >
-      --schedule "0 0 4 * * *"
-      --cleanup
-      --label-enable
-    environment:
-      WATCHTOWER_NOTIFICATIONS: shoutrrr
-      WATCHTOWER_NOTIFICATION_URL: "${WATCHTOWER_NOTIFICATION_URL:-}"
-    profiles:
-      - watchtower
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command:
+      - --monitor-only
+      - --label-enable
+      - --enable-lifecycle-hooks=false
+      - --scope=nexus-${COMPOSE_PROJECT_NAME}
+      - --interval=86400
+    labels:
+      com.centurylinklabs.watchtower.scope: "nexus-${COMPOSE_PROJECT_NAME}"
+      com.centurylinklabs.watchtower.enable: "false"
+    profiles: [watchtower]
     restart: unless-stopped
+  # END installer:watchtower
 
   # ─────────────────────────────────────────
   # Optional services enabler - lets the Settings page start/stop the bitcoin
@@ -347,8 +355,7 @@ services:
     # The daemon runtime image has no baked-in CMD; the entrypoint (gosu
     # wrapper) needs the binary path as its argument.
     command: "/usr/bin/api-blockchain-scanner-daemon"
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
+    labels: *watchtower-targets
     depends_on:
       - node-daemon
       - postgres
@@ -371,8 +378,7 @@ services:
     image: "${ML_API_WEB_SERVER_IMAGE:-ghcr.io/mintlayer/web-gui/api-web-server:latest}"
     # No baked-in CMD in the runtime image - pass the binary explicitly.
     command: "/usr/bin/api-web-server"
-    labels:
-      com.centurylinklabs.watchtower.enable: "true"
+    labels: *watchtower-targets
     depends_on:
       - postgres
       - node-daemon
@@ -545,6 +551,9 @@ networks:
     internal: true
   ipfs-egress:
 # END installer:kubo-networks
+  # BEGIN installer:watchtower-network
+  watchtower-egress:
+  # END installer:watchtower-network
 
 volumes:
   # BEGIN installer:kubo-state
