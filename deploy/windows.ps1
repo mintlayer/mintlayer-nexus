@@ -314,22 +314,77 @@ function Invoke-EnsureWsl2 {
     if ($vmp -and $vmp.State -ne 'Enabled') { $needEnable += 'VirtualMachinePlatform' }
     if ($wsl -and $wsl.State -ne 'Enabled') { $needEnable += 'Microsoft-Windows-Subsystem-Linux' }
 
-    if ($needEnable.Count -gt 0) {
+    $wslExe = Join-Path $env:WINDIR 'System32\wsl.exe'
+    $wslReady = $false
+    if ($needEnable.Count -eq 0 -and (Test-Path -LiteralPath $wslExe)) {
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & $wslExe --version 1>$null 2>$null
+        $verOk = ($LASTEXITCODE -eq 0)
+        $statusOut = (& $wslExe --status 2>$null) -join "`n"
+        $statusOk = ($LASTEXITCODE -eq 0) -and (($statusOut -replace '\x00', '') -notmatch 'unable to start|not installed|not enabled')
+        $ErrorActionPreference = $prevPref
+        $wslReady = $verOk -and $statusOk
+    }
+
+    if ($needEnable.Count -gt 0 -or -not $wslReady) {
         if ($script:NonInteractive) {
-            Die-ML "Required Windows features are not enabled: $($needEnable -join ', '). Enable them via 'Turn Windows features on or off' (Virtual Machine Platform + Windows Subsystem for Linux), reboot, then re-run."
+            Die-ML "WSL 2 is not ready ($($needEnable -join ', ')). Run 'wsl --install --no-distribution' in an Administrator PowerShell, reboot, then re-run."
         }
-        Warn-ML "Required Windows features are not enabled: $($needEnable -join ', ')"
+        if ($needEnable.Count -gt 0) {
+            Warn-ML "Required Windows features are not enabled: $($needEnable -join ', ')"
+        } else {
+            Warn-ML "WSL 2 is not installed or needs a reboot to finish setup."
+        }
         Hint-ML "Docker Desktop requires WSL2 (Virtual Machine Platform + WSL)."
         Write-Host ""
-        $enable = Confirm-ML 'Enable these features now? (Administrator required; a reboot will be needed)' 'N' -Explicit
+        $enable = Confirm-ML 'Install/enable WSL 2 now? (Administrator required; a reboot may be needed)' 'N' -Explicit
         if ($enable -eq 'yes') {
             foreach ($f in $needEnable) {
-                Enable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart | Out-Null
+                Enable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart -WarningAction SilentlyContinue | Out-Null
             }
-            Ok-ML "Features enabled. Please reboot, then re-run this script."
-            Exit-ML 0
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            & $wslExe --install --no-distribution --web-download 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                & $wslExe --install --no-distribution 2>$null | Out-Null
+            }
+            & $wslExe --version 1>$null 2>$null
+            $wslInstalled = ($LASTEXITCODE -eq 0)
+            $ErrorActionPreference = $prevPref
+            if (-not $wslInstalled) {
+                Step-ML 'Installing WSL 2 package from Microsoft'
+                $wslTemp = Join-Path ([IO.Path]::GetTempPath()) "nexus-wsl-$([Guid]::NewGuid())"
+                New-Item -ItemType Directory -Path $wslTemp -Force | Out-Null
+                $wslMsi = Join-Path $wslTemp 'wsl.3.0.5.0.x64.msi'
+                try {
+                    $prevProgress = $ProgressPreference
+                    $ProgressPreference = 'SilentlyContinue'
+                    try {
+                        Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/microsoft/WSL/releases/download/3.0.5/wsl.3.0.5.0.x64.msi' -OutFile $wslMsi -TimeoutSec 300
+                    } finally {
+                        $ProgressPreference = $prevProgress
+                    }
+                    $sig = Get-AuthenticodeSignature -LiteralPath $wslMsi
+                    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*Microsoft*') {
+                        Die-ML 'Downloaded WSL installer failed Microsoft signature verification.'
+                    }
+                    $wslProc = Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i', "`"$wslMsi`"", '/quiet', '/norestart' -Wait -PassThru
+                    if ($wslProc.ExitCode -notin @(0, 3010)) {
+                        Die-ML "WSL 2 installer exited with code $($wslProc.ExitCode)."
+                    }
+                } finally {
+                    Remove-Item -LiteralPath $wslTemp -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            if ($needEnable.Count -gt 0) {
+                Ok-ML "WSL 2 configured. Please reboot, then re-run this script."
+                Exit-ML 0
+            }
+            Ok-ML "WSL 2 is ready."
+            return
         }
-        Die-ML "Cannot install Docker Desktop without these features. Enable them in Windows Features and reboot."
+        Die-ML "Cannot install Docker Desktop without WSL 2. Run 'wsl --install --no-distribution' as Administrator and reboot."
     }
 }
 
@@ -351,20 +406,51 @@ function Invoke-CheckPrereqs {
         Warn-ML "Docker Desktop is not installed."
         Write-Host "${CYAN}│${RESET}"
         $winget = Get-Command winget -ErrorAction SilentlyContinue
-        if ($winget -and $script:IsAdmin) {
+        if ($script:IsAdmin) {
             Invoke-EnsureWsl2
-            $install = Confirm-ML 'Install Docker Desktop automatically via winget?' 'N' -Explicit
+            $install = Confirm-ML 'Install Docker Desktop automatically?' 'N' -Explicit
             if ($install -eq 'yes') {
                 Step-ML "Installing Docker Desktop"
-                winget install --id Docker.DockerDesktop --scope machine `
-                    --accept-source-agreements --accept-package-agreements
-                if ($LASTEXITCODE -ne 0) {
-                    Write-Host ""
-                    Err-ML "Docker Desktop installation failed (exit code $LASTEXITCODE)."
-                    Write-Host ""
-                    Hint-ML "Download and install manually, then re-run this script:"
-                    Hint-ML "  https://docs.docker.com/desktop/install/windows-install/"
-                    Exit-ML 1
+                $wingetOk = $false
+                if ($winget) {
+                    winget install --id Docker.DockerDesktop --scope machine --source winget `
+                        --accept-source-agreements --accept-package-agreements
+                    $wingetOk = ($LASTEXITCODE -eq 0)
+                    if (-not $wingetOk) {
+                        Warn-ML "winget failed (exit code $LASTEXITCODE); falling back to direct Docker Desktop installer..."
+                    }
+                } else {
+                    Hint-ML "winget is not available; using verified direct Docker Desktop installer..."
+                }
+                if (-not $wingetOk) {
+                    $ddTemp = Join-Path ([IO.Path]::GetTempPath()) "nexus-docker-$([Guid]::NewGuid())"
+                    New-Item -ItemType Directory -Path $ddTemp -Force | Out-Null
+                    $ddInstaller = Join-Path $ddTemp 'Docker Desktop Installer.exe'
+                    try {
+                        $prevProgress = $ProgressPreference
+                        $ProgressPreference = 'SilentlyContinue'
+                        try {
+                            Invoke-WebRequest -UseBasicParsing -Uri 'https://desktop.docker.com/win/main/amd64/247973/Docker%20Desktop%20Installer.exe' -OutFile $ddInstaller -TimeoutSec 600
+                        } finally {
+                            $ProgressPreference = $prevProgress
+                        }
+                        $ddExpected = '2316010B90643B9B762B57BB3B1711994A1B508478513D24CB63D6B24A9E2862'
+                        if ((Get-FileHash -LiteralPath $ddInstaller -Algorithm SHA256).Hash -ne $ddExpected -or
+                            (Get-AuthenticodeSignature -LiteralPath $ddInstaller).Status -ne 'Valid') {
+                            Die-ML 'Downloaded Docker Desktop installer failed verification.'
+                        }
+                        $ddProc = Start-Process -FilePath $ddInstaller -ArgumentList 'install', '--quiet', '--accept-license', '--backend=wsl-2' -Wait -PassThru
+                        if ($ddProc.ExitCode -notin @(0, 3010)) {
+                            Write-Host ""
+                            Err-ML "Docker Desktop installation failed (exit code $($ddProc.ExitCode))."
+                            Write-Host ""
+                            Hint-ML "Download and install manually, then re-run this script:"
+                            Hint-ML "  https://docs.docker.com/desktop/install/windows-install/"
+                            Exit-ML 1
+                        }
+                    } finally {
+                        Remove-Item -LiteralPath $ddTemp -Recurse -Force -ErrorAction SilentlyContinue
+                    }
                 }
                 Write-Host ""
                 Ok-ML "Docker Desktop installed. Please:"
@@ -374,11 +460,9 @@ function Invoke-CheckPrereqs {
                 Hint-ML "4. Re-run this script"
                 Exit-ML 0
             }
-        } elseif ($winget -and -not $script:IsAdmin) {
-            Hint-ML "Automatic installation via winget requires an Administrator PowerShell."
-            Hint-ML "Re-run as Administrator, or install manually:"
         } else {
-            Hint-ML "winget is not available - install manually:"
+            Hint-ML "Automatic installation requires an Administrator PowerShell."
+            Hint-ML "Re-run as Administrator, or install manually:"
         }
         Err-ML "Docker Desktop is required."
         Write-Host "  Download: https://docs.docker.com/desktop/install/windows-install/" -ForegroundColor Cyan
@@ -954,6 +1038,7 @@ function Get-NexusLanSubnet([string]$Address, [int]$Prefix) {
 
 function Get-NexusLanAddresses {
     foreach ($entry in Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred -ErrorAction Stop) {
+        if ($entry.InterfaceAlias -match '^vEthernet\s*\((WSL|Default Switch)') { continue }
         $subnet = Get-NexusLanSubnet $entry.IPAddress $entry.PrefixLength
         if ($subnet) {
             [pscustomobject]@{ IP = $entry.IPAddress; Subnet = $subnet; Adapter = $entry.InterfaceAlias }
@@ -2137,8 +2222,9 @@ if (-not $script:NonInteractive -and $AccessMode -eq 'local') {
 Divider-ML
 if ($script:NonInteractive) {
     Hint-ML 'Hand the web UI password and mintlayer-totp.txt to the operator.'
-} else {
-    Hint-ML 'You can close this window with Enter after opening Nexus or saving the resume command.'
 }
 Show-NexusAccess $script:InstallDir (-not $script:NonInteractive)
+if (-not $script:NonInteractive) {
+    Hint-ML 'You can close this window with Enter after opening Nexus or saving the resume command.'
+}
 Exit-ML 0 -QuietPause
