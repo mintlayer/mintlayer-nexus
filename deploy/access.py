@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Discover LAN addresses and report readiness for a saved Nexus deployment."""
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+PRIVATE_NETWORKS = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
+VIRTUAL_INTERFACE = re.compile(r'^(?:lo$|docker|br-|veth|tailscale|tun|tap|utun|wg|virbr|podman|cni|flannel|zt)')
+AUTH_LINK = re.compile(r'https://login\.tailscale\.com/a/[A-Za-z0-9]+')
+TAILNET_HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net')
+LOCAL_URL = 'http://localhost:4321/setup'
+
+
+def private_lan(interface):
+    return interface.version == 4 and any(interface.network.subnet_of(block) for block in PRIVATE_NETWORKS)
+
+
+def candidate(rows, name, address, prefix):
+    if not re.fullmatch(r'[A-Za-z0-9_.:@-]+', name) or VIRTUAL_INTERFACE.match(name):
+        return
+    try:
+        interface = ipaddress.IPv4Interface(f'{address}/{prefix}')
+    except ValueError:
+        return
+    if private_lan(interface):
+        rows.append((name, str(interface.ip), str(interface.network)))
+
+
+def linux_addresses(interfaces):
+    rows = []
+    for interface in interfaces:
+        if 'UP' not in interface.get('flags', []) or 'POINTOPOINT' in interface['flags']:
+            continue
+        for address in interface.get('addr_info', []):
+            candidate(rows, interface['ifname'], address.get('local'), address.get('prefixlen'))
+    return rows
+
+
+def mac_addresses(ifconfig):
+    rows, name = [], ''
+    for line in ifconfig.splitlines():
+        if line and not line.startswith((' ', '\t')):
+            heading = re.match(r'([^:]+): flags=[^<]*<([^>]+)>', line)
+            flags = heading[2].split(',') if heading else []
+            name = heading[1] if 'UP' in flags and 'POINTOPOINT' not in flags else ''
+        elif name and (inet := re.match(r'\s+inet ([0-9.]+) netmask (0x[0-9a-fA-F]{8})\b', line)):
+            candidate(rows, name, inet[1], ipaddress.IPv4Address(int(inet[2], 16)))
+    return rows
+
+
+def discover():
+    if platform.system() == 'Darwin':
+        return mac_addresses(subprocess.check_output(['/sbin/ifconfig'], text=True, timeout=4))
+    return linux_addresses(json.loads(subprocess.check_output(['ip', '-j', '-4', 'address', 'show'], timeout=4)))
+
+
+def assert_lan(address, network, port):
+    interface = ipaddress.IPv4Interface(f'{address}/{ipaddress.IPv4Network(network).prefixlen}')
+    if not private_lan(interface) or str(interface.network) != network or not 1024 <= int(port) <= 65535:
+        raise ValueError('Use a private IPv4 address and an HTTPS port from 1024 to 65535.')
+
+
+def port_available(address, network, port):
+    assert_lan(address, network, port)
+    if not any(row[1:] == (address, network) for row in discover()):
+        raise ValueError('That IP and network are no longer assigned to this computer.')
+    with socket.socket() as probe:
+        try:
+            probe.bind((address, int(port)))
+        except OSError:
+            raise ValueError('That address or port is in use. Choose an available port.') from None
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kw):
+        return None
+
+
+def is_listening(url, context=None):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
+                                         urllib.request.HTTPSHandler(context=context))
+    try:
+        with opener.open(url, timeout=2) as response:
+            return 200 <= response.status < 400
+    except urllib.error.HTTPError as error:
+        return 300 <= error.code < 400
+    except (OSError, ValueError):
+        return False
+
+
+def tailnet_url(state, serve):
+    if state.get('BackendState') != 'Running':
+        return None
+    name = ((state.get('Self') or {}).get('DNSName') or '').rstrip('.')
+    if not TAILNET_HOST.fullmatch(name) or any((serve.get('AllowFunnel') or {}).values()):
+        return None
+    listeners = serve.get('TCP') or {}
+    web = (serve.get('Web') or {}).get(f'{name}:443') or {}
+    handler = (web.get('Handlers') or {}).get('/') or {}
+    if listeners.get('443', {}).get('HTTPS') is True and handler.get('Proxy', '').rstrip('/') == 'http://web-gui:4321':
+        return f'https://{name}/setup'
+    return None
+
+
+def approval_url(state):
+    url = state.get('AuthURL') or ''
+    return url if isinstance(url, str) and AUTH_LINK.fullmatch(url) else None
+
+
+def saved_settings():
+    keys = {'NEXUS_ACCESS_MODE', 'NEXUS_LAN_IP', 'NEXUS_LAN_CIDR', 'NEXUS_LAN_PORT', 'DOMAIN'}
+    return dict((key, value) for line in Path('.env').read_text().splitlines()
+                for key, sep, value in [line.partition('=')] if sep and key in keys)
+
+
+def compose_command():
+    env = {k: v for k, v in os.environ.items() if not k.startswith('COMPOSE_')}
+    saved_host = Path('.nexus-docker-host')
+    if saved_host.is_file():
+        endpoint = saved_host.read_text().strip()
+        if not re.fullmatch(r'unix:///[^\x00\r\n]+', endpoint):
+            raise ValueError('The saved Docker endpoint is not a local socket.')
+        env.pop('DOCKER_CONTEXT', None)
+        env['DOCKER_HOST'] = endpoint
+    # Make saved settings win over the shell, including when resuming.
+    compose_file = Path('docker-compose.yml').read_text()
+    for name in re.findall(r'\$\{([A-Za-z_]\w*)', compose_file):
+        env.pop(name, None)
+    command = ['docker', 'compose', '--env-file', '.env', '-f', 'docker-compose.yml']
+    return command, env
+
+
+def probe(command, env, *args):
+    try:
+        return subprocess.check_output([*command, *args], env=env, stderr=subprocess.DEVNULL, timeout=4)
+    except (OSError, subprocess.SubprocessError):
+        return b''
+
+
+def status_json(command, env, *args):
+    try:
+        data = json.loads(probe(command, env, 'exec', '-T', 'tailscale', 'tailscale', *args))
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def wait_tailnet(command, env):
+    print('Connecting Nexus to your private Tailscale network.', flush=True)
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    last_link = ''
+    while True:
+        deadline = time.monotonic() + (90 if interactive else 0)
+        last_message = ''
+        unanswered = 0
+        while True:
+            state = status_json(command, env, 'status', '--json', '--peers=false')
+            mode = state.get('BackendState')
+            unanswered = 0 if mode else unanswered + 1
+            if mode == 'Running':
+                serve = status_json(command, env, 'serve', 'status', '--json')
+                url = tailnet_url(state, serve)
+                if url and is_listening(LOCAL_URL):
+                    print(f'Private access is ready. Open {url} on a device connected to your Tailscale network.')
+                    return True
+                message = ('Waiting for the Nexus web UI.' if url else
+                           'Tailscale is connected, but private HTTPS is not ready. Check MagicDNS and HTTPS in your tailnet.')
+            elif mode == 'NeedsMachineAuth':
+                message = 'Waiting for a tailnet admin to approve this Nexus device in the Tailscale admin console.'
+            elif mode == 'NeedsLogin':
+                if interactive:
+                    link = approval_url(state)
+                    if not link:
+                        logs = probe(command, env, 'logs', '--no-color', '--tail', '40', 'tailscale').decode(errors='replace')
+                        links = AUTH_LINK.findall(logs)
+                        link = links[-1] if links else None
+                    if link and link != last_link:
+                        print(f'Open this approval link in your browser: {link}', flush=True)
+                        print('Sign in and approve this Nexus device. Setup will continue here.', flush=True)
+                        last_link = link
+                message = 'Waiting for Tailscale browser approval.' if interactive else 'Browser approval requires an interactive terminal.'
+            else:
+                message = 'Waiting for the Tailscale service to respond.'
+            if message != last_message:
+                print(message, flush=True)
+                last_message = message
+            if unanswered >= 4:
+                print('The Tailscale service did not answer. Check its container, then retry private access.')
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(3)
+        if not interactive or input('Keep waiting for private access? [y/N] ').strip().lower() not in ('y', 'yes'):
+            return False
+
+
+def export_ca(cert):
+    path = Path('nexus-lan-ca.crt')
+    if path.is_symlink():
+        raise ValueError('The certificate export path is a symlink.')
+    try:
+        with path.open('xb') as target:
+            target.write(cert)
+    except FileExistsError:
+        if not path.is_file() or path.read_bytes() != cert:
+            raise ValueError('The saved certificate differs from the configured gateway. Do not trust it until verified.') from None
+    return path.resolve()
+
+
+def wait_lan(command, env, settings):
+    address, network, port = (settings.get(f'NEXUS_LAN_{name}', '') for name in ('IP', 'CIDR', 'PORT'))
+    assert_lan(address, network, port)
+    if not any(row[1:] == (address, network) for row in discover()):
+        raise ValueError('The saved LAN IP is no longer assigned to this computer. Restore that address or reconfigure LAN access.')
+    url = f'https://{address}:{port}/setup'
+    print('Preparing the local HTTPS certificate…', flush=True)
+    # Do not connect without verification or copy Caddy's private keys.
+    for _ in range(8 if sys.stdout.isatty() else 1):
+        cert = probe(command, env, 'exec', '-T', 'lan-gateway', 'cat', '/data/caddy/pki/authorities/local/root.crt')
+        if cert:
+            pem = cert.decode('ascii')
+            context = ssl.create_default_context(cadata=pem)
+            if is_listening(url, context):
+                path = export_ca(cert)
+                fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+                print(f'Local network access is ready. Open {url} from a device on {network}.')
+                print(f'First, copy and trust this certificate on that device: {path}')
+                print('Check its SHA-256 fingerprint against this terminal before trusting it:')
+                print(':'.join(fingerprint[i:i + 2].upper() for i in range(0, len(fingerprint), 2)))
+                print('Then sign in with your password and authenticator code. Do not bypass certificate warnings.')
+                return True
+        time.sleep(1)
+    print('Local HTTPS is not ready. Check the selected LAN address, port, and the local HTTPS service.')
+    return False
+
+
+def run_access(start=False):
+    os.chdir(Path(__file__).resolve().parent)
+    command, env = compose_command()
+    settings = saved_settings()
+    mode = settings.get('NEXUS_ACCESS_MODE', 'local')
+    started = Path('.nexus-web-started')
+    if start and not started.exists():
+        if Path('nexus-start.sh').exists():
+            raise ValueError('Use the packaged nexus-start.sh to start services safely.')
+        if mode == 'lan':
+            port_available(*(settings.get(f'NEXUS_LAN_{name}', '') for name in ('IP', 'CIDR', 'PORT')))
+        subprocess.run([*command, 'up', '-d'], env=env, check=True)
+        started.touch(exist_ok=False)
+    try:
+        if mode == 'tailscale' and wait_tailnet(command, env):
+            return
+        if mode == 'lan' and wait_lan(command, env, settings):
+            return
+        if mode in ('local', 'public'):
+            domain = settings.get('DOMAIN', '')
+            if mode == 'public' and not re.fullmatch(r'[A-Za-z0-9.-]+', domain):
+                raise ValueError('The saved public HTTPS name is invalid.')
+            url = LOCAL_URL if mode == 'local' else f'https://{domain}/setup'
+            for _ in range(8 if sys.stdout.isatty() else 1):
+                if is_listening(url):
+                    suffix = ' on this computer' if mode == 'local' else ''
+                    print(f'Open {url}{suffix} to set up your wallet.')
+                    return
+                time.sleep(1)
+    except (KeyboardInterrupt, EOFError):
+        print('\nStopped waiting. Your deployment was kept.')
+    print('Services were left in place. Access has not been confirmed.')
+    print(f'Check again from any directory: python3 {shlex.quote(str(Path(__file__).resolve()))}')
+
+
+if __name__ == '__main__':
+    try:
+        if sys.argv[1:] == ['interfaces']:
+            for row in discover():
+                print(' '.join(row))
+        elif len(sys.argv) == 5 and sys.argv[1] == 'port':
+            port_available(*sys.argv[2:])
+        elif sys.argv[1:] in ([], ['--start']):
+            run_access(start=sys.argv[1:] == ['--start'])
+        else:
+            raise ValueError('Expected no arguments, --start, interfaces, or port ADDRESS NETWORK PORT.')
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'Access check stopped: {error}', file=sys.stderr)
+        sys.exit(1)

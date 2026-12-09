@@ -15,6 +15,7 @@
 }
 
 {$WEB_GUI_HOST} {
+	# Standalone LAN installer source-network filter
 	# Overwrite (not append) X-Forwarded-For: the app trusts the first entry
 	# when TRUST_PROXY=true, so an appended attacker-controlled chain would
 	# defeat per-IP login rate limiting. Overwriting keeps it honest.

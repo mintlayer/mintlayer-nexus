@@ -48,7 +48,7 @@ exit 91''',
             ):
                 with self.subTest(folder=folder):
                     answers = [folder, '2', 'y', 'synthetic-test-password', 'synthetic-test-password',
-                               'y', 'n', 'n', 'n', 'y', *selection, 'n', 'y', 'y' if folder == 'accept' else 'n']
+                               'y', '1', 'n', 'y', *selection, 'n', 'y', 'y' if folder == 'accept' else 'n']
                     result = subprocess.run(['bash', root / 'download/mac.sh'], cwd=root, env=env,
                                             input='\n'.join(answers) + '\n', capture_output=True, text=True, timeout=20)
                     self.assertEqual(result.returncode, 0, result.stderr)

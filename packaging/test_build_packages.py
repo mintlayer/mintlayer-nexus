@@ -133,8 +133,9 @@ exit 1
 
             def run(directory, proceed, start='y', tailscale='n', kubo=False, **overrides):
                 ipfs = ['y', '3', 'y'] if kubo else ['n']
+                access = '3' if tailscale == 'y' else '1'
                 answers = [directory, '2', 'y', 'synthetic-test-password', 'synthetic-test-password',
-                           'y', 'n', tailscale, 'n', *ipfs, 'n', 'n', proceed, start, 'n']
+                           'y', access, 'n', *ipfs, 'n', 'n', proceed, start, 'n']
                 return subprocess.run(
                     [str(path / 'mintlayer-nexus'), 'setup'], input='\n'.join(answers) + '\n',
                     cwd=path, env={**env, **overrides}, capture_output=True, text=True, timeout=20)
