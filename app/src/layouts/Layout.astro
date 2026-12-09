@@ -11,9 +11,10 @@ import { getPref } from '@/lib/prefs-db';
 export interface Props {
   title?: string;
   activeNav?: string;
+  syncOnly?: boolean;
 }
 
-const { title = 'Home', activeNav } = Astro.props;
+const { title = 'Home', activeNav, syncOnly = false } = Astro.props;
 const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
 // Single source for explorer links (read by lib/explorer-base.ts): the
 // ML_EXPLORER_URL override wins, else the network's public explorer - ''
@@ -38,7 +39,9 @@ import pkg from '../../package.json';
 const version = pkg.version;
 
 let enabledPlugins: PluginManifest[] = [];
-try { enabledPlugins = getEnabledPlugins(); } catch { /* DB may not exist yet */ }
+if (!syncOnly) {
+  try { enabledPlugins = getEnabledPlugins(); } catch { /* DB may not exist yet */ }
+}
 
 // Distribute plugins into their registered sections (default: apps)
 const pluginsBySection = {
@@ -91,11 +94,11 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   </head>
 
-  <body class="h-full text-gray-100 font-sans" data-network={network} data-explorer-base={explorerBase}>
+  <body class="h-full text-gray-100 font-sans" data-network={network} data-explorer-base={explorerBase} data-sync-only={syncOnly || undefined}>
     <ToastContainer client:load />
 
     <!-- ═══════════════════ SIDEBAR ═══════════════════ -->
-    <aside
+    {!syncOnly && <aside
       id="sidebar"
       class="fixed inset-y-0 left-0 z-40 flex flex-col bg-gray-900 border-r border-gray-800 -translate-x-full md:translate-x-0"
     >
@@ -280,7 +283,7 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
           <span class="nav-label">Sign out</span>
         </button>
       </div>
-    </aside>
+    </aside>}
 
     <!-- Restore sidebar + section collapse states before first paint -->
     <script is:inline>
@@ -306,10 +309,17 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
     </script>
 
     <!-- Mobile overlay backdrop -->
-    <div id="mobile-overlay" class="hidden fixed inset-0 z-30 bg-black/60 md:hidden"></div>
+    {!syncOnly && <div id="mobile-overlay" class="hidden fixed inset-0 z-30 bg-black/60 md:hidden"></div>}
 
-    <!-- Mobile top bar (only visible below md) -->
-    <header class="md:hidden fixed top-0 inset-x-0 z-30 h-12 bg-gray-900 border-b border-gray-800 flex items-center px-4 gap-3">
+    {syncOnly ? (
+      <header class="fixed top-0 inset-x-0 z-30 h-12 bg-gray-900 border-b border-gray-800 flex items-center justify-between px-4 gap-3">
+        <span class="text-mint-400 font-semibold text-sm">Mintlayer Nexus</span>
+        <div class="flex items-center gap-4 text-sm text-gray-300">
+          <a href="/management" class="hover:text-white">Settings</a>
+          <button id="signout-trigger" type="button" class="hover:text-white">Sign out</button>
+        </div>
+      </header>
+    ) : <header class="md:hidden fixed top-0 inset-x-0 z-30 h-12 bg-gray-900 border-b border-gray-800 flex items-center px-4 gap-3">
       <button
         id="mobile-menu-btn"
         aria-label="Open navigation"
@@ -320,12 +330,12 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
         </svg>
       </button>
       <span class="text-mint-400 font-semibold text-sm">Mintlayer Nexus</span>
-    </header>
+    </header>}
 
     <!-- ═══════════════════ CONTENT AREA ═══════════════════ -->
-    <div id="content-area" class="flex flex-col min-h-screen pt-12 md:pt-0">
+    <div id="content-area" class:list={['flex flex-col min-h-screen pt-12', !syncOnly && 'md:pt-0']}>
       <!-- Title strip: just the ⌘K shortcut hint, page content provides its own h1 -->
-      <div class="flex items-center justify-end px-4 sm:px-6 lg:px-8 pt-4 pb-2">
+      {!syncOnly && <div class="flex items-center justify-end px-4 sm:px-6 lg:px-8 pt-4 pb-2">
         <button
           id="open-palette-btn"
           aria-label="Open command palette"
@@ -333,7 +343,7 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
         >
           <kbd class="font-mono">Ctrl/⌘K</kbd>
         </button>
-      </div>
+      </div>}
 
       <!-- Page content -->
       <main class="flex-1 mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 py-8">
@@ -380,7 +390,7 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
     </div>
 
     <!-- Command palette React island -->
-    <CommandPalette items={navItems} client:load />
+    {!syncOnly && <CommandPalette items={navItems} client:load />}
 
     <style is:global>
       /* Sidebar expanded/collapsed widths */
@@ -431,6 +441,10 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
       #sidebar[data-collapsed] + * + * + #content-area,
       #sidebar[data-collapsed] ~ #content-area {
         margin-left: 4rem;
+      }
+
+      [data-sync-only] #content-area {
+        margin-left: 0;
       }
 
       /* Mobile: no margin, sidebar slides in via transform */

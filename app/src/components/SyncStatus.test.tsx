@@ -93,7 +93,7 @@ describe('SyncStatus - initial rendering (not yet synced)', () => {
   });
 });
 
-describe('SyncStatus - "All systems in sync" collapsed view', () => {
+describe('SyncStatus - "Mintlayer services in sync" collapsed view', () => {
   it('shows collapsed view when node and wallet are in sync (isSyncing=false, heights match)', () => {
     render(
       <SyncStatus
@@ -103,7 +103,7 @@ describe('SyncStatus - "All systems in sync" collapsed view', () => {
         indexerEnabled={false}
       />,
     );
-    expect(screen.getByText('All systems in sync')).toBeInTheDocument();
+    expect(screen.getByText('Mintlayer services in sync')).toBeInTheDocument();
   });
 
   it('shows expanded view when wallet is behind node', () => {
@@ -115,7 +115,7 @@ describe('SyncStatus - "All systems in sync" collapsed view', () => {
         indexerEnabled={false}
       />,
     );
-    expect(screen.queryByText('All systems in sync')).not.toBeInTheDocument();
+    expect(screen.queryByText('Mintlayer services in sync')).not.toBeInTheDocument();
     expect(screen.getByText('System Status')).toBeInTheDocument();
   });
 
@@ -128,7 +128,7 @@ describe('SyncStatus - "All systems in sync" collapsed view', () => {
         indexerEnabled={false}
       />,
     );
-    expect(screen.queryByText('All systems in sync')).not.toBeInTheDocument();
+    expect(screen.queryByText('Mintlayer services in sync')).not.toBeInTheDocument();
   });
 });
 

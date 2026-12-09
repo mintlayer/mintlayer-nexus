@@ -202,8 +202,8 @@ export async function createBitcoinWalletFromSeedWithRetry(
 // ── Status / sync ─────────────────────────────────────────────────────────────
 
 /** Node + wallet overview: reachability, sync state, balances. */
-export function getBitcoinStatus(): Promise<BitcoinStatus> {
-  return sidecarRequest<BitcoinStatus>('/status');
+export function getBitcoinStatus(options: { timeoutMs?: number } = {}): Promise<BitcoinStatus> {
+  return sidecarRequest<BitcoinStatus>('/status', options);
 }
 
 /** Ask the sidecar to sync the wallet against bitcoind (async on its side). */
