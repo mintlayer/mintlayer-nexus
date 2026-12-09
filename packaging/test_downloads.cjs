@@ -1,0 +1,48 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { detectDevice, recommendedPackage } = require('../deploy/downloads.js');
+
+function device(userAgent, platform = '', extra = {}, high = {}) {
+  return detectDevice({ userAgent, platform, ...extra }, high);
+}
+
+test('recommends standard distro packages only when the browser identifies the distro', () => {
+  for (const [distro, pkg] of [['Ubuntu', 'deb'], ['Debian', 'deb'], ['Fedora', 'rpm'], ['Linux Mint', 'deb'], ['Arch Linux', 'arch'], ['Manjaro', 'arch']]) {
+    const target = device(`Mozilla/5.0 (X11; ${distro}; Linux x86_64)`);
+    assert.equal(recommendedPackage('linux', target), pkg, distro);
+  }
+  assert.equal(recommendedPackage('linux', device('Mozilla/5.0 (X11; Linux x86_64)')), 'portable');
+  assert.equal(recommendedPackage('linux', device('Mozilla/5.0 (X11; Linux i686; Fedora)')), '');
+});
+
+test('avoids assuming unsupported platforms or matching the wrong target on override', () => {
+  for (const ua of ['Linux; Android', 'iPhone; Mac OS X', 'X11; CrOS x86_64', 'Windows Phone; Android']) {
+    assert.equal(device(ua, 'Linux').platform, '', ua);
+  }
+  assert.equal(device('Macintosh; Intel Mac OS X', 'MacIntel', { maxTouchPoints: 5 }).platform, '');
+  assert.equal(recommendedPackage('linux', device('Windows NT 10.0; Win64; x64')), 'portable');
+  assert.equal(recommendedPackage('windows', device('X11; Linux aarch64')), 'windows-zip');
+});
+
+test('prefers native client hints to legacy architecture strings, when available', () => {
+  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
+  assert.equal(recommendedPackage('windows', device(ua)), 'windows-zip');
+  assert.equal(recommendedPackage('windows', device(ua, '', {}, { architecture: 'arm', bitness: '64' })), '');
+  assert.equal(device(ua, '', {}, { architecture: 'x86', bitness: '64', wow64: true }).architecture, 'x64');
+  assert.equal(device('Macintosh; Intel Mac OS X', 'MacIntel').architecture, '');
+  assert.equal(device('Macintosh; Intel Mac OS X', 'MacIntel', {}, { architecture: 'arm', bitness: '64' }).architecture, 'arm64');
+});
+
+test('the shipped HTML has direct downloads and visible distro links without JavaScript', () => {
+  const html = readFileSync(require.resolve('../deploy/index.html'), 'utf8');
+  const packages = html.match(/<section[^>]*id="linux-packages"[^>]*>[\s\S]+?<\/section>/)?.[0];
+  assert.ok(packages);
+  assert.doesNotMatch(packages, /<details|<(?:section|a|div)\b[^>]*\shidden(?:\s|>)/);
+  for (const ext of ['deb', 'rpm', 'pkg.tar.zst', 'linux.tar.gz']) {
+    assert.ok(packages.includes(`.${ext}\"`) || packages.includes(`-${ext}\"`), `missing package: ${ext}`);
+  }
+  assert.match(html, /releases\/download\/v1\.0\.0-rc6\/mintlayer-nexus-1\.0\.0-rc6-windows\.zip/);
+  assert.match(html, /releases\/download\/v1\.0\.0-rc6\/SHA256SUMS/);
+  assert.doesNotMatch(html, /href="https:\/\/github\.com\/[^\"]+\/releases\/(?:latest|tag)[/"]/);
+});
