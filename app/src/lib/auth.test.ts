@@ -326,29 +326,23 @@ describe('checkRpcRateLimit', () => {
     expect(checkRpcRateLimit('1.2.3.4')).toBe(true);
   });
 
-  it('allows up to 120 requests', () => {
-    // First call already counted, so 119 more
-    for (let i = 0; i < 119; i++) checkRpcRateLimit('1.2.3.4');
-    // 120th call
-    expect(checkRpcRateLimit('1.2.3.4')).toBe(true);
-  });
-
-  it('blocks the 121st request', () => {
-    for (let i = 0; i < 120; i++) checkRpcRateLimit('1.2.3.4');
+  it('allows 500 requests and blocks the 501st', () => {
+    for (let i = 0; i < 500; i++) expect(checkRpcRateLimit('1.2.3.4')).toBe(true);
     expect(checkRpcRateLimit('1.2.3.4')).toBe(false);
   });
 
-  it('resets after the 60-second window expires', () => {
-    for (let i = 0; i < 121; i++) checkRpcRateLimit('1.2.3.4');
+  it('resets when the 60-second window expires', () => {
+    for (let i = 0; i < 500; i++) checkRpcRateLimit('1.2.3.4');
+    vi.advanceTimersByTime(59_999);
     expect(checkRpcRateLimit('1.2.3.4')).toBe(false);
-    vi.advanceTimersByTime(60_000 + 1);
+    vi.advanceTimersByTime(1);
     expect(checkRpcRateLimit('1.2.3.4')).toBe(true);
   });
 
   it('separate IPs have independent counters', () => {
-    for (let i = 0; i < 121; i++) checkRpcRateLimit('a.a.a.a');
-    expect(checkRpcRateLimit('a.a.a.a')).toBe(false);
-    expect(checkRpcRateLimit('b.b.b.b')).toBe(true);
+    for (let i = 0; i < 500; i++) checkRpcRateLimit('203.0.113.1');
+    expect(checkRpcRateLimit('203.0.113.1')).toBe(false);
+    expect(checkRpcRateLimit('203.0.113.2')).toBe(true);
   });
 });
 
