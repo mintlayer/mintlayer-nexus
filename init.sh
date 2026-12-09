@@ -872,9 +872,16 @@ if [[ "$SETUP_IPFS" == "yes" ]]; then
   IPFS_CHOICE=""
   choose IPFS_CHOICE "Choose IPFS provider:" \
     "Filebase (recommended - 5 GB free, always public)" \
-    "Pinata (paid account required to make files public)"
+    "Pinata (paid account required to make files public)" \
+    "Local Kubo (self-hosted, public metadata only)"
 
   case "$IPFS_CHOICE" in
+    *"Kubo"*)
+      warn 'Kubo stores pins on this machine, but other IPFS peers may fetch content you publish.'
+      hint 'Back up the volume. Use external pinning if public availability matters.'
+      confirm USE_KUBO 'Store and pin public token/NFT metadata using local Kubo?' 'N'
+      if [[ "$USE_KUBO" == yes ]]; then IPFS_PROVIDER=kubo; fi
+      ;;
     *"Filebase"*)
       IPFS_PROVIDER="filebase"
       ask "Filebase API key"
@@ -1058,6 +1065,7 @@ COMPOSE_PROFILES_LINE=""
 [[ "$ENABLE_WATCHTOWER" == "yes" ]] && COMPOSE_PROFILES_LINE="${COMPOSE_PROFILES_LINE:+$COMPOSE_PROFILES_LINE,}watchtower"
 [[ "$WEB_GUI_TLS" == "true" ]] && COMPOSE_PROFILES_LINE="${COMPOSE_PROFILES_LINE:+$COMPOSE_PROFILES_LINE,}web"
 [[ "$TAILSCALE_ENABLED" == "true" ]] && COMPOSE_PROFILES_LINE="${COMPOSE_PROFILES_LINE:+$COMPOSE_PROFILES_LINE,}tailscale"
+[[ "$IPFS_PROVIDER" == kubo ]] && COMPOSE_PROFILES_LINE="${COMPOSE_PROFILES_LINE:+$COMPOSE_PROFILES_LINE,}kubo"
 
 # Build the full wallet-rpc-daemon command (avoids shell expansion tricks in docker-compose)
 WALLET_RPC_CMD="wallet-rpc-daemon ${NETWORK}"
@@ -1073,6 +1081,14 @@ fi
 if [[ ! "$BITCOIN_WALLET_SEED_KEY" =~ ^[a-fA-F0-9]{64}$ ]]; then
   err "Invalid BITCOIN_WALLET_SEED_KEY in .env; restore the original key before continuing."
   exit 1
+fi
+
+# Keep existing Kubo deployments and their credentials intact.
+if [[ -e .env || -L .env ]]; then
+  if [[ "$IPFS_PROVIDER" == kubo ]] || grep -qsx 'NEXUS_KUBO_ENABLED=true' .env; then
+    err 'Kubo setup requires a fresh checkout. Do not rerun setup over an existing deployment.'
+    exit 1
+  fi
 fi
 
 # .env holds SESSION_SECRET + RPC passwords: create it group/world-readonly
@@ -1160,6 +1176,9 @@ SESSION_SECRET=${SESSION_SECRET}
 
 # Monitor-only Watchtower targets (profile: watchtower)
 NEXUS_WATCHTOWER_ENABLED=$([[ "$ENABLE_WATCHTOWER" == yes ]] && echo true || echo false)
+
+# Local IPFS provider (profile: kubo)
+NEXUS_KUBO_ENABLED=$([[ "$IPFS_PROVIDER" == kubo ]] && echo true || echo false)
 
 # Rust log level
 RUST_LOG=info
@@ -1329,6 +1348,10 @@ if [[ "$START" == "yes" ]]; then
   fi
   if [[ "$TAILSCALE_ENABLED" == "true" ]]; then
     PROFILES="$PROFILES --profile tailscale"
+  fi
+  if [[ "$IPFS_PROVIDER" == kubo ]]; then
+    PROFILES="$PROFILES --profile kubo"
+    unset NEXUS_KUBO_ENABLED
   fi
 
   # Pull the CI-built multi-arch images (amd64+arm64) from ghcr.io and start.

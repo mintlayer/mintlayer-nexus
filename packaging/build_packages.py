@@ -13,11 +13,10 @@ import tarfile
 import tempfile
 import zipfile
 
-from render_installer import render_linux
+from render_installer import REGISTRY, render_linux, with_linux_release_images
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-REGISTRY = 'ghcr.io/mintlayer/web-gui'
 DOCKERHUB_IMAGES = ('web-gui', 'node-daemon', 'wallet-rpc-daemon',
                     'api-blockchain-scanner-daemon', 'api-web-server')
 SIDECAR_IMAGES = ('bdk-wallet', 'btc-explorer')
@@ -29,7 +28,7 @@ def validate_version(version):
         raise ValueError('Expected a plain release version such as 1.0.0 or 1.0.0-rc3')
 
 
-def stage(path, version):
+def stage(path, version, *, pin_linux_release=False):
     validate_version(version)
     for name in ('linux.sh', 'windows.ps1'):
         text = render_linux() if name == 'linux.sh' else (ROOT / 'deploy' / name).read_text(encoding='utf-8-sig')
@@ -45,6 +44,8 @@ def stage(path, version):
             # Windows PowerShell 5.1 needs a BOM to recognise UTF-8 source.
             (path / name).write_text(text, encoding='utf-8-sig', newline='\r\n')
         else:
+            if pin_linux_release:
+                text = with_linux_release_images(text, f'v{version}')
             (path / name).write_text(text, encoding='utf-8')
     for name in ('mintlayer-nexus', 'mintlayer-nexus.cmd', 'setup.ps1', 'README.txt'):
         shutil.copyfile(HERE / name, path / name)
@@ -59,10 +60,11 @@ def build(output, version):
         raise ValueError(f'Package output directory must be empty: {output}')
     with tempfile.TemporaryDirectory(prefix='nexus-package-') as temp:
         path = Path(temp)
-        stage(path, version)
+        tagged = os.environ.get('GITHUB_REF') == f'refs/tags/v{version}'
+        stage(path, version, pin_linux_release=tagged)
         # Use the ZIP on published pre-releases, and test the desktop
         # installers on branches. MSI in particular drops SemVer's RC suffix.
-        prerelease_tag = '-' in version and os.environ.get('GITHUB_REF', '').startswith('refs/tags/')
+        prerelease_tag = '-' in version and tagged
         packagers = ('deb', 'rpm', 'archlinux') if prerelease_tag else ('deb', 'rpm', 'archlinux', 'msi')
         for packager in packagers:
             config = 'nfpm-windows.yaml' if packager == 'msi' else 'nfpm.yaml'

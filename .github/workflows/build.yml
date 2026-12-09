@@ -186,9 +186,12 @@ jobs:
           cp deploy/index.html _site/
           cp deploy/CNAME      _site/
           # Installers + agent prompt
-          # The one-liner uses Docker Hub latest, which only changes on release.
+          # Docker Hub latest does not have Kubo until the stable rollout.
+          # Only users who select Kubo and accept the preview use the RC images.
           render_flags=()
-          if [[ "$NEXUS_PAGES_KUBO_ENABLED" != true ]]; then render_flags+=(--without-kubo); fi
+          if [[ "$NEXUS_PAGES_KUBO_ENABLED" != true ]]; then
+            render_flags+=(--kubo-preview-tag v1.0.0-rc5)
+          fi
           python3 packaging/render_installer.py "${render_flags[@]}" _site
           # Windows PowerShell 5.1 needs a BOM when running a downloaded file.
           python3 -c "from pathlib import Path; Path('_site/windows.ps1').write_text(Path('deploy/windows.ps1').read_text(encoding='utf-8-sig'), encoding='utf-8-sig', newline='\r\n')"

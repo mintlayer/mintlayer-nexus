@@ -17,7 +17,7 @@ class PackageStagingTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 validate_version(version)
 
-    def test_both_installers_use_matching_release_images(self):
+    def test_branch_packages_keep_unreleased_images_available(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
             stage(path, '1.0.0')
@@ -30,6 +30,17 @@ class PackageStagingTests(unittest.TestCase):
                         self.assertIn(f'{REGISTRY}/{image}:latest', installer)
             self.assertFalse((path / '.env').exists())
             self.assertTrue((path / 'windows.ps1').read_bytes().startswith(b'\xef\xbb\xbf#Requires'))
+
+    def test_tagged_linux_packages_use_the_matching_release_images(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            stage(path, '1.0.0-rc5', pin_linux_release=True)
+            source = (path / 'linux.sh').read_text()
+            for image in DOCKERHUB_IMAGES + SIDECAR_IMAGES:
+                self.assertIn(f'{REGISTRY}/{image}:v1.0.0-rc5', source)
+                self.assertNotIn(f'{REGISTRY}/{image}:latest', source)
+                self.assertNotIn(f'mintlayer/{image}:latest', source)
+            self.assertIn('  KUBO_SETUP_AVAILABLE=yes #', source)
 
     def test_portable_linux_reports_version_without_docker(self):
         with tempfile.TemporaryDirectory() as temp:
