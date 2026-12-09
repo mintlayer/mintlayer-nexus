@@ -7,14 +7,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'deploy/linux.sh'
 REGISTRY = 'ghcr.io/mintlayer/web-gui'
-LINUX_RELEASE_IMAGES = {
-    'ML_WEB_GUI_IMAGE': 'web-gui',
+CORE_IMAGES = {
     'ML_NODE_DAEMON_IMAGE': 'node-daemon',
     'ML_WALLET_RPC_DAEMON_IMAGE': 'wallet-rpc-daemon',
     'ML_API_SCANNER_IMAGE': 'api-blockchain-scanner-daemon',
     'ML_API_WEB_SERVER_IMAGE': 'api-web-server',
-    'BDK_WALLET_IMAGE': 'bdk-wallet',
-    'BTC_EXPLORER_IMAGE': 'btc-explorer',
+    'ML_WALLET_CLI_IMAGE': 'wallet-cli',
 }
 BLOCK = re.compile(
     r'^(?P<start>[ ]*# BEGIN installer:(?P<key>[a-z-]+)\n)'
@@ -48,26 +46,34 @@ def render_linux(source=None):
     return BLOCK.sub(lambda m: m['start'] + shared[m['key']] + m['end'], source)
 
 
-def with_linux_release_images(text, tag):
-    for variable, image in LINUX_RELEASE_IMAGES.items():
-        rendered = '${' + variable + ':-' + f'{REGISTRY}/{image}:{tag}' + '}'
+def linux_release_images(version, core_version):
+    return {'ML_WEB_GUI_IMAGE': f'mintlayer/web-gui:{version}', **{
+        variable: f'mintlayer/{image}:{core_version}' for variable, image in CORE_IMAGES.items()
+    }}
+
+
+def with_linux_release_images(text, version, core_version):
+    for variable, image in linux_release_images(version, core_version).items():
+        rendered = '${' + variable + ':-' + image + '}'
         text, count = re.subn(r'\$\{' + variable + r':-[^}\n]+\}', lambda _: rendered, text)
         if count != 1:
             raise ValueError(f'Expected one Linux image default for {variable}')
     return text
 
 
-def write_installers(directory, *, without_kubo=False, kubo_preview_tag=None):
+def write_installers(directory, *, without_kubo=False, kubo_preview_tag=None, kubo_core_version=None):
     text = render_linux()
     if without_kubo:
         if kubo_preview_tag is not None:
             raise ValueError('Cannot combine the Kubo preview with --without-kubo')
         text = text.replace('  KUBO_SETUP_AVAILABLE=yes #', '  KUBO_SETUP_AVAILABLE=no #')
-    if kubo_preview_tag is not None:
-        if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+', kubo_preview_tag):
+    if kubo_preview_tag is not None or kubo_core_version is not None:
+        if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+-rc[0-9]+', kubo_preview_tag or ''):
             raise ValueError('Expected a Kubo preview tag like v1.0.0-rc5')
-        defaults = '\n'.join(f'{key}={REGISTRY}/{image}:{kubo_preview_tag}'
-                             for key, image in LINUX_RELEASE_IMAGES.items())
+        if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', kubo_core_version or ''):
+            raise ValueError('Expected a published Core version like 1.4.1 for the Kubo preview')
+        defaults = '\n'.join(f'{key}={image}' for key, image in
+                             linux_release_images(kubo_preview_tag[1:], kubo_core_version).items())
         text = text.replace("KUBO_PREVIEW_TAG=''\nKUBO_PREVIEW_IMAGES=''",
                             f"KUBO_PREVIEW_TAG='{kubo_preview_tag}'\nKUBO_PREVIEW_IMAGES='{defaults}'")
     directory.mkdir(parents=True, exist_ok=True)
@@ -84,10 +90,12 @@ if __name__ == '__main__':
     kubo = parser.add_mutually_exclusive_group()
     kubo.add_argument('--without-kubo', action='store_true', help='hide the Kubo option for older app images')
     kubo.add_argument('--kubo-preview-tag', help='offer Kubo with this published release candidate')
+    parser.add_argument('--kubo-core-version', help='public Core image version paired with the preview')
     args = parser.parse_args()
-    if args.sync and args.output is None and not args.without_kubo and not args.kubo_preview_tag:
+    if args.sync and args.output is None and not (args.without_kubo or args.kubo_preview_tag or args.kubo_core_version):
         SOURCE.write_text(render_linux())
     elif not args.sync and args.output is not None:
-        write_installers(args.output, without_kubo=args.without_kubo, kubo_preview_tag=args.kubo_preview_tag)
+        write_installers(args.output, without_kubo=args.without_kubo, kubo_preview_tag=args.kubo_preview_tag,
+                         kubo_core_version=args.kubo_core_version)
     else:
         parser.error('specify either --sync or an output directory')

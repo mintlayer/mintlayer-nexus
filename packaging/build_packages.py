@@ -30,6 +30,11 @@ def validate_version(version):
 
 def stage(path, version, *, pin_linux_release=False):
     validate_version(version)
+    if pin_linux_release:
+        workflow = (ROOT / '.github/workflows/mintlayer-daemons.yml').read_text()
+        core_ref = re.search(r'^  ML_CORE_REF: v([0-9]+\.[0-9]+\.[0-9]+)$', workflow, re.MULTILINE)
+        if not core_ref:
+            raise ValueError('Tagged Linux packages need a versioned Mintlayer Core build')
     for name in ('linux.sh', 'windows.ps1'):
         text = render_linux() if name == 'linux.sh' else (ROOT / 'deploy' / name).read_text(encoding='utf-8-sig')
         for image in DOCKERHUB_IMAGES:
@@ -45,7 +50,7 @@ def stage(path, version, *, pin_linux_release=False):
             (path / name).write_text(text, encoding='utf-8-sig', newline='\r\n')
         else:
             if pin_linux_release:
-                text = with_linux_release_images(text, f'v{version}')
+                text = with_linux_release_images(text, version, core_ref[1])
             (path / name).write_text(text, encoding='utf-8')
     for name in ('mintlayer-nexus', 'mintlayer-nexus.cmd', 'setup.ps1', 'README.txt'):
         shutil.copyfile(HERE / name, path / name)

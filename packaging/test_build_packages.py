@@ -36,10 +36,13 @@ class PackageStagingTests(unittest.TestCase):
             path = Path(temp)
             stage(path, '1.0.0-rc5', pin_linux_release=True)
             source = (path / 'linux.sh').read_text()
-            for image in DOCKERHUB_IMAGES + SIDECAR_IMAGES:
-                self.assertIn(f'{REGISTRY}/{image}:v1.0.0-rc5', source)
-                self.assertNotIn(f'{REGISTRY}/{image}:latest', source)
+            self.assertIn('mintlayer/web-gui:1.0.0-rc5', source)
+            for image in DOCKERHUB_IMAGES[1:] + ('wallet-cli',):
+                self.assertIn(f'mintlayer/{image}:1.4.1', source)
                 self.assertNotIn(f'mintlayer/{image}:latest', source)
+            self.assertNotIn('mintlayer/web-gui:latest', source)
+            for image in SIDECAR_IMAGES:
+                self.assertIn(f'{REGISTRY}/{image}:latest', source)
             self.assertIn('  KUBO_SETUP_AVAILABLE=yes #', source)
 
     def test_portable_linux_reports_version_without_docker(self):

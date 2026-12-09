@@ -7,14 +7,14 @@ import subprocess
 import tempfile
 import unittest
 
-from render_installer import LINUX_RELEASE_IMAGES, REGISTRY, write_installers
+from render_installer import linux_release_images, write_installers
 
 
 class KuboWizardTest(unittest.TestCase):
     def test_web_preview_requires_consent_and_saves_a_consistent_image_set(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            write_installers(root / 'download', kubo_preview_tag='v1.0.0-rc5')
+            write_installers(root / 'download', kubo_preview_tag='v1.0.0-rc5', kubo_core_version='1.4.1')
             fixtures = {
                 'uname': 'printf "%s\\n" Darwin',
                 'qrencode': 'cat >/dev/null',
@@ -66,12 +66,13 @@ exit 91''',
                     if folder == 'accept':
                         self.assertIn('NEXUS_KUBO_ENABLED=true\n', settings)
                         self.assertIn('COMPOSE_PROFILES=kubo\n', settings)
-                        for variable, image in LINUX_RELEASE_IMAGES.items():
-                            self.assertIn(f'{variable}={REGISTRY}/{image}:v1.0.0-rc5\n', settings)
+                        for variable, image in linux_release_images('1.0.0-rc5', '1.4.1').items():
+                            self.assertIn(f'{variable}={image}\n', settings)
                         self.assertRegex((stack / 'docker-compose.yml').read_text(), r'^name: nexus-[a-f0-9]{32}\n')
                         self.assertIn('--profile kubo up -d', calls.read_text())
                         calls.unlink()
                     else:
                         self.assertIn('NEXUS_KUBO_ENABLED=false\n', settings)
-                        self.assertNotIn(':v1.0.0-rc5', settings)
+                        self.assertNotIn('ML_WEB_GUI_IMAGE=', settings)
+                        self.assertNotIn('ML_NODE_DAEMON_IMAGE=', settings)
                         self.assertFalse(calls.exists())

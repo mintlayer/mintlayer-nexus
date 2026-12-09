@@ -190,7 +190,7 @@ jobs:
           # Only users who select Kubo and accept the preview use the RC images.
           render_flags=()
           if [[ "$NEXUS_PAGES_KUBO_ENABLED" != true ]]; then
-            render_flags+=(--kubo-preview-tag v1.0.0-rc5)
+            render_flags+=(--kubo-preview-tag v1.0.0-rc5 --kubo-core-version 1.4.1)
           fi
           python3 packaging/render_installer.py "${render_flags[@]}" _site
           # Windows PowerShell 5.1 needs a BOM when running a downloaded file.

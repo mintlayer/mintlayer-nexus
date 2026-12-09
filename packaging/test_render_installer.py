@@ -36,11 +36,11 @@ class RenderInstallerTest(unittest.TestCase):
     def test_web_preview_offers_kubo_without_changing_stable_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
-            write_installers(path, kubo_preview_tag='v1.0.0-rc5')
+            write_installers(path, kubo_preview_tag='v1.0.0-rc5', kubo_core_version='1.4.1')
             source = (path / 'linux.sh').read_text()
             self.assertIn("KUBO_PREVIEW_TAG='v1.0.0-rc5'", source)
-            self.assertIn('ML_WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:v1.0.0-rc5', source)
-            self.assertIn('ML_NODE_DAEMON_IMAGE=ghcr.io/mintlayer/web-gui/node-daemon:v1.0.0-rc5', source)
+            self.assertIn('ML_WEB_GUI_IMAGE=mintlayer/web-gui:1.0.0-rc5', source)
+            self.assertIn('ML_NODE_DAEMON_IMAGE=mintlayer/node-daemon:1.4.1', source)
             self.assertIn('image: "${ML_WEB_GUI_IMAGE:-mintlayer/web-gui:latest}"', source)
             self.assertIn('  KUBO_SETUP_AVAILABLE=yes #', source)
             self.assertEqual((path / 'mac.sh').read_text(), source)
@@ -49,9 +49,12 @@ class RenderInstallerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for tag in ('latest', "v1.0.0-rc5'", 'v1.0.0', 'v1.0.0-rc5\n'):
                 with self.subTest(tag=tag), self.assertRaises(ValueError):
-                    write_installers(Path(tmp), kubo_preview_tag=tag)
+                    write_installers(Path(tmp), kubo_preview_tag=tag, kubo_core_version='1.4.1')
+            for version in (None, 'latest', '1.4.1\n'):
+                with self.subTest(version=version), self.assertRaises(ValueError):
+                    write_installers(Path(tmp), kubo_preview_tag='v1.0.0-rc5', kubo_core_version=version)
             with self.assertRaises(ValueError):
-                write_installers(Path(tmp), without_kubo=True, kubo_preview_tag='v1.0.0-rc5')
+                write_installers(Path(tmp), without_kubo=True, kubo_preview_tag='v1.0.0-rc5', kubo_core_version='1.4.1')
 
     def test_compose_fragments_are_required_once(self):
         for key in ('postgres', 'unknown'):
