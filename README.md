@@ -322,12 +322,22 @@ installations do not change automatically; do not rerun setup over an existing d
 ## Optional: Bitcoin node + BTC wallet
 
 Adds a Bitcoin Core node and a built-in BTC wallet (balance, receive, send) to the web UI.
+Fresh interactive setup defaults to **Yes** and offers pruned or full storage. On Windows,
+macOS, and standalone Linux downloads, the prompt is available when the installer has a
+published public Bitcoin wallet image. Unattended setup leaves Bitcoin off. Existing
+installations are unchanged; do not rerun setup over them.
+
+The standalone installs keep Bitcoin chain data in the deployment's Docker volume and
+wallet data under `bitcoin-wallet-data/`. They use the configured explorer links rather
+than starting a local explorer by default. Tagged packages use the matching version of
+`mintlayer/bdk-wallet`. The download site offers Bitcoin when `NEXUS_PAGES_BITCOIN_TAG`
+points to a release whose wallet image can be pulled anonymously for both amd64 and arm64.
 
 ```bash
 docker compose --profile bitcoin up -d      # or: make bitcoin
 ```
 
-You can also start/stop both optional stacks (Bitcoin and indexer) from the web UI under
+On source-checkout deployments, you can also start/stop both optional stacks (Bitcoin and indexer) from the web UI under
 **Settings → Optional services** (2FA-protected): the UI writes a request to a shared volume
 and the `feature-enabler` sidecar applies a fixed set of compose actions and recreates the web
 container. It is the only container besides watchtower with a Docker socket; remove the

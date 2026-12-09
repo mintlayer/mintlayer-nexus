@@ -61,6 +61,9 @@ jobs:
     needs: [test, native-packages]
     if: startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/docker.yml
+    secrets:
+      DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+      DOCKER_TOKEN: ${{ secrets.DOCKER_TOKEN }}
     permissions:
       contents: read
       packages: write
@@ -92,6 +95,9 @@ jobs:
             echo "Tag v${TAG} does not match app/package.json version ${PKG}"
             exit 1
           fi
+
+      - name: Verify public Bitcoin wallet images
+        run: bash packaging/verify_public_bitcoin_wallet.sh "${GITHUB_REF_NAME#v}"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -131,7 +137,7 @@ jobs:
 
       - name: Package deploy files
         run: |
-          render_flags=()
+          render_flags=(--bitcoin-tag "${GITHUB_REF_NAME#v}")
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then render_flags+=(--without-kubo); fi
           python3 packaging/render_installer.py "${render_flags[@]}" mintlayer-gui
           cp deploy/docker-compose.yml mintlayer-gui/
@@ -206,6 +212,7 @@ jobs:
         env:
           NEXUS_PAGES_KUBO_ENABLED: ${{ vars.NEXUS_PAGES_KUBO_ENABLED }}
           NEXUS_PAGES_KUBO_PREVIEW_TAG: ${{ vars.NEXUS_PAGES_KUBO_PREVIEW_TAG || 'v1.0.0-rc5' }}
+          NEXUS_PAGES_BITCOIN_TAG: ${{ vars.NEXUS_PAGES_BITCOIN_TAG }}
         run: |
           mkdir _site
           cp deploy/index.html deploy/downloads.js _site/
@@ -216,6 +223,14 @@ jobs:
           render_flags=()
           if [[ "$NEXUS_PAGES_KUBO_ENABLED" != true ]]; then
             render_flags+=(--kubo-preview-tag "$NEXUS_PAGES_KUBO_PREVIEW_TAG" --kubo-core-version 1.4.1)
+          fi
+          if [[ -n "$NEXUS_PAGES_BITCOIN_TAG" ]]; then
+            bitcoin_tag=${NEXUS_PAGES_BITCOIN_TAG#v}
+            if bash packaging/verify_public_bitcoin_wallet.sh "$bitcoin_tag"; then
+              render_flags+=(--bitcoin-tag "$bitcoin_tag")
+            else
+              echo '::warning::Bitcoin wallet image is not anonymously available for amd64 and arm64. Leaving Bitcoin setup unavailable.'
+            fi
           fi
           python3 packaging/render_installer.py "${render_flags[@]}" _site
           cp deploy/agent-prompt.txt _site/agent-prompt.txt

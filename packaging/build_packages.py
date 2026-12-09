@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from render_installer import REGISTRY, render_linux, render_windows, with_linux_release_images
+from render_installer import REGISTRY, render_linux, render_windows, with_linux_release_images, with_public_bitcoin_wallet
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -47,6 +47,7 @@ def stage(path, version, *, pin_release=False):
                 raise ValueError(f'{name}: expected exactly one image default for {image}: {expected}')
         if pin_release:
             text = with_linux_release_images(text, version, core_ref[1])
+            text = with_public_bitcoin_wallet(text, version)
         if name.endswith('.ps1'):
             # Windows PowerShell 5.1 needs a BOM to recognise UTF-8 source.
             (path / name).write_text(text, encoding='utf-8-sig', newline='\r\n')

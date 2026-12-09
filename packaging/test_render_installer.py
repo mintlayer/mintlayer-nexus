@@ -64,6 +64,26 @@ class RenderInstallerTest(unittest.TestCase):
             self.assertIn('ML_NODE_DAEMON_IMAGE=mintlayer/node-daemon:1.4.1', windows)
             self.assertIn("$KuboSetupAvailable = $false", render_windows())
 
+    def test_bitcoin_prompt_requires_a_versioned_public_wallet_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            write_installers(path)
+            self.assertIn("BITCOIN_SETUP_AVAILABLE=no #", (path / 'linux.sh').read_text())
+            self.assertIn('$BitcoinSetupAvailable = $false #', (path / 'windows.ps1').read_text(encoding='utf-8-sig'))
+            write_installers(path, bitcoin_tag='1.0.0-rc7')
+            for name, enabled, yes in (
+                ('linux.sh', 'BITCOIN_SETUP_AVAILABLE=yes #', "confirm ENABLE_BITCOIN 'Enable Bitcoin Core + BTC wallet?' 'Y'"),
+                ('mac.sh', 'BITCOIN_SETUP_AVAILABLE=yes #', "confirm ENABLE_BITCOIN 'Enable Bitcoin Core + BTC wallet?' 'Y'"),
+                ('windows.ps1', '$BitcoinSetupAvailable = $true #', "Confirm-ML 'Enable Bitcoin Core + BTC wallet?' 'Y'"),
+            ):
+                source = (path / name).read_text(encoding='utf-8-sig')
+                self.assertIn(enabled, source)
+                self.assertIn(yes, source)
+                self.assertIn('mintlayer/bdk-wallet:1.0.0-rc7', source)
+                self.assertNotIn('ghcr.io/mintlayer/web-gui/bdk-wallet:latest', source)
+            with self.assertRaises(ValueError):
+                write_installers(path, bitcoin_tag='latest')
+
     def test_rejects_invalid_or_disabled_preview(self):
         with tempfile.TemporaryDirectory() as tmp:
             for tag in ('latest', "v1.0.0-rc5'", 'v1.0.0', 'v1.0.0-rc5\n'):

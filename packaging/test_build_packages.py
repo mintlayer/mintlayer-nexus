@@ -44,8 +44,9 @@ class PackageStagingTests(unittest.TestCase):
                     for image in DOCKERHUB_IMAGES[1:] + ('wallet-cli',):
                         self.assertIn(f'mintlayer/{image}:1.4.1', source)
                         self.assertNotIn(f'mintlayer/{image}:latest', source)
-                    for image in SIDECAR_IMAGES:
-                        self.assertIn(f'{REGISTRY}/{image}:latest', source)
+                    self.assertIn(f'{REGISTRY}/btc-explorer:latest', source)
+                    self.assertIn('mintlayer/bdk-wallet:1.0.0-rc5', source)
+                    self.assertNotIn(f'{REGISTRY}/bdk-wallet:latest', source)
             self.assertIn('  KUBO_SETUP_AVAILABLE=yes #', (path / 'linux.sh').read_text())
             self.assertIn('$KuboSetupAvailable = $true #', (path / 'windows.ps1').read_text(encoding='utf-8-sig'))
 

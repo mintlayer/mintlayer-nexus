@@ -35,6 +35,7 @@ $script:NonInteractive = Test-NonInteractiveSetup $Guided.IsPresent
 $KuboSetupAvailable = $false # enabled by the renderer for compatible images
 $KuboPreviewTag = ''
 $KuboPreviewImages = ''
+$BitcoinSetupAvailable = $false # requires a published public BDK wallet image
 
 function Exit-ML([int]$Code = 0, [switch]$QuietPause) {
     if (-not $script:NonInteractive) {
@@ -780,7 +781,7 @@ services:
   bitcoind:
     image: "${BITCOIND_IMAGE:-bitcoin/bitcoin:25}"
     volumes:
-      - "./bitcoin-data:/home/bitcoin/.bitcoin"
+      - "bitcoin-chain:/home/bitcoin/.bitcoin"
     command:
       - "-printtoconsole=1"
       - "-chain=${BITCOIN_CORE_CHAIN:-main}"
@@ -810,7 +811,7 @@ services:
     ports:
       - "127.0.0.1:${BITCOIN_EXPLORER_PORT:-3002}:3002"
     profiles:
-      - bitcoin
+      - bitcoin-explorer
     restart: unless-stopped
 
   bdk-wallet:
@@ -907,6 +908,7 @@ volumes:
   postgres-data:
   caddy-data:
   caddy-config:
+  bitcoin-chain:
   # BEGIN installer:tailscale-state
   tailscale-state:
   # END installer:tailscale-state
@@ -1211,7 +1213,7 @@ function Assert-NewComposeProject([string]$Endpoint, [string]$Project) {
     }
     $volumes = @(Invoke-LocalDocker $Endpoint @('volume', 'ls', '--quiet'))
     if ($LASTEXITCODE -ne 0) { throw 'Could not check reserved Compose volume names.' }
-    foreach ($name in @('postgres-data', 'caddy-data', 'caddy-config', 'tailscale-state', 'kubo-data')) {
+    foreach ($name in @('postgres-data', 'caddy-data', 'caddy-config', 'tailscale-state', 'kubo-data', 'bitcoin-chain')) {
         if ($volumes -ccontains "${Project}_$name") {
             throw "Docker Compose project $Project already has a reserved volume. No services were started."
         }
@@ -1272,6 +1274,22 @@ function Assert-DeploymentEnvironment([string]$Path) {
             throw 'Indexer database settings are incomplete.'
         }
         $profiles += 'indexer'
+    }
+    if ($settings.ContainsKey('BITCOIN_ENABLED') -and $settings.BITCOIN_ENABLED -cnotmatch '^(true|false)$') {
+        throw 'Invalid Bitcoin enable setting.'
+    }
+    if ($settings.BITCOIN_ENABLED -ceq 'true') {
+        $chain = if ($settings.NETWORK -ceq 'mainnet') { 'main' } else { 'test' }
+        $storage = "$($settings.BITCOIN_PRUNE):$($settings.BITCOIN_TXINDEX)"
+        if ($settings.BITCOIN_NETWORK -cne $settings.NETWORK -or $settings.BITCOIN_CORE_CHAIN -cne $chain -or
+            $storage -cnotin @('550:0', '0:1') -or
+            $settings.BITCOIN_RPC_PASSWORD -cnotmatch '^[A-Za-z0-9_.:@+/=%~-]{8,}$' -or
+            $settings.BITCOIN_WALLET_HTTP_PASSWORD -cnotmatch '^[A-Za-z0-9_.:@+/=%~-]{8,}$' -or
+            $settings.BITCOIN_RPC_USERNAME -cnotmatch '^[A-Za-z0-9_]+$' -or
+            $settings.BITCOIN_WALLET_HTTP_USERNAME -cnotmatch '^[A-Za-z0-9_]+$') {
+            throw 'Saved Bitcoin settings are incomplete or inconsistent.'
+        }
+        $profiles += 'bitcoin'
     }
     if ($settings.ENABLE_HTTPS -eq 'true') {
         if (-not $settings.DOMAIN) { throw 'HTTPS domain is missing.' }
@@ -1348,6 +1366,13 @@ function Invoke-FirstComposeStart([string]$Path) {
         throw 'Seeded preferences are missing. Do not start an incomplete setup.'
     }
     $settings = Assert-DeploymentEnvironment $envPath
+    if ($settings.BITCOIN_ENABLED -ceq 'true') {
+        $walletPath = Join-Path $Path 'bitcoin-wallet-data'
+        if (-not (Test-Path -LiteralPath $walletPath -PathType Container) -or
+            ([IO.File]::GetAttributes($walletPath) -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The Bitcoin wallet directory is missing or not a regular directory. No services were started.'
+        }
+    }
     if ($settings.NEXUS_ACCESS_MODE -ceq 'lan') {
         Assert-NexusLanAddress $settings.NEXUS_LAN_IP $settings.NEXUS_LAN_CIDR ([int]$settings.NEXUS_LAN_PORT) -CheckPort
         if (-not (Test-Path -LiteralPath (Join-Path $Path 'nexus-lan.Caddyfile') -PathType Leaf)) {
@@ -1702,6 +1727,27 @@ if ($script:NonInteractive) {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Step - Bitcoin Core + BTC wallet
+# ─────────────────────────────────────────────────────────────────────────────
+function Select-BitcoinSetup([bool]$Available, [bool]$NonInteractive) {
+    $choice = @{ Enabled = 'false'; Prune = 0; TxIndex = 1; RpcPassword = ''; WalletPassword = '' }
+    if (-not $Available -or $NonInteractive) { return $choice }
+    Step-ML 'Bitcoin Core + BTC wallet'
+    Hint-ML 'The first Bitcoin sync can take days even in pruned mode. You can skip Bitcoin if you prefer.'
+    if ((Confirm-ML 'Enable Bitcoin Core + BTC wallet?' 'Y') -eq 'yes') {
+        $choice.Enabled = 'true'
+        $choice.RpcPassword = New-RandomPassword
+        $choice.WalletPassword = New-RandomPassword
+        Hint-ML 'Pruned mode saves disk space and is suitable for a new wallet.'
+        Hint-ML 'Choose full mode to rescan an older wallet. Full mainnet needs several hundred GB.'
+        if ((Confirm-ML 'Use pruned mode?' 'Y') -eq 'yes') { $choice.Prune = 550; $choice.TxIndex = 0 }
+    }
+    Divider-ML
+    return $choice
+}
+$Bitcoin = Select-BitcoinSetup $BitcoinSetupAvailable $script:NonInteractive
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Step 6 - IPFS Storage (optional)
 # ─────────────────────────────────────────────────────────────────────────────
 $IpfsProvider = ''; $FilebaseToken = ''; $PinataJwt = ''
@@ -1816,6 +1862,8 @@ Write-Host "${CYAN}│${RESET}  $("Passwords:".PadRight(22)) ${BOLD}$(if ($useRa
 Write-Host "${CYAN}│${RESET}  $("Web UI auth:".PadRight(22)) ${BOLD}password + TOTP 2FA${RESET}"
 Write-Host "${CYAN}│${RESET}  $("Web GUI:".PadRight(22)) ${BOLD}$AccessSummary${RESET}"
 Write-Host "${CYAN}│${RESET}  $("Indexer:".PadRight(22)) ${BOLD}$(if ($enableIndexer -eq 'yes') {'enabled - Token Management + Trading active'} else {'disabled - Token Management + Trading hidden'})${RESET}"
+$bitcoinSummary = if ($Bitcoin.Enabled -eq 'false') { 'disabled' } elseif ($Bitcoin.Prune) { "$Network, pruned node + wallet" } else { "$Network, full node + wallet" }
+Write-Host "${CYAN}│${RESET}  $('Bitcoin:'.PadRight(22)) ${BOLD}$bitcoinSummary${RESET}"
 Write-Host "${CYAN}│${RESET}  $("IPFS storage:".PadRight(22)) ${BOLD}$(if ($IpfsProvider) {$IpfsProvider} else {'disabled - configure later in Settings'})${RESET}"
 Write-Host "${CYAN}│${RESET}  $("Telegram:".PadRight(22)) ${BOLD}$(if ($TelegramBotToken) {'configured'} else {'disabled - configure later in Settings'})${RESET}"
 Write-Host "${CYAN}│${RESET}"
@@ -1864,6 +1912,7 @@ $WalletRpcCmd   = "wallet-rpc-daemon $Network"
 # is one-shot).
 $composeProfiles = @()
 if ($enableIndexer -eq 'yes') { $composeProfiles += 'indexer' }
+if ($Bitcoin.Enabled -eq 'true') { $composeProfiles += 'bitcoin' }
 if ($httpsSetup -eq 'yes')    { $composeProfiles += 'https' }
 if ($httpsSetup -eq 'yes' -and $DuckdnsSubdomain) { $composeProfiles += 'duckdns' }
 if ($AccessMode -in @('lan', 'tailscale')) { $composeProfiles += $AccessMode }
@@ -1925,19 +1974,19 @@ $previewImages
 # ── Optional Bitcoin stack (profile: bitcoin) ────────────────────────────────
 # To enable: set BITCOIN_ENABLED=true, fill in RPC credentials, then:
 #   docker compose --profile bitcoin up -d
-BITCOIN_ENABLED=false
+BITCOIN_ENABLED=$($Bitcoin.Enabled)
 BITCOIN_NETWORK=$Network
 # Core's -chain wants "main"/"test" (never "mainnet") - derived here so a
 # later manual bitcoin enable cannot pair a mainnet bitcoind with a testnet
 # bdk wallet (genesis mismatch crash-loop).
 BITCOIN_CORE_CHAIN=$(if ($Network -eq 'mainnet') { 'main' } else { 'test' })
 BITCOIN_RPC_USERNAME=bitcoin_user
-BITCOIN_RPC_PASSWORD=
-BITCOIN_WALLET_HTTP_USERNAME=
-BITCOIN_WALLET_HTTP_PASSWORD=
+BITCOIN_RPC_PASSWORD=$($Bitcoin.RpcPassword)
+BITCOIN_WALLET_HTTP_USERNAME=nexus_wallet
+BITCOIN_WALLET_HTTP_PASSWORD=$($Bitcoin.WalletPassword)
 BITCOIN_WALLET_SEED_KEY=$BitcoinWalletSeedKey
-BITCOIN_TXINDEX=1
-BITCOIN_PRUNE=0
+BITCOIN_TXINDEX=$($Bitcoin.TxIndex)
+BITCOIN_PRUNE=$($Bitcoin.Prune)
 BITCOIN_EXPLORER_URL=
 
 # Active compose profiles
@@ -1991,6 +2040,9 @@ $prefsDir = Join-Path $script:InstallDir 'mintlayer-data\prefs'
 # and web-gui - running as ML_USER_ID - must write uploads there).
 [IO.Directory]::CreateDirectory((Join-Path $script:InstallDir 'mintlayer-data\uploads')) | Out-Null
 [IO.Directory]::CreateDirectory((Join-Path $script:InstallDir 'mintlayer-data\plugins')) | Out-Null
+if ($Bitcoin.Enabled -eq 'true') {
+    [IO.Directory]::CreateDirectory((Join-Path $script:InstallDir 'bitcoin-wallet-data')) | Out-Null
+}
 
 $sqlLines = [System.Collections.Generic.List[string]]::new()
 # sql_lit: escape a value for use inside a JSON-string row stored as an SQL

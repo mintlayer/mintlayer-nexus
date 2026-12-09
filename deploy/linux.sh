@@ -783,7 +783,7 @@ bootstrap_remote() {
     {
       if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
         printf 'name: %s\n\n' "$NEXUS_PROJECT_NAME"
-      elif [[ "$ENABLE_WATCHTOWER" == yes || "$USE_KUBO_PREVIEW" == yes || "$ACCESS_MODE" == lan || "$ACCESS_MODE" == tailscale ]]; then
+      elif [[ "$ENABLE_BITCOIN" == yes || "$ENABLE_WATCHTOWER" == yes || "$USE_KUBO_PREVIEW" == yes || "$ACCESS_MODE" == lan || "$ACCESS_MODE" == tailscale ]]; then
         printf 'name: nexus-%s\n\n' "$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
       fi
       cat << 'COMPOSE_EOF'
@@ -1067,7 +1067,7 @@ services:
   bitcoind:
     image: "${BITCOIND_IMAGE:-bitcoin/bitcoin:25}"
     volumes:
-      - "./bitcoin-data:/home/bitcoin/.bitcoin"
+      - "bitcoin-chain:/home/bitcoin/.bitcoin"
     command:
       - "-printtoconsole=1"
       - "-chain=${BITCOIN_CORE_CHAIN:-main}"
@@ -1097,7 +1097,7 @@ services:
     ports:
       - "127.0.0.1:${BITCOIN_EXPLORER_PORT:-3002}:3002"
     profiles:
-      - bitcoin
+      - bitcoin-explorer
     restart: unless-stopped
 
   bdk-wallet:
@@ -1223,6 +1223,7 @@ volumes:
   postgres-data:
   caddy-data:
   caddy-config:
+  bitcoin-chain:
   # BEGIN installer:tailscale-state
   tailscale-state:
   # END installer:tailscale-state
@@ -1541,7 +1542,7 @@ assert_new_compose_project() {
   # Check the named volumes in the generated template even if they lack labels.
   while IFS= read -r name; do
     case "$name" in
-      "${project}_postgres-data"|"${project}_caddy-data"|"${project}_caddy-config"|"${project}_tailscale-state"|"${project}_kubo-data")
+      "${project}_postgres-data"|"${project}_caddy-data"|"${project}_caddy-config"|"${project}_tailscale-state"|"${project}_kubo-data"|"${project}_bitcoin-chain")
         die "Docker Compose project $project already has a reserved volume. No services were started." ;;
     esac
   done <<< "$volumes"
@@ -1596,6 +1597,19 @@ if settings['INDEXER_ENABLED'] == 'true':
     if not all(settings.get(key) for key in ('POSTGRES_PASSWORD', 'POSTGRES_USER', 'POSTGRES_DB')):
         sys.exit('Indexer database settings are incomplete.')
     profiles.append('indexer')
+bitcoin_enabled = settings.get('BITCOIN_ENABLED', 'false')
+if bitcoin_enabled not in ('true', 'false'):
+    sys.exit('Invalid Bitcoin enable setting.')
+if bitcoin_enabled == 'true':
+    chain = 'main' if settings['NETWORK'] == 'mainnet' else 'test'
+    if (settings.get('BITCOIN_NETWORK') != settings['NETWORK'] or settings.get('BITCOIN_CORE_CHAIN') != chain or
+            (settings.get('BITCOIN_PRUNE'), settings.get('BITCOIN_TXINDEX')) not in (('550', '0'), ('0', '1')) or
+            not all(re.fullmatch(r'[A-Za-z0-9_.:@+/=%~-]{8,}', settings.get(key, '')) for key in
+                    ('BITCOIN_RPC_PASSWORD', 'BITCOIN_WALLET_HTTP_PASSWORD')) or
+            not all(re.fullmatch(r'[A-Za-z0-9_]+', settings.get(key, '')) for key in
+                    ('BITCOIN_RPC_USERNAME', 'BITCOIN_WALLET_HTTP_USERNAME'))):
+        sys.exit('Saved Bitcoin settings are incomplete or inconsistent.')
+    profiles.append('bitcoin')
 if settings['ENABLE_HTTPS'] == 'true':
     if not settings['DOMAIN']:
         sys.exit('HTTPS domain is missing.')
@@ -1638,7 +1652,10 @@ if settings['NEXUS_WATCHTOWER_ENABLED'] == 'true':
 if settings['COMPOSE_PROFILES'] != ','.join(profiles):
     sys.exit('Saved profiles do not match selected features.')
 identity = (int(settings['ML_USER_ID']), int(settings['ML_GROUP_ID']))
-for path in ('mintlayer-data', 'mintlayer-data/prefs', 'mintlayer-data/uploads', 'mintlayer-data/plugins', 'mintlayer-data/prefs/mintlayer_prefs.sqlite'):
+paths = ['mintlayer-data', 'mintlayer-data/prefs', 'mintlayer-data/uploads', 'mintlayer-data/plugins', 'mintlayer-data/prefs/mintlayer_prefs.sqlite']
+if bitcoin_enabled == 'true':
+    paths.append('bitcoin-wallet-data')
+for path in paths:
     info = os.stat(path, follow_symlinks=False)
     if os.path.islink(path) or (info.st_uid, info.st_gid) != identity:
         sys.exit('Saved Docker identity does not match the deployment files.')
@@ -2222,6 +2239,31 @@ divider
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Step - Bitcoin Core + BTC wallet
+# ─────────────────────────────────────────────────────────────────────────────
+BITCOIN_SETUP_AVAILABLE=no # requires a published public BDK wallet image
+ENABLE_BITCOIN=no
+BTC_PRUNED=no
+BTC_RPC_PASSWORD=''
+BTC_WALLET_PASSWORD=''
+if [[ "$NONINTERACTIVE_MODE" != yes && "$BITCOIN_SETUP_AVAILABLE" == yes ]]; then
+  step 'Bitcoin Core + BTC wallet'
+  hint 'The first Bitcoin sync can take days even in pruned mode. You can skip Bitcoin if you prefer.'
+  confirm ENABLE_BITCOIN 'Enable Bitcoin Core + BTC wallet?' 'Y'
+  if [[ "$ENABLE_BITCOIN" == yes ]]; then
+    if [[ "${ML_PACKAGED_INSTALL:-}" != 1 && -z "$ACCESS_DOCKER_HOST" ]]; then
+      ACCESS_DOCKER_HOST=$(local_docker_host)
+    fi
+    hint 'Pruned mode saves disk space and is suitable for a new wallet.'
+    hint 'Choose full mode to rescan an older wallet. Full mainnet needs several hundred GB.'
+    confirm BTC_PRUNED 'Use pruned mode?' 'Y'
+    BTC_RPC_PASSWORD=$(rand_pass)
+    BTC_WALLET_PASSWORD=$(rand_pass)
+  fi
+  divider
+fi
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Step - Automatic image updates (optional, Linux only)
 # ─────────────────────────────────────────────────────────────────────────────
 ENABLE_WATCHTOWER=no
@@ -2332,6 +2374,11 @@ case "$ACCESS_MODE" in
 esac
 printf "${CYAN}│${RESET}  %-22s %s\n" 'Web GUI:' "${BOLD}${access_summary}${RESET}"
 printf "${CYAN}│${RESET}  %-22s %s\n" "Indexer:"    "${BOLD}$([ "$ENABLE_INDEXER" == "yes" ] && echo "enabled - Token Management + Trading active" || echo "disabled - Token Management + Trading hidden")${RESET}"
+bitcoin_summary=disabled
+if [[ "$ENABLE_BITCOIN" == yes ]]; then
+  bitcoin_summary="${NETWORK}, $([[ "$BTC_PRUNED" == yes ]] && echo pruned || echo full) node + wallet"
+fi
+printf "${CYAN}│${RESET}  %-22s %s\n" 'Bitcoin:' "${BOLD}${bitcoin_summary}${RESET}"
 printf "${CYAN}│${RESET}  %-22s %s\n" "IPFS storage:" "${BOLD}$([ -n "$IPFS_PROVIDER" ] && echo "$IPFS_PROVIDER" || echo "disabled - configure later in Settings")${RESET}"
 printf "${CYAN}│${RESET}  %-22s %s\n" "Telegram:"     "${BOLD}$([ -n "$TELEGRAM_BOT_TOKEN" ] && echo "configured" || echo "disabled - configure later in Settings")${RESET}"
 if [[ "$OS" == linux ]]; then
@@ -2376,8 +2423,10 @@ _raw_uid=$(id -u 2>/dev/null || echo "1000")
 fi
 if [[ "${ML_PACKAGED_INSTALL:-}" != 1 ]]; then
   if [[ -e "$INSTALL_DIR/.nexus-access.py" || -L "$INSTALL_DIR/.nexus-access.py" ]] ||
-     grep -qsxE '(TAILSCALE_ENABLED|NEXUS_KUBO_ENABLED|NEXUS_WATCHTOWER_ENABLED)=true' "$INSTALL_DIR/.env" ||
-     { [[ "$ACCESS_MODE" == lan || "$ENABLE_TAILSCALE" == yes || "$IPFS_PROVIDER" == kubo || "$ENABLE_WATCHTOWER" == yes ]] &&
+     grep -qsxE '(TAILSCALE_ENABLED|NEXUS_KUBO_ENABLED|NEXUS_WATCHTOWER_ENABLED|BITCOIN_ENABLED)=true' "$INSTALL_DIR/.env" ||
+     [[ -e "$INSTALL_DIR/bitcoin-wallet-data" || -L "$INSTALL_DIR/bitcoin-wallet-data" ||
+        -e "$INSTALL_DIR/bitcoin-data" || -L "$INSTALL_DIR/bitcoin-data" ]] ||
+     { [[ "$ACCESS_MODE" == lan || "$ENABLE_TAILSCALE" == yes || "$IPFS_PROVIDER" == kubo || "$ENABLE_WATCHTOWER" == yes || "$ENABLE_BITCOIN" == yes ]] &&
        [[ -e "$INSTALL_DIR/.env" || -L "$INSTALL_DIR/.env" || -e "$INSTALL_DIR/docker-compose.yml" ||
           -L "$INSTALL_DIR/docker-compose.yml" || -e "$INSTALL_DIR/mintlayer-data" || -L "$INSTALL_DIR/mintlayer-data" ]]; }; then
     die 'Choose a new deployment directory. Keep your existing configuration and data; do not rerun setup over them.'
@@ -2548,16 +2597,16 @@ PASSKEY_ORIGIN=$([[ "$ACCESS_MODE" == public ]] && echo "https://$DOMAIN" || ech
 # To enable: set BITCOIN_ENABLED=true, fill in RPC credentials (generate e.g.
 # with `openssl rand -base64 24`), then: docker compose --profile bitcoin up -d
 # mainnet ~700 GB with txindex / testnet ~50 GB / prune keeps ~15-25 GB.
-BITCOIN_ENABLED=false
+BITCOIN_ENABLED=$([[ "$ENABLE_BITCOIN" == yes ]] && echo true || echo false)
 BITCOIN_NETWORK=${NETWORK}
 BITCOIN_CORE_CHAIN=$([ "$NETWORK" = "mainnet" ] && echo main || echo test)
 BITCOIN_RPC_USERNAME=bitcoin_user
-BITCOIN_RPC_PASSWORD=
-BITCOIN_WALLET_HTTP_USERNAME=
-BITCOIN_WALLET_HTTP_PASSWORD=
+BITCOIN_RPC_PASSWORD=${BTC_RPC_PASSWORD}
+BITCOIN_WALLET_HTTP_USERNAME=nexus_wallet
+BITCOIN_WALLET_HTTP_PASSWORD=${BTC_WALLET_PASSWORD}
 BITCOIN_WALLET_SEED_KEY=${BITCOIN_WALLET_SEED_KEY}
-BITCOIN_TXINDEX=1
-BITCOIN_PRUNE=0
+BITCOIN_TXINDEX=$([[ "$BTC_PRUNED" == yes ]] && echo 0 || echo 1)
+BITCOIN_PRUNE=$([[ "$BTC_PRUNED" == yes ]] && echo 550 || echo 0)
 BITCOIN_EXPLORER_URL=
 EOF
 )
@@ -2568,6 +2617,7 @@ chmod 600 .env 2>/dev/null || true
 # one-shot; without this, a bare `up -d` silently drops the indexer stack).
 COMPOSE_PROFILES_LIST=""
 [[ "$ENABLE_INDEXER" == "yes" ]] && COMPOSE_PROFILES_LIST="indexer"
+[[ "$ENABLE_BITCOIN" == yes ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}bitcoin"
 [[ "$HTTPS_SETUP" == "yes" ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}https"
 [[ "$HTTPS_SETUP" == "yes" && -n "$DUCKDNS_SUBDOMAIN" ]] && COMPOSE_PROFILES_LIST="$COMPOSE_PROFILES_LIST,duckdns"
 [[ "$ENABLE_TAILSCALE" == yes ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}tailscale"
@@ -2611,6 +2661,9 @@ fi
 # bind-mount dirs as root, which the containers (running as ML_USER_ID) then
 # cannot write (uploads/ receives file uploads; prefs/ holds the SQLite DB).
 mkdir -p mintlayer-data/prefs mintlayer-data/plugins mintlayer-data/uploads
+if [[ "$ENABLE_BITCOIN" == yes ]]; then
+  mkdir -m 700 -- bitcoin-wallet-data || die 'Could not create a fresh Bitcoin wallet directory.'
+fi
 # sql_json VALUE -> stdout: VALUE as a JSON string literal, safe inside a
 # single-quoted SQL literal. The app JSON.parse()s every pref value, so the
 # DB must hold '"value"' - quotes included - or login breaks on a fresh
@@ -2703,6 +2756,7 @@ else
   if [[ "$ENABLE_INDEXER" == "yes" ]]; then
     profiles+=(--profile indexer)
   fi
+  if [[ "$ENABLE_BITCOIN" == yes ]]; then profiles+=(--profile bitcoin); fi
   if [[ "$HTTPS_SETUP" == "yes" ]]; then
     profiles+=(--profile https)
     if [[ -n "$DUCKDNS_SUBDOMAIN" ]]; then
@@ -2714,13 +2768,16 @@ else
   if [[ "$ACCESS_MODE" == lan ]]; then profiles+=(--profile lan); fi
   if [[ "$IPFS_PROVIDER" == kubo ]]; then profiles+=(--profile kubo); fi
   if [[ -n "$ACCESS_DOCKER_HOST" ]]; then compose_args=(docker_at "$ACCESS_DOCKER_HOST" compose); fi
-  if [[ "$ENABLE_WATCHTOWER" == yes || "$USE_KUBO_PREVIEW" == yes || -n "$ACCESS_DOCKER_HOST" ]]; then
+  if [[ "$ENABLE_BITCOIN" == yes || "$ENABLE_WATCHTOWER" == yes || "$USE_KUBO_PREVIEW" == yes || -n "$ACCESS_DOCKER_HOST" ]]; then
     unset COMPOSE_PROJECT_NAME COMPOSE_FILE
     compose_args+=(--env-file .env -f docker-compose.yml)
   fi
   if [[ "$ENABLE_WATCHTOWER" == yes ]]; then profiles+=(--profile watchtower); fi
   # The wizard's saved choices, not ambient profiles or enrollment inputs,
   # decide which optional services start.
+  while IFS= read -r variable; do unset "$variable"; done < <(
+    grep -oE '\$\{(BITCOIN_[A-Za-z0-9_]+|BITCOIND_IMAGE|BDK_WALLET_IMAGE)' docker-compose.yml | cut -c3-
+  )
   unset COMPOSE_PROFILES TS_AUTHKEY TS_EXTRA_ARGS NEXUS_TS_USERSPACE TAILSCALE_HOSTNAME TAILSCALE_IMAGE NEXUS_KUBO_ENABLED NEXUS_WATCHTOWER_ENABLED NEXUS_WATCHTOWER_MONITOR_ONLY
   unset NEXUS_LAN_IP NEXUS_LAN_CIDR NEXUS_LAN_PORT
   if ! "${compose_args[@]}" "${profiles[@]}" pull --quiet; then

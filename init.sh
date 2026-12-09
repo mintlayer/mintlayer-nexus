@@ -772,7 +772,11 @@ hint "spending amounts there."
 hint ""
 
 ENABLE_BITCOIN="no"
-confirm ENABLE_BITCOIN "Enable the Bitcoin node + BTC wallet?" "N"
+bitcoin_default='Y'
+if [[ -e bitcoin-wallet-data || -e bitcoin-data || -f mintlayer-data/prefs/mintlayer_prefs.sqlite ]]; then
+  bitcoin_default='N'
+fi
+confirm ENABLE_BITCOIN "Enable the Bitcoin node + BTC wallet?" "$bitcoin_default"
 
 BITCOIN_RPC_USERNAME="bitcoin_user"
 BITCOIN_RPC_PASSWORD=""
