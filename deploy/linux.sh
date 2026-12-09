@@ -283,7 +283,7 @@ bootstrap_remote() {
     {
       if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
         printf 'name: %s\n\n' "$NEXUS_PROJECT_NAME"
-      elif [[ "$ENABLE_WATCHTOWER" == yes ]]; then
+      elif [[ "$ENABLE_WATCHTOWER" == yes || "$USE_KUBO_PREVIEW" == yes ]]; then
         printf 'name: nexus-%s\n\n' "$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
       fi
       cat << 'COMPOSE_EOF'
@@ -1501,6 +1501,9 @@ fi
 # ─────────────────────────────────────────────────────────────────────────────
 # Step - IPFS Storage (optional)
 # ─────────────────────────────────────────────────────────────────────────────
+KUBO_PREVIEW_TAG=''
+KUBO_PREVIEW_IMAGES=''
+USE_KUBO_PREVIEW=no
 if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
   step "IPFS Storage (optional)"
   SETUP_IPFS="no"
@@ -1533,7 +1536,11 @@ if [[ "$SETUP_IPFS" == "yes" ]]; then
                 "Pinata (paid account required to make files public)")
   KUBO_SETUP_AVAILABLE=yes # Requires a Nexus image with the local provider.
   if [[ "$KUBO_SETUP_AVAILABLE" == yes ]]; then
-    ipfs_choices+=("Local Kubo (self-hosted, public metadata only)")
+    if [[ -n "$KUBO_PREVIEW_TAG" ]]; then
+      ipfs_choices+=("Local Kubo (self-hosted; Nexus $KUBO_PREVIEW_TAG prerelease)")
+    else
+      ipfs_choices+=("Local Kubo (self-hosted, public metadata only)")
+    fi
   fi
   choose IPFS_CHOICE "Choose IPFS provider:" "${ipfs_choices[@]}"
 
@@ -1541,8 +1548,18 @@ if [[ "$SETUP_IPFS" == "yes" ]]; then
     *"Kubo"*)
       warn 'An IPFS node is not private storage. Other peers may fetch content you publish.'
       hint 'Local pins use this machine’s disk; back up the volume. Use external pinning if public availability matters.'
-      confirm USE_KUBO 'Store and pin public token/NFT metadata using local Kubo?' 'N'
-      if [[ "$USE_KUBO" == yes ]]; then IPFS_PROVIDER=kubo; fi
+      if [[ -n "$KUBO_PREVIEW_TAG" ]]; then
+        if docker compose version >/dev/null 2>&1; then
+          warn "This option will install and pin the Nexus $KUBO_PREVIEW_TAG prerelease, not the stable images."
+          confirm USE_KUBO_PREVIEW 'Install this Nexus prerelease with local Kubo for public metadata?' 'N'
+          if [[ "$USE_KUBO_PREVIEW" == yes ]]; then IPFS_PROVIDER=kubo; fi
+        else
+          warn 'Kubo preview was not enabled: upgrade to Docker Compose v2 for this option.'
+        fi
+      else
+        confirm USE_KUBO 'Store and pin public token/NFT metadata using local Kubo?' 'N'
+        if [[ "$USE_KUBO" == yes ]]; then IPFS_PROVIDER=kubo; fi
+      fi
       ;;
     *"Filebase"*)
       IPFS_PROVIDER="filebase"
@@ -1995,6 +2012,11 @@ COMPOSE_PROFILES_LIST=""
 [[ "$IPFS_PROVIDER" == kubo ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}kubo"
 [[ "$ENABLE_WATCHTOWER" == yes ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}watchtower"
 printf "\nCOMPOSE_PROFILES=%s\n" "$COMPOSE_PROFILES_LIST" >> .env
+if [[ "$USE_KUBO_PREVIEW" == yes ]]; then
+  printf '\n# Versioned Nexus prerelease images accepted during Kubo setup.\n%s\n' "$KUBO_PREVIEW_IMAGES" >> .env
+  # Compose otherwise gives the parent shell precedence over .env values.
+  while IFS='=' read -r image_variable _; do unset "$image_variable"; done <<< "$KUBO_PREVIEW_IMAGES"
+fi
 ok ".env written"
 
 # ── Non-interactive: persist TOTP secret to a file instead of stdout ─────────
@@ -2117,11 +2139,12 @@ elif [[ "$START" == "yes" ]]; then
   fi
 
   if [[ "$ENABLE_TAILSCALE" == yes ]]; then profiles+=(--profile tailscale); fi
-  if [[ "$ENABLE_WATCHTOWER" == yes ]]; then
+  if [[ "$IPFS_PROVIDER" == kubo ]]; then profiles+=(--profile kubo); fi
+  if [[ "$ENABLE_WATCHTOWER" == yes || "$USE_KUBO_PREVIEW" == yes ]]; then
     unset COMPOSE_PROJECT_NAME COMPOSE_FILE
     compose_args+=(--env-file .env -f docker-compose.yml)
-    profiles+=(--profile watchtower)
   fi
+  if [[ "$ENABLE_WATCHTOWER" == yes ]]; then profiles+=(--profile watchtower); fi
   # The wizard's saved choices, not ambient profiles or enrollment inputs,
   # decide which optional services start.
   unset COMPOSE_PROFILES TS_AUTHKEY TS_EXTRA_ARGS NEXUS_TS_USERSPACE TAILSCALE_HOSTNAME TAILSCALE_IMAGE NEXUS_KUBO_ENABLED NEXUS_WATCHTOWER_ENABLED

@@ -257,6 +257,20 @@ pages, but some features detect the version and switch off gracefully:
 
 ---
 
+## Optional: local IPFS storage (Kubo)
+
+For a new Linux or macOS deployment, select **Local Kubo** in the IPFS provider menu to
+run an IPFS node alongside Nexus. Pins are stored in the `kubo-data` Compose volume.
+The RPC API and gateway aren't published on host ports, but anything you add to IPFS
+may be retrieved by other peers. Upload only public token/NFT metadata, back up the
+volume, and use external pinning if you need the files to stay available while Nexus is offline.
+
+If the download-site wizard labels the option as a prerelease, it will ask before pinning
+that Nexus version. Declining keeps the stable images and leaves Kubo disabled. Filebase
+and Pinata do not opt in to the prerelease. Don't rerun setup to migrate an existing deployment.
+
+---
+
 ## Optional: image update checks (Linux)
 
 Setup can enable Watchtower in **monitor-only** mode for the Mintlayer node and optional
