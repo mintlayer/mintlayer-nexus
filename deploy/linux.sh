@@ -119,7 +119,9 @@ prompt_secret() {
 }
 
 choose() {
-  # choose <var_name> <question> <option1> <option2> [...]
+  # choose [--default-first] <var_name> <question> <option1> <option2> [...]
+  local default_first=no
+  if [[ "$1" == --default-first ]]; then default_first=yes; shift; fi
   local var="$1"; shift
   local question="$1"; shift
   local options=("$@")
@@ -133,8 +135,9 @@ choose() {
   while true; do
     printf "${CYAN}│${RESET}  ${GRAY}›${RESET} "
     read -r choice
-    if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#options[@]} )); then
-      printf -v "$var" '%s' "${options[$((choice-1))]}"
+    if [[ -z "$choice" && "$default_first" == yes ]]; then choice=1; fi
+    if [[ "$choice" =~ ^[0-9]{1,4}$ ]] && (( 10#$choice >= 1 && 10#$choice <= ${#options[@]} )); then
+      printf -v "$var" '%s' "${options[$((10#$choice-1))]}"
       break
     fi
     printf "${CYAN}│${RESET}  ${RED}Please enter a number between 1 and %d${RESET}\n" "${#options[@]}"
@@ -257,6 +260,314 @@ finally:
 PY
 }
 
+access_source() {
+  cat <<'NEXUS_ACCESS_PY'
+# BEGIN installer:access-helper
+#!/usr/bin/env python3
+"""Discover LAN addresses and report readiness for a saved Nexus deployment."""
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+PRIVATE_NETWORKS = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
+VIRTUAL_INTERFACE = re.compile(r'^(?:lo$|docker|br-|veth|tailscale|tun|tap|utun|wg|virbr|podman|cni|flannel|zt)')
+AUTH_LINK = re.compile(r'https://login\.tailscale\.com/a/[A-Za-z0-9]+')
+TAILNET_HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net')
+LOCAL_URL = 'http://localhost:4321/setup'
+
+
+def private_lan(interface):
+    return interface.version == 4 and any(interface.network.subnet_of(block) for block in PRIVATE_NETWORKS)
+
+
+def candidate(rows, name, address, prefix):
+    if not re.fullmatch(r'[A-Za-z0-9_.:@-]+', name) or VIRTUAL_INTERFACE.match(name):
+        return
+    try:
+        interface = ipaddress.IPv4Interface(f'{address}/{prefix}')
+    except ValueError:
+        return
+    if private_lan(interface):
+        rows.append((name, str(interface.ip), str(interface.network)))
+
+
+def linux_addresses(interfaces):
+    rows = []
+    for interface in interfaces:
+        if 'UP' not in interface.get('flags', []) or 'POINTOPOINT' in interface['flags']:
+            continue
+        for address in interface.get('addr_info', []):
+            candidate(rows, interface['ifname'], address.get('local'), address.get('prefixlen'))
+    return rows
+
+
+def mac_addresses(ifconfig):
+    rows, name = [], ''
+    for line in ifconfig.splitlines():
+        if line and not line.startswith((' ', '\t')):
+            heading = re.match(r'([^:]+): flags=[^<]*<([^>]+)>', line)
+            flags = heading[2].split(',') if heading else []
+            name = heading[1] if 'UP' in flags and 'POINTOPOINT' not in flags else ''
+        elif name and (inet := re.match(r'\s+inet ([0-9.]+) netmask (0x[0-9a-fA-F]{8})\b', line)):
+            candidate(rows, name, inet[1], ipaddress.IPv4Address(int(inet[2], 16)))
+    return rows
+
+
+def discover():
+    if platform.system() == 'Darwin':
+        return mac_addresses(subprocess.check_output(['/sbin/ifconfig'], text=True, timeout=4))
+    return linux_addresses(json.loads(subprocess.check_output(['ip', '-j', '-4', 'address', 'show'], timeout=4)))
+
+
+def assert_lan(address, network, port):
+    interface = ipaddress.IPv4Interface(f'{address}/{ipaddress.IPv4Network(network).prefixlen}')
+    if not private_lan(interface) or str(interface.network) != network or not 1024 <= int(port) <= 65535:
+        raise ValueError('Use a private IPv4 address and an HTTPS port from 1024 to 65535.')
+
+
+def port_available(address, network, port):
+    assert_lan(address, network, port)
+    if not any(row[1:] == (address, network) for row in discover()):
+        raise ValueError('That IP and network are no longer assigned to this computer.')
+    with socket.socket() as probe:
+        try:
+            probe.bind((address, int(port)))
+        except OSError:
+            raise ValueError('That address or port is in use. Choose an available port.') from None
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kw):
+        return None
+
+
+def is_listening(url, context=None):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
+                                         urllib.request.HTTPSHandler(context=context))
+    try:
+        with opener.open(url, timeout=2) as response:
+            return 200 <= response.status < 400
+    except urllib.error.HTTPError as error:
+        return 300 <= error.code < 400
+    except (OSError, ValueError):
+        return False
+
+
+def tailnet_url(state, serve):
+    if state.get('BackendState') != 'Running':
+        return None
+    name = ((state.get('Self') or {}).get('DNSName') or '').rstrip('.')
+    if not TAILNET_HOST.fullmatch(name) or any((serve.get('AllowFunnel') or {}).values()):
+        return None
+    listeners = serve.get('TCP') or {}
+    web = (serve.get('Web') or {}).get(f'{name}:443') or {}
+    handler = (web.get('Handlers') or {}).get('/') or {}
+    if listeners.get('443', {}).get('HTTPS') is True and handler.get('Proxy', '').rstrip('/') == 'http://web-gui:4321':
+        return f'https://{name}/setup'
+    return None
+
+
+def approval_url(state):
+    url = state.get('AuthURL') or ''
+    return url if isinstance(url, str) and AUTH_LINK.fullmatch(url) else None
+
+
+def saved_settings():
+    keys = {'NEXUS_ACCESS_MODE', 'NEXUS_LAN_IP', 'NEXUS_LAN_CIDR', 'NEXUS_LAN_PORT', 'DOMAIN'}
+    return dict((key, value) for line in Path('.env').read_text().splitlines()
+                for key, sep, value in [line.partition('=')] if sep and key in keys)
+
+
+def compose_command():
+    env = {k: v for k, v in os.environ.items() if not k.startswith('COMPOSE_')}
+    saved_host = Path('.nexus-docker-host')
+    if saved_host.is_file():
+        endpoint = saved_host.read_text().strip()
+        if not re.fullmatch(r'unix:///[^\x00\r\n]+', endpoint):
+            raise ValueError('The saved Docker endpoint is not a local socket.')
+        env.pop('DOCKER_CONTEXT', None)
+        env['DOCKER_HOST'] = endpoint
+    # Make saved settings win over the shell, including when resuming.
+    compose_file = Path('docker-compose.yml').read_text()
+    for name in re.findall(r'\$\{([A-Za-z_]\w*)', compose_file):
+        env.pop(name, None)
+    command = ['docker', 'compose', '--env-file', '.env', '-f', 'docker-compose.yml']
+    return command, env
+
+
+def probe(command, env, *args):
+    try:
+        return subprocess.check_output([*command, *args], env=env, stderr=subprocess.DEVNULL, timeout=4)
+    except (OSError, subprocess.SubprocessError):
+        return b''
+
+
+def status_json(command, env, *args):
+    try:
+        data = json.loads(probe(command, env, 'exec', '-T', 'tailscale', 'tailscale', *args))
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def wait_tailnet(command, env):
+    print('Connecting Nexus to your private Tailscale network.', flush=True)
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    last_link = ''
+    while True:
+        deadline = time.monotonic() + (90 if interactive else 0)
+        last_message = ''
+        unanswered = 0
+        while True:
+            state = status_json(command, env, 'status', '--json', '--peers=false')
+            mode = state.get('BackendState')
+            unanswered = 0 if mode else unanswered + 1
+            if mode == 'Running':
+                serve = status_json(command, env, 'serve', 'status', '--json')
+                url = tailnet_url(state, serve)
+                if url and is_listening(LOCAL_URL):
+                    print(f'Private access is ready. Open {url} on a device connected to your Tailscale network.')
+                    return True
+                message = ('Waiting for the Nexus web UI.' if url else
+                           'Tailscale is connected, but private HTTPS is not ready. Check MagicDNS and HTTPS in your tailnet.')
+            elif mode == 'NeedsMachineAuth':
+                message = 'Waiting for a tailnet admin to approve this Nexus device in the Tailscale admin console.'
+            elif mode == 'NeedsLogin':
+                if interactive:
+                    link = approval_url(state)
+                    if not link:
+                        logs = probe(command, env, 'logs', '--no-color', '--tail', '40', 'tailscale').decode(errors='replace')
+                        links = AUTH_LINK.findall(logs)
+                        link = links[-1] if links else None
+                    if link and link != last_link:
+                        print(f'Open this approval link in your browser: {link}', flush=True)
+                        print('Sign in and approve this Nexus device. Setup will continue here.', flush=True)
+                        last_link = link
+                message = 'Waiting for Tailscale browser approval.' if interactive else 'Browser approval requires an interactive terminal.'
+            else:
+                message = 'Waiting for the Tailscale service to respond.'
+            if message != last_message:
+                print(message, flush=True)
+                last_message = message
+            if unanswered >= 4:
+                print('The Tailscale service did not answer. Check its container, then retry private access.')
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(3)
+        if not interactive or input('Keep waiting for private access? [y/N] ').strip().lower() not in ('y', 'yes'):
+            return False
+
+
+def export_ca(cert):
+    path = Path('nexus-lan-ca.crt')
+    if path.is_symlink():
+        raise ValueError('The certificate export path is a symlink.')
+    try:
+        with path.open('xb') as target:
+            target.write(cert)
+    except FileExistsError:
+        if not path.is_file() or path.read_bytes() != cert:
+            raise ValueError('The saved certificate differs from the configured gateway. Do not trust it until verified.') from None
+    return path.resolve()
+
+
+def wait_lan(command, env, settings):
+    address, network, port = (settings.get(f'NEXUS_LAN_{name}', '') for name in ('IP', 'CIDR', 'PORT'))
+    assert_lan(address, network, port)
+    if not any(row[1:] == (address, network) for row in discover()):
+        raise ValueError('The saved LAN IP is no longer assigned to this computer. Restore that address or reconfigure LAN access.')
+    url = f'https://{address}:{port}/setup'
+    print('Preparing the local HTTPS certificate…', flush=True)
+    # Do not connect without verification or copy Caddy's private keys.
+    for _ in range(8 if sys.stdout.isatty() else 1):
+        cert = probe(command, env, 'exec', '-T', 'lan-gateway', 'cat', '/data/caddy/pki/authorities/local/root.crt')
+        if cert:
+            pem = cert.decode('ascii')
+            context = ssl.create_default_context(cadata=pem)
+            if is_listening(url, context):
+                path = export_ca(cert)
+                fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+                print(f'Local network access is ready. Open {url} from a device on {network}.')
+                print(f'First, copy and trust this certificate on that device: {path}')
+                print('Check its SHA-256 fingerprint against this terminal before trusting it:')
+                print(':'.join(fingerprint[i:i + 2].upper() for i in range(0, len(fingerprint), 2)))
+                print('Then sign in with your password and authenticator code. Do not bypass certificate warnings.')
+                return True
+        time.sleep(1)
+    print('Local HTTPS is not ready. Check the selected LAN address, port, and the local HTTPS service.')
+    return False
+
+
+def run_access(start=False):
+    os.chdir(Path(__file__).resolve().parent)
+    command, env = compose_command()
+    settings = saved_settings()
+    mode = settings.get('NEXUS_ACCESS_MODE', 'local')
+    started = Path('.nexus-web-started')
+    if start and not started.exists():
+        if Path('nexus-start.sh').exists():
+            raise ValueError('Use the packaged nexus-start.sh to start services safely.')
+        if mode == 'lan':
+            port_available(*(settings.get(f'NEXUS_LAN_{name}', '') for name in ('IP', 'CIDR', 'PORT')))
+        subprocess.run([*command, 'up', '-d'], env=env, check=True)
+        started.touch(exist_ok=False)
+    try:
+        if mode == 'tailscale' and wait_tailnet(command, env):
+            return
+        if mode == 'lan' and wait_lan(command, env, settings):
+            return
+        if mode in ('local', 'public'):
+            domain = settings.get('DOMAIN', '')
+            if mode == 'public' and not re.fullmatch(r'[A-Za-z0-9.-]+', domain):
+                raise ValueError('The saved public HTTPS name is invalid.')
+            url = LOCAL_URL if mode == 'local' else f'https://{domain}/setup'
+            for _ in range(8 if sys.stdout.isatty() else 1):
+                if is_listening(url):
+                    suffix = ' on this computer' if mode == 'local' else ''
+                    print(f'Open {url}{suffix} to set up your wallet.')
+                    return
+                time.sleep(1)
+    except (KeyboardInterrupt, EOFError):
+        print('\nStopped waiting. Your deployment was kept.')
+    print('Services were left in place. Access has not been confirmed.')
+    print(f'Check again from any directory: python3 {shlex.quote(str(Path(__file__).resolve()))}')
+
+
+if __name__ == '__main__':
+    try:
+        if sys.argv[1:] == ['interfaces']:
+            for row in discover():
+                print(' '.join(row))
+        elif len(sys.argv) == 5 and sys.argv[1] == 'port':
+            port_available(*sys.argv[2:])
+        elif sys.argv[1:] in ([], ['--start']):
+            run_access(start=sys.argv[1:] == ['--start'])
+        else:
+            raise ValueError('Expected no arguments, --start, interfaces, or port ADDRESS NETWORK PORT.')
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'Access check stopped: {error}', file=sys.stderr)
+        sys.exit(1)
+# END installer:access-helper
+NEXUS_ACCESS_PY
+}
+
+access_command() {
+  python3 -c "$(access_source)" "$@"
+}
+
 # ── Bootstrap: create install dir and write docker-compose.yml ────────────────
 bootstrap_remote() {
   if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
@@ -283,7 +594,7 @@ bootstrap_remote() {
     {
       if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
         printf 'name: %s\n\n' "$NEXUS_PROJECT_NAME"
-      elif [[ "$ENABLE_WATCHTOWER" == yes || "$USE_KUBO_PREVIEW" == yes ]]; then
+      elif [[ "$ENABLE_WATCHTOWER" == yes || "$USE_KUBO_PREVIEW" == yes || "$ACCESS_MODE" == lan || "$ACCESS_MODE" == tailscale ]]; then
         printf 'name: nexus-%s\n\n' "$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
       fi
       cat << 'COMPOSE_EOF'
@@ -524,6 +835,24 @@ services:
     restart: unless-stopped
 
   # ─────────────────────────────────────────
+  # Optional: private-LAN HTTPS (profile: lan). Only the Caddy GUI port is bound.
+  lan-gateway:
+    image: caddy:2-alpine
+    environment:
+      WEB_GUI_HOST: "${NEXUS_LAN_IP:-127.0.0.1}"
+      NEXUS_LAN_CIDR: "${NEXUS_LAN_CIDR:-127.0.0.1/32}"
+    ports:
+      - "${NEXUS_LAN_IP:-127.0.0.1}:${NEXUS_LAN_PORT:-8443}:443"
+    volumes:
+      - "./nexus-lan.Caddyfile:/etc/caddy/Caddyfile:ro"
+      - "caddy-data:/data"
+      - "caddy-config:/config"
+    depends_on:
+      - web-gui
+    profiles: [lan]
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────
   # Optional: DuckDNS dynamic DNS updater  (profile: duckdns)
   # Keeps your duckdns.org subdomain pointing at this server's IP.
   # Activate alongside https: docker compose --profile https --profile duckdns up -d
@@ -711,6 +1040,10 @@ volumes:
 COMPOSE_EOF
     } > docker-compose.yml
     ok "docker-compose.yml written to ${INSTALL_DIR}"
+  fi
+  (umask 077; set -o noclobber; access_source > .nexus-access.py)
+  if [[ "${ML_PACKAGED_INSTALL:-}" != 1 && -n "$ACCESS_DOCKER_HOST" ]]; then
+    (umask 077; set -o noclobber; printf '%s\n' "$ACCESS_DOCKER_HOST" > .nexus-docker-host)
   fi
   if [[ "${ML_PACKAGED_INSTALL:-}" == "1" ]]; then
     {
@@ -988,7 +1321,7 @@ local_docker_host() {
   else
     endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
   fi
-  is_local_docker_host "$endpoint" || die 'Packaged setup needs a local Docker Unix socket. Select your local Docker context and retry.'
+  is_local_docker_host "$endpoint" || die 'This setup mode needs a local Docker Unix socket. Select your local Docker context and retry.'
   printf '%s' "$endpoint"
 }
 
@@ -1048,6 +1381,8 @@ validators = {
     'TAILSCALE_ENABLED': r'true|false', 'TAILSCALE_HOSTNAME': r'nexus-[a-f0-9]{8}',
     'NEXUS_TS_USERSPACE': r'true', 'NEXUS_KUBO_ENABLED': r'true|false',
     'NEXUS_WATCHTOWER_ENABLED': r'true|false',
+    'NEXUS_ACCESS_MODE': r'local|lan|tailscale|public',
+    'NEXUS_LAN_IP': r'[0-9.]*', 'NEXUS_LAN_CIDR': r'[0-9./]*', 'NEXUS_LAN_PORT': r'[0-9]*',
     'DUCKDNS_SUBDOMAIN': r'[A-Za-z0-9-]*', 'DUCKDNS_TOKEN': r'[A-Za-z0-9_.:@+/=%~-]*',
 }
 settings = {}
@@ -1087,6 +1422,19 @@ if settings['TAILSCALE_ENABLED'] == 'true':
     if os.path.islink('tailscale') or os.path.islink('tailscale/serve-config.json') or not os.path.isfile('tailscale/serve-config.json'):
         sys.exit('Tailscale Serve configuration is missing.')
     profiles.append('tailscale')
+access_mode = settings['NEXUS_ACCESS_MODE']
+if ((access_mode == 'public') != (settings['ENABLE_HTTPS'] == 'true') or
+    (access_mode == 'tailscale') != (settings['TAILSCALE_ENABLED'] == 'true')):
+    sys.exit('Saved web access mode does not match its settings.')
+if access_mode == 'lan':
+    import subprocess
+    if os.path.islink('nexus-lan.Caddyfile') or not os.path.isfile('nexus-lan.Caddyfile'):
+        sys.exit('Missing LAN HTTPS configuration.')
+    check = subprocess.run([sys.executable, '.nexus-access.py', 'port',
+                            settings['NEXUS_LAN_IP'], settings['NEXUS_LAN_CIDR'], settings['NEXUS_LAN_PORT']])
+    if check.returncode:
+        sys.exit('Resolve the LAN address or port before starting this deployment.')
+    profiles.append('lan')
 if settings['NEXUS_KUBO_ENABLED'] == 'true':
     profiles.append('kubo')
 if settings['NEXUS_WATCHTOWER_ENABLED'] == 'true':
@@ -1134,11 +1482,8 @@ start_fresh_project() (
   docker_at "$endpoint" "${args[@]}" up -d ||
     die 'Startup failed. Keep the deployment files and credentials. Retry this helper only if no resources were created; otherwise inspect the partial project before any manual recovery.'
   (set -o noclobber; : > .nexus-started)
-  printf '%s\n' 'Services started. Open your configured HTTPS address or http://127.0.0.1:4321/setup on this machine.'
-  if grep -qx 'TAILSCALE_ENABLED=true' .env; then
-    printf '%s\n' 'To finish Tailscale enrollment, run bash ./nexus-tailnet.sh in this directory.'
-  fi
-  printf '%s\n' 'For a remote host without HTTPS, use an SSH tunnel before opening the localhost address.'
+  printf '%s\n' 'Services started.'
+  python3 .nexus-access.py || printf 'Recheck access after resolving the reported error: python3 %q\n' "$dir/.nexus-access.py"
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1380,29 +1725,44 @@ fi
 # ─────────────────────────────────────────────────────────────────────────────
 # Step 4 - Web access
 # ─────────────────────────────────────────────────────────────────────────────
+ACCESS_MODE=local
+ACCESS_DOCKER_HOST=''
 ENABLE_TAILSCALE=no
-if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
-  step "HTTPS / Public access"
-  HTTPS_SETUP="no"
-  DOMAIN=""
-  DUCKDNS_SUBDOMAIN=""
-  DUCKDNS_TOKEN=""
-  ok 'Skipped (non-interactive). Follow the documentation to configure HTTPS on an existing deployment.'
+HTTPS_SETUP=no
+DOMAIN=''
+DUCKDNS_SUBDOMAIN=''
+DUCKDNS_TOKEN=''
+LAN_IP=''
+LAN_CIDR=''
+LAN_PORT=''
+if [[ "$NONINTERACTIVE_MODE" == yes ]]; then
+  step 'Web access'
+  ok 'Local access only (non-interactive).'
   divider
 else
-step "HTTPS / Public access"
-hint "Caddy can automatically provision a free TLS certificate (Let's Encrypt)"
-hint "so the GUI is served over HTTPS - recommended for internet-facing servers."
-hint ""
+step 'Web access'
+ACCESS_CHOICE=''
+choose --default-first ACCESS_CHOICE 'Where will you open Nexus? (Enter for this computer only)' \
+  'On this computer only' \
+  'From another device on my local network (LAN HTTPS)' \
+  'From another device on my Tailscale network' \
+  'Using a public HTTPS address (domain or DuckDNS)'
+case "$ACCESS_CHOICE" in
+  *'LAN HTTPS'*) ACCESS_MODE=lan ;;
+  *'Tailscale'*) ACCESS_MODE=tailscale ;;
+  *'public HTTPS'*) ACCESS_MODE=public ;;
+esac
+if [[ "$ACCESS_MODE" == lan || "$ACCESS_MODE" == tailscale ]]; then
+  if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
+    ACCESS_DOCKER_HOST=$NEXUS_DOCKER_HOST
+  else
+    ACCESS_DOCKER_HOST=$(local_docker_host)
+  fi
+  docker_at "$ACCESS_DOCKER_HOST" compose version >/dev/null || die 'Private access needs Docker Compose v2. Update Docker Compose and run setup again.'
+fi
 
-HTTPS_SETUP="no"
-confirm HTTPS_SETUP "Set up HTTPS with automatic TLS certificate?" "N"
-
-DOMAIN=""
-DUCKDNS_SUBDOMAIN=""
-DUCKDNS_TOKEN=""
-
-if [[ "$HTTPS_SETUP" == "yes" ]]; then
+if [[ "$ACCESS_MODE" == public ]]; then
+  HTTPS_SETUP=yes
   DOMAIN_TYPE=""
   choose DOMAIN_TYPE "How will you reach this server?" \
     "I have a domain name already pointing at this server's IP" \
@@ -1443,10 +1803,26 @@ if [[ "$HTTPS_SETUP" == "yes" ]]; then
 
   printf "${CYAN}│${RESET}\n"
   warn "Ensure ports 80 and 443 are open in your firewall / security group."
-else
-  hint 'Tailscale Serve gives approved tailnet devices private HTTPS access to the GUI only.'
-  hint 'Requires a Tailscale account with MagicDNS and HTTPS enabled. Local access stays available.'
-  confirm ENABLE_TAILSCALE 'Set up private access with Tailscale?' 'N'
+elif [[ "$ACCESS_MODE" == tailscale ]]; then
+  ENABLE_TAILSCALE=yes
+  hint 'When Nexus starts, setup will show a browser approval link. Sign into the same tailnet on the device you will use.'
+  hint 'Your tailnet needs MagicDNS and HTTPS enabled. No public ports will be opened.'
+elif [[ "$ACCESS_MODE" == lan ]]; then
+  hint 'Nexus will serve only its web UI on the selected private network. No Tailscale or public domain is needed.'
+  hint 'Your other device must trust this Nexus installation’s local certificate once. Use password and TOTP at the IP address.'
+  lan_candidates=()
+  addresses=$(access_command interfaces) || die 'Could not detect a LAN address. For Linux, install iproute2 before selecting LAN access.'
+  while IFS= read -r address; do
+    if [[ -n "$address" ]]; then lan_candidates+=("$address"); fi
+  done <<< "$addresses"
+  [[ ${#lan_candidates[@]} -gt 0 ]] || die 'No active private IPv4 address was found. Connect this computer to your LAN, or choose another access mode on a new run.'
+  LAN_CHOICE=''
+  choose --default-first LAN_CHOICE 'Choose the network interface and address Nexus should listen on (Enter for the first):' "${lan_candidates[@]}"
+  read -r _ LAN_IP LAN_CIDR <<< "$LAN_CHOICE"
+  prompt LAN_PORT 'HTTPS port:' '8443'
+  while ! access_command port "$LAN_IP" "$LAN_CIDR" "$LAN_PORT"; do
+    prompt LAN_PORT 'Choose another HTTPS port:' '8443'
+  done
 fi
 
 divider
@@ -1672,6 +2048,8 @@ if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
   ok 'Firewall: left unchanged. If needed, configure ports manually without replacing existing rules.'
 elif [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
   ok "Firewall: left unchanged (non-interactive) - the default stack needs zero inbound ports"
+elif [[ "$ACCESS_MODE" == lan || "$ACCESS_MODE" == tailscale ]]; then
+  ok 'Firewall: left unchanged for private access.'
 elif [[ "$OS" == "linux" ]]; then
   step "Firewall"
   hint "A firewall restricts inbound traffic to SSH, HTTP, and HTTPS only."
@@ -1734,7 +2112,13 @@ printf "${CYAN}│${RESET}\n"
 printf "${CYAN}│${RESET}  %-22s %s\n" "Network:"           "${BOLD}${NETWORK}${RESET}"
 printf "${CYAN}│${RESET}  %-22s %s\n" "Passwords:"  "${BOLD}$([ "$USE_RANDOM_PASSWORDS" == "yes" ] && echo "randomly generated" || echo "custom")${RESET}"
 printf "${CYAN}│${RESET}  %-22s %s\n" "Web UI auth:"  "${BOLD}password + TOTP 2FA${RESET}"
-printf "${CYAN}│${RESET}  %-22s %s\n" "Web GUI:"    "${BOLD}$([ "$HTTPS_SETUP" == "yes" ] && echo "https://${DOMAIN}" || echo "http://localhost:4321 (server-local only - see SSH tunnel note below)")${RESET}"
+case "$ACCESS_MODE" in
+  lan) access_summary="LAN HTTPS on ${LAN_IP}:${LAN_PORT}" ;;
+  tailscale) access_summary='Private Tailscale HTTPS (browser approval after startup)' ;;
+  public) access_summary="Public HTTPS at ${DOMAIN}" ;;
+  *) access_summary='On this computer only' ;;
+esac
+printf "${CYAN}│${RESET}  %-22s %s\n" 'Web GUI:' "${BOLD}${access_summary}${RESET}"
 printf "${CYAN}│${RESET}  %-22s %s\n" "Indexer:"    "${BOLD}$([ "$ENABLE_INDEXER" == "yes" ] && echo "enabled - Token Management + Trading active" || echo "disabled - Token Management + Trading hidden")${RESET}"
 printf "${CYAN}│${RESET}  %-22s %s\n" "IPFS storage:" "${BOLD}$([ -n "$IPFS_PROVIDER" ] && echo "$IPFS_PROVIDER" || echo "disabled - configure later in Settings")${RESET}"
 printf "${CYAN}│${RESET}  %-22s %s\n" "Telegram:"     "${BOLD}$([ -n "$TELEGRAM_BOT_TOKEN" ] && echo "configured" || echo "disabled - configure later in Settings")${RESET}"
@@ -1776,13 +2160,55 @@ else
 _raw_uid=$(id -u 2>/dev/null || echo "1000")
 fi
 if [[ "${ML_PACKAGED_INSTALL:-}" != 1 ]]; then
-  if grep -qsxE '(TAILSCALE_ENABLED|NEXUS_KUBO_ENABLED|NEXUS_WATCHTOWER_ENABLED)=true' "$INSTALL_DIR/.env" ||
-     { [[ "$ENABLE_TAILSCALE" == yes || "$IPFS_PROVIDER" == kubo || "$ENABLE_WATCHTOWER" == yes ]] &&
-       [[ -e "$INSTALL_DIR/.env" || -L "$INSTALL_DIR/.env" || -e "$INSTALL_DIR/docker-compose.yml" || -L "$INSTALL_DIR/docker-compose.yml" ]]; }; then
-    die 'Tailscale, Kubo and Watchtower setup require a new deployment. Keep the existing configuration and use its saved Compose commands.'
+  if [[ -e "$INSTALL_DIR/.nexus-access.py" || -L "$INSTALL_DIR/.nexus-access.py" ]] ||
+     grep -qsxE '(TAILSCALE_ENABLED|NEXUS_KUBO_ENABLED|NEXUS_WATCHTOWER_ENABLED)=true' "$INSTALL_DIR/.env" ||
+     { [[ "$ACCESS_MODE" == lan || "$ENABLE_TAILSCALE" == yes || "$IPFS_PROVIDER" == kubo || "$ENABLE_WATCHTOWER" == yes ]] &&
+       [[ -e "$INSTALL_DIR/.env" || -L "$INSTALL_DIR/.env" || -e "$INSTALL_DIR/docker-compose.yml" ||
+          -L "$INSTALL_DIR/docker-compose.yml" || -e "$INSTALL_DIR/mintlayer-data" || -L "$INSTALL_DIR/mintlayer-data" ]]; }; then
+    die 'Choose a new deployment directory. Keep your existing configuration and data; do not rerun setup over them.'
   fi
 fi
 bootstrap_remote
+if [[ "$ACCESS_MODE" == lan ]]; then
+  (set -o noclobber; cat > nexus-lan.Caddyfile <<'NEXUS_LAN_CADDY'
+# BEGIN installer:lan-caddy
+# LAN HTTPS gateway for the web GUI.
+#
+# Mounted read-only into the caddy container (profile "web"). The site
+# address comes from the WEB_GUI_HOST env var (Caddy {$VAR} syntax) - set by
+# docker-compose from the value chosen in init.sh, e.g. ml1.local.
+#
+# `local_certs` makes Caddy act as its own Certificate Authority: it
+# generates a root certificate on first start (persisted in the caddy-data
+# volume) and issues valid TLS certificates for the configured hostname.
+# Browsers warn until the root is imported on the client - download it from
+# Settings → HTTPS in the web GUI, which serves it out of the same volume.
+
+{
+	local_certs
+	default_sni {$WEB_GUI_HOST}
+	skip_install_trust
+	auto_https disable_redirects
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$WEB_GUI_HOST} {
+	@outside_lan not remote_ip {$NEXUS_LAN_CIDR}
+	respond @outside_lan 403
+	# Overwrite (not append) X-Forwarded-For: the app trusts the first entry
+	# when TRUST_PROXY=true, so an appended attacker-controlled chain would
+	# defeat per-IP login rate limiting. Overwriting keeps it honest.
+	reverse_proxy web-gui:4321 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+# END installer:lan-caddy
+NEXUS_LAN_CADDY
+  )
+fi
 if [[ "$ENABLE_TAILSCALE" == yes ]]; then
   mkdir -m 700 -- tailscale || die 'Could not create a new Tailscale configuration directory.'
   (set -o noclobber; cat > tailscale/serve-config.json <<'SERVE_JSON'
@@ -1797,7 +2223,7 @@ if [[ "$ENABLE_TAILSCALE" == yes ]]; then
     "${TS_CERT_DOMAIN}:443": {
       "Handlers": {
         "/": {
-          "Backend": "http://web-gui:4321"
+          "Proxy": "http://web-gui:4321"
         }
       }
     }
@@ -1810,76 +2236,9 @@ SERVE_JSON
 # BEGIN installer:tailscale-enroll
 #!/usr/bin/env bash
 set -eu
+# Compatibility entry point for deployments that saved a separate tailnet helper.
 cd -P -- "$(dirname -- "$0")"
-if [[ ! -f .env ]] || ! grep -qx 'TAILSCALE_ENABLED=true' .env; then
-  printf '%s\n' 'Tailscale is not enabled for this deployment.' >&2
-  exit 1
-fi
-
-# Use the saved local engine for native packages. Never start,
-# recreate or reconfigure a service from this status/enrollment helper.
-python3 - <<'PY'
-import json
-import os
-import re
-import subprocess
-import time
-from pathlib import Path
-
-host_file = Path('.nexus-docker-host')
-env = {k: v for k, v in os.environ.items() if not k.startswith('COMPOSE_')}
-if host_file.is_file():
-    endpoint = host_file.read_text().strip()
-    if not re.fullmatch(r'unix:///[A-Za-z0-9./_ -]+', endpoint):
-        raise SystemExit('Invalid saved local Docker endpoint.')
-    env.pop('DOCKER_CONTEXT', None)
-    env['DOCKER_HOST'] = endpoint
-compose = ['docker', 'compose', '--env-file', '.env', '-f', 'docker-compose.yml']
-
-
-def status(*args):
-    try:
-        result = subprocess.run([*compose, 'exec', '-T', 'tailscale', 'tailscale', *args],
-                                capture_output=True, check=True, timeout=5, env=env)
-        data = json.loads(result.stdout)
-        return data if isinstance(data, dict) else {}
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return {}
-
-
-if not os.isatty(1):
-    raise SystemExit('Run this helper in your own terminal; it may display a private approval link.')
-
-print('Waiting for Tailscale. Local access remains at http://127.0.0.1:4321/setup.', flush=True)
-deadline = time.monotonic() + 180
-last_url = ''
-unanswered = 0
-while time.monotonic() < deadline:
-    current = status('status', '--json', '--peers=false')
-    if not current:
-        unanswered += 1
-        if unanswered >= 5:
-            break
-    else:
-        unanswered = 0
-    url = current.get('AuthURL', '')
-    if isinstance(url, str) and url != last_url and re.fullmatch(r'https://login\.tailscale\.com/a/[A-Za-z0-9]+', url):
-        print('Approve this node in your browser: ' + url, flush=True)
-        last_url = url
-    if current.get('BackendState') == 'Running':
-        device = current.get('Self') or {}
-        name = str(device.get('DNSName') or '').rstrip('.')
-        if re.fullmatch(r'(?:[a-z0-9-]+\.)+ts\.net', name):
-            serve = status('serve', 'status', '--json')
-            if name + ':443' in (serve.get('Web') or {}) and not any((serve.get('AllowFunnel') or {}).values()):
-                print(f'Tailnet GUI: https://{name}/setup', flush=True)
-                raise SystemExit(0)
-    time.sleep(3)
-
-if unanswered >= 5:
-    raise SystemExit('The sidecar did not answer. Check `docker compose ps tailscale`, then retry this helper.')
-raise SystemExit('Private access is not ready yet. Check device approval, MagicDNS and HTTPS in your tailnet, then retry this helper. Do not rerun setup.')
-PY
+exec python3 .nexus-access.py
 # END installer:tailscale-enroll
 TAILNET_HELPER
   )
@@ -1966,6 +2325,12 @@ DOMAIN=${DOMAIN}
 DUCKDNS_SUBDOMAIN=${DUCKDNS_SUBDOMAIN}
 DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
 
+# Access mode and LAN binding (profile: lan)
+NEXUS_ACCESS_MODE=${ACCESS_MODE}
+NEXUS_LAN_IP=${LAN_IP}
+NEXUS_LAN_CIDR=${LAN_CIDR}
+NEXUS_LAN_PORT=${LAN_PORT}
+
 # Private Tailscale Serve (browser approval only)
 TAILSCALE_ENABLED=$([[ "$ENABLE_TAILSCALE" == yes ]] && echo true || echo false)
 TAILSCALE_HOSTNAME=nexus-$(python3 -c 'import secrets; print(secrets.token_hex(4))')
@@ -1979,8 +2344,8 @@ TS_EXTRA_ARGS=
 # also honors X-Forwarded-* under TRUST_PROXY, but explicit values remove
 # any dependence on header handling. Empty RP_ID/ORIGIN are fine: the app
 # falls back to the proxy-aware request origin.
-PASSKEY_RP_ID=$([[ "$ENABLE_HTTPS" == "yes" && -n "$DOMAIN" ]] && echo "$DOMAIN" || echo "")
-PASSKEY_ORIGIN=$([[ "$ENABLE_HTTPS" == "yes" && -n "$DOMAIN" ]] && echo "https://$DOMAIN" || echo "")
+PASSKEY_RP_ID=$([[ "$ACCESS_MODE" == public ]] && echo "$DOMAIN" || echo "")
+PASSKEY_ORIGIN=$([[ "$ACCESS_MODE" == public ]] && echo "https://$DOMAIN" || echo "")
 
 # ── Optional Bitcoin stack (profile: bitcoin) ────────────────────────────────
 # To enable: set BITCOIN_ENABLED=true, fill in RPC credentials (generate e.g.
@@ -2009,6 +2374,7 @@ COMPOSE_PROFILES_LIST=""
 [[ "$HTTPS_SETUP" == "yes" ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}https"
 [[ "$HTTPS_SETUP" == "yes" && -n "$DUCKDNS_SUBDOMAIN" ]] && COMPOSE_PROFILES_LIST="$COMPOSE_PROFILES_LIST,duckdns"
 [[ "$ENABLE_TAILSCALE" == yes ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}tailscale"
+[[ "$ACCESS_MODE" == lan ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}lan"
 [[ "$IPFS_PROVIDER" == kubo ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}kubo"
 [[ "$ENABLE_WATCHTOWER" == yes ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}watchtower"
 printf "\nCOMPOSE_PROFILES=%s\n" "$COMPOSE_PROFILES_LIST" >> .env
@@ -2119,10 +2485,19 @@ fi
 if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then COMPOSE='docker compose'; else COMPOSE=$(compose_cmd); fi
 read -r -a compose_args <<< "$COMPOSE"
 
-if [[ "$START" == "yes" && "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
+if [[ "$START" != yes ]]; then
+  ok 'Files saved — services not started.'
+  if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
+    printf 'Start Nexus later: bash %q\n' "$INSTALL_DIR/nexus-start.sh"
+  else
+    printf 'Start Nexus later: python3 %q --start\n' "$INSTALL_DIR/.nexus-access.py"
+  fi
+  exit 0
+fi
+
+if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
   start_fresh_project "$INSTALL_DIR"
-  ok 'Services started'
-elif [[ "$START" == "yes" ]]; then
+else
   printf "${CYAN}│${RESET}\n"
   hint "Pulling images and starting containers..."
   printf "${CYAN}│${RESET}\n"
@@ -2139,8 +2514,10 @@ elif [[ "$START" == "yes" ]]; then
   fi
 
   if [[ "$ENABLE_TAILSCALE" == yes ]]; then profiles+=(--profile tailscale); fi
+  if [[ "$ACCESS_MODE" == lan ]]; then profiles+=(--profile lan); fi
   if [[ "$IPFS_PROVIDER" == kubo ]]; then profiles+=(--profile kubo); fi
-  if [[ "$ENABLE_WATCHTOWER" == yes || "$USE_KUBO_PREVIEW" == yes ]]; then
+  if [[ -n "$ACCESS_DOCKER_HOST" ]]; then compose_args=(docker_at "$ACCESS_DOCKER_HOST" compose); fi
+  if [[ "$ENABLE_WATCHTOWER" == yes || "$USE_KUBO_PREVIEW" == yes || -n "$ACCESS_DOCKER_HOST" ]]; then
     unset COMPOSE_PROJECT_NAME COMPOSE_FILE
     compose_args+=(--env-file .env -f docker-compose.yml)
   fi
@@ -2148,17 +2525,16 @@ elif [[ "$START" == "yes" ]]; then
   # The wizard's saved choices, not ambient profiles or enrollment inputs,
   # decide which optional services start.
   unset COMPOSE_PROFILES TS_AUTHKEY TS_EXTRA_ARGS NEXUS_TS_USERSPACE TAILSCALE_HOSTNAME TAILSCALE_IMAGE NEXUS_KUBO_ENABLED NEXUS_WATCHTOWER_ENABLED
+  unset NEXUS_LAN_IP NEXUS_LAN_CIDR NEXUS_LAN_PORT
   if ! "${compose_args[@]}" "${profiles[@]}" pull --quiet; then
     warn "Image pull failed - check your network and the registry; continuing with 'up'"
   fi
   "${compose_args[@]}" "${profiles[@]}" up -d ||
-    die "Could not start services. Keep the deployment files and credentials. Once Docker is ready, run '$COMPOSE up -d' from $INSTALL_DIR instead of rerunning setup."
+    die "Could not start services. Keep the deployment files and credentials. After resolving the error, run $(printf 'python3 %q --start' "$INSTALL_DIR/.nexus-access.py"). Do not rerun setup."
 
-  ok "Services started"
-elif [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
-  hint "Deployment files are ready in $INSTALL_DIR. No services, firewall changes or shortcuts were started."
-  hint 'To start this deployment later, run bash ./nexus-start.sh from its directory.'
-  exit 0
+  (set -o noclobber; : > .nexus-web-started)
+  ok 'Services started.'
+  python3 .nexus-access.py || printf 'Recheck access after resolving the reported error: python3 %q\n' "$INSTALL_DIR/.nexus-access.py"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -2209,7 +2585,7 @@ divider
 # ─────────────────────────────────────────────────────────────────────────────
 # Desktop shortcut (Linux only, skip on headless servers)
 # ─────────────────────────────────────────────────────────────────────────────
-if [[ "$OS" == "linux" ]] && [[ "$NONINTERACTIVE_MODE" != "yes" ]] && command -v xdg-open &>/dev/null; then
+if [[ "$OS" == linux && "$ACCESS_MODE" == local && "$NONINTERACTIVE_MODE" != yes && -n "${DISPLAY:-${WAYLAND_DISPLAY:-}}" ]] && command -v xdg-open &>/dev/null; then
   _create_shortcut="no"
   confirm _create_shortcut "Create a desktop shortcut in your app launcher?" "Y"
 
@@ -2250,28 +2626,9 @@ fi
 divider
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Next steps
+# Optional operational commands (access instructions were printed above).
 # ─────────────────────────────────────────────────────────────────────────────
-printf "\n"
-printf "${GREEN}${BOLD}  Setup complete!${RESET}\n"
-printf "\n"
-
-printf "  ${BOLD}Next steps${RESET}\n\n"
-
-printf "  ${YELLOW}1.${RESET} Create your wallet via the web UI:\n"
-if [[ "$HTTPS_SETUP" == "yes" ]]; then
-  printf "     ${CYAN}https://${DOMAIN}/setup${RESET}\n\n"
-else
-  if [[ "$ENABLE_TAILSCALE" == yes ]]; then
-    printf '%s\n' '     Complete private enrollment: run bash ./nexus-tailnet.sh in the deployment directory.'
-  fi
-  printf "     The web UI binds to localhost only (no TLS). From your laptop, open an SSH tunnel first:\n\n"
-  printf "       ${CYAN}ssh -L 4321:localhost:4321 <user>@<your-server-ip>${RESET}\n\n"
-  printf "     then browse: ${CYAN}http://localhost:4321/setup${RESET}\n\n"
-fi
-
-
-if [[ "${ML_PACKAGED_INSTALL:-}" != 1 ]]; then
+if [[  "${ML_PACKAGED_INSTALL:-}" != 1 ]]; then
   printf "  ${DIM}Other useful commands:${RESET}\n"
   printf "  ${GRAY}${COMPOSE} logs -f wallet-rpc-daemon   # watch wallet daemon logs${RESET}\n"
   printf "  ${GRAY}${COMPOSE} run --rm wallet-cli         # interactive CLI${RESET}\n"

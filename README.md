@@ -169,9 +169,31 @@ After creating your wallet at <http://localhost:4321/setup>, the dashboard at <h
 > access - or skip port publishing entirely with the
 > [Tailscale profile](#remote-access-via-tailscale).
 
+### Open Nexus from another device on your local network
+
+In the standalone Linux/macOS wizard, choose **From another device on my local network
+(LAN HTTPS)**. Pick the host's private IPv4 address and an HTTPS port (default `8443`).
+The wizard prints the exact address, for example `https://192.168.1.42:8443/setup`.
+No Tailscale, public DNS, SSH tunnel, or router port forwarding is required. Only the
+web UI is published; Caddy rejects requests from outside the selected subnet.
+
+Before opening the address on a second device, securely copy `nexus-lan-ca.crt` from the
+location printed by Setup. Verify its SHA-256 fingerprint against the installer terminal
+and install it in that device's trusted certificate authorities. On macOS this is done in
+Keychain Access; on Windows use the Trusted Root Certification Authorities store. On iOS
+install the certificate, then enable full trust for it under Certificate Trust Settings.
+If the certificate still isn't trusted, don't bypass the warning or enter credentials.
+Use a password and authenticator code at the IP address; for passkeys use a supported
+hostname instead. Reserve the host address on your router if it changes frequently.
+
 ### Remote access via Tailscale
 
-Run `./init.sh` and pick **Tailnet (Tailscale)** as the access mode: it joins
+In the standalone wizard, choose **From another device on my Tailscale network**. When
+services start, open the browser approval link printed by setup and sign into your tailnet.
+Setup will continue here and print the private HTTPS address. If you save and start later,
+use the exact command printed by the wizard. You do not need an SSH tunnel.
+
+From a source checkout, run `./init.sh` and pick **Tailnet (Tailscale)**: it joins
 the stack to your tailnet, captures the assigned `https://<name>.<tailnet>.ts.net`
 name, and derives the passkey (WebAuthn) settings from it. Manual setup:
 

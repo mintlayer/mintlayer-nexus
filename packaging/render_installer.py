@@ -36,6 +36,16 @@ def render_linux(source=None):
     shared = fragments((ROOT / 'docker-compose.yml').read_text())
     shared['tailscale-serve'] = (ROOT / 'tailscale/serve-config.json').read_text()
     shared['tailscale-enroll'] = (ROOT / 'tailscale/enroll.sh').read_text()
+    shared['access-helper'] = (ROOT / 'deploy/access.py').read_text()
+    caddyfile = (ROOT / 'caddy/Caddyfile').read_text()
+    marker = '\t# Standalone LAN installer source-network filter'
+    if caddyfile.count(marker) != 1 or caddyfile.count('\tlocal_certs\n') != 1:
+        raise ValueError('Expected one LAN source-filter marker and one local CA setting in the Caddyfile')
+    # TLS clients do not normally send SNI for IP literals.
+    globals_ = ('\tlocal_certs\n\tdefault_sni {$WEB_GUI_HOST}\n\tskip_install_trust\n'
+                '\tauto_https disable_redirects\n\tadmin off\n\tservers {\n\t\tprotocols h1 h2\n\t}\n')
+    shared['lan-caddy'] = caddyfile.replace('\tlocal_certs\n', globals_).replace(marker,
+        '\t@outside_lan not remote_ip {$NEXUS_LAN_CIDR}\n\trespond @outside_lan 403')
     embedded = fragments(source)
     unknown = embedded.keys() - shared.keys()
     if unknown:
