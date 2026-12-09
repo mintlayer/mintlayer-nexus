@@ -1,12 +1,15 @@
 ---
 import Layout from '@/layouts/Layout.astro';
 import SyncStatus from '@/components/SyncStatus';
+import ChainSyncProgress from '@/components/ChainSyncProgress';
 import ReceiveModal from '@/components/ReceiveModal';
+import { readMintlayerSync } from '@/lib/dashboard-sync';
+import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
 import {
   getBalance, walletBestBlock, getStakingStatus, listCreatedBlocks,
-  nodeChainstateInfo, nodePeerCount, nodeVersion, getTokensInfo,
+  nodePeerCount, nodeVersion, getTokensInfo,
   listPendingTransactions, openWallet, isWalletNotOpenError, walletNeedsPassword, WalletRpcError,
-  type BlockInfo, type ChainstateInfo,
+  type BlockInfo,
 } from '@/lib/wallet-rpc';
 
 const WALLET_PATH = '/home/mintlayer/mintlayer.wallet';
@@ -33,7 +36,6 @@ if (Astro.request.method === 'POST') {
 
 let balance: Awaited<ReturnType<typeof getBalance>> | null = null;
 let blockInfo: BlockInfo | null = null;
-let chainstate: ChainstateInfo | null = null;
 let stakingStatus: string | null = null;
 let blocksFound: number | null = null;
 let peerCount: number | null = null;
@@ -45,42 +47,43 @@ let needsPassword = false;
 let fungibleCount = 0;
 let nftCount = 0;
 
-try {
-  [balance, blockInfo, stakingStatus, chainstate, peerCount, version] = await Promise.all([
-    getBalance(0),
-    walletBestBlock(),
-    getStakingStatus(0),
-    nodeChainstateInfo(),
-    nodePeerCount().catch(() => null),
-    nodeVersion().catch(() => null),
-  ]);
-  pendingTxCount = await listPendingTransactions(0).then(txs => txs.length).catch(() => null);
-  blocksFound = await listCreatedBlocks(0).then(b => b.length).catch(() => null);
+// Chain status can respond while the wallet worker is busy or unavailable.
+// During startup and initial sync, don't queue wallet reads or auto-open it.
+const chainstate = await readMintlayerSync();
+const syncOnly = chainstate?.syncing !== false;
+const bitcoinEnabled = isBitcoinEnabled();
 
-  if (balance && Object.keys(balance.tokens).length > 0) {
-    // One batched call instead of one RPC per token (Minor hardening).
-    const tokenIds = Object.keys(balance.tokens);
-    const infos = await getTokensInfo(tokenIds).catch(() => []);
-    for (const info of infos) {
-      if (!info) continue;
-      if (info.type === 'NonFungibleToken') nftCount++;
-      else fungibleCount++;
+if (!syncOnly) {
+  try {
+    [balance, blockInfo, stakingStatus, peerCount, version] = await Promise.all([
+      getBalance(0),
+      walletBestBlock(),
+      getStakingStatus(0),
+      nodePeerCount().catch(() => null),
+      nodeVersion().catch(() => null),
+    ]);
+    pendingTxCount = await listPendingTransactions(0).then(txs => txs.length).catch(() => null);
+    blocksFound = await listCreatedBlocks(0).then(b => b.length).catch(() => null);
+
+    if (balance && Object.keys(balance.tokens).length > 0) {
+      const tokenIds = Object.keys(balance.tokens);
+      const infos = await getTokensInfo(tokenIds).catch(() => []);
+      for (const info of infos) {
+        if (!info) continue;
+        if (info.type === 'NonFungibleToken') nftCount++;
+        else fungibleCount++;
+      }
     }
-  }
-} catch (err) {
-  if (isWalletNotOpenError(err)) {
-    // Probe the wallet file: if it exists but is encrypted, render the
-    // password modal instead of the client-side auto-open screen. Without
-    // this the client reloads forever on "needs_password".
-    if (await walletNeedsPassword(WALLET_PATH)) {
-      needsPassword = true;
+  } catch (err) {
+    if (isWalletNotOpenError(err)) {
+      // Render the password dialog when encrypted, otherwise the opening
+      // screen handles opening an existing wallet or navigating to setup.
+      needsPassword = await walletNeedsPassword(WALLET_PATH);
+    } else if (err instanceof WalletRpcError && (err.message.includes('Cannot reach') || err.code === -32000)) {
+      daemonOffline = true;
+    } else {
+      walletError = (err as Error).message;
     }
-    // fall through for all other statuses - the client-side opening screen
-    // handles auto-open / not-found navigation
-  } else if (err instanceof WalletRpcError && (err.message.includes('Cannot reach') || err.code === -32000)) {
-    daemonOffline = true;
-  } else {
-    walletError = (err as Error).message;
   }
 }
 
@@ -89,11 +92,16 @@ const totalTokens = fungibleCount + nftCount;
 const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
 ---
 
-<Layout title="Dashboard" activeNav="dashboard">
+<Layout title="Dashboard" activeNav="dashboard" syncOnly={syncOnly}>
   <div class="flex items-center justify-between mb-6">
     <h1 class="text-2xl font-bold text-gray-100">Dashboard</h1>
-    <ReceiveModal client:load />
+    {!syncOnly && <ReceiveModal client:load />}
   </div>
+
+  {syncOnly ? (
+    <ChainSyncProgress initialMintlayer={chainstate} bitcoinEnabled={bitcoinEnabled} client:load />
+  ) : <>
+  {bitcoinEnabled && <ChainSyncProgress bitcoinEnabled client:load />}
 
   <!-- Wallet opening screen (shown client-side when no wallet is open yet) -->
   {!balance && !daemonOffline && !walletError && !needsPassword && (
@@ -111,9 +119,8 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
   <!-- Offline banner -->
   {daemonOffline && (
     <div role="status" class="rounded-lg border border-yellow-700 bg-yellow-900/30 p-4 mb-6 text-yellow-300 text-sm">
-      <strong class="font-semibold">Wallet daemon unreachable.</strong>
-      {' '}Check that <code>wallet-rpc-daemon</code> is running.
-      <a href="/setup" class="ml-2 underline hover:text-yellow-100">Set up wallet →</a>
+      <strong class="font-semibold">Wallet status unavailable.</strong>
+      {' '}Nexus didn’t receive a response from the wallet daemon. Try refreshing in a moment.
     </div>
   )}
 
@@ -129,8 +136,8 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
     <SyncStatus
       client:load
       initialWalletHeight={blockInfo.height}
-      initialNodeHeight={chainstate.best_block_height}
-      initialIsSyncing={chainstate.is_initial_block_download}
+      initialNodeHeight={chainstate.height}
+      initialIsSyncing={chainstate.syncing}
       indexerEnabled={indexerEnabled}
     />
   )}
@@ -166,7 +173,7 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
       )}
       {chainstate && blockInfo && (
         <p class="text-xs text-gray-500 mt-1">
-          Node: <span class="font-mono">#{chainstate.best_block_height.toLocaleString()}</span>
+          Node: <span class="font-mono">#{chainstate.height.toLocaleString()}</span>
         </p>
       )}
     </div>
@@ -295,7 +302,7 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
       </div>
     </dialog>
   )}
-
+  </>}
 </Layout>
 
 <script>

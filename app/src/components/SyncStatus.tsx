@@ -124,7 +124,7 @@ export default function SyncStatus({ initialWalletHeight, initialNodeHeight, ini
       <div className="rounded-xl bg-gray-900 border border-gray-800 px-5 py-3 mb-6 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <span className="text-mint-400">✓</span>
-          <span className="text-sm text-gray-200 font-medium">All systems in sync</span>
+          <span className="text-sm text-gray-200 font-medium">Mintlayer services in sync</span>
         </div>
         <div className="flex items-center gap-3">
           <span className="font-mono text-xs text-gray-500">#{nodeHeight.toLocaleString()}</span>
