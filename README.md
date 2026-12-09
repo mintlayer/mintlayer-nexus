@@ -299,14 +299,18 @@ and Pinata do not opt in to the prerelease. Don't rerun setup to migrate an exis
 
 ---
 
-## Optional: image update checks (Linux)
+## Optional: automatic image updates (Linux)
 
-Setup can enable Watchtower in **monitor-only** mode for the Mintlayer node and optional
-indexer images in this Compose project. It does not replace containers or clean up images.
-Docker socket access is equivalent to root even with a read-only bind mount; only enable
-this if you accept that access. Inspect results with `docker compose logs watchtower`.
-Watchtower may download registry layers while checking; apply updates manually. Projects
-on versioned image tags stay on those tags: these checks do not select a newer release.
+Watchtower is off unless you opt in during setup. If enabled, it checks the Mintlayer
+node and optional indexer image tags daily and recreates those containers when it finds
+new images. This briefly interrupts those services. It does not update the wallet daemon,
+web UI, PostgreSQL, or other Compose projects. It does not clean up images or roll back
+a failed update. Inspect results with `docker compose logs watchtower`.
+
+Only opt in if you accept that Watchtower's Docker socket access is equivalent to root,
+even with a read-only bind mount. Existing monitor-only deployments do not switch to
+automatic updates. The check follows your configured tags; it does not switch releases
+or update images pinned by digest.
 
 This replaces the archived automatic updater for newly generated deployments. Existing
 installations do not change automatically; do not rerun setup over an existing data directory.

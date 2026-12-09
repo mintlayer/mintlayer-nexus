@@ -807,7 +807,7 @@ x-node-rpc-env: &node-rpc-env
 # BEGIN installer:watchtower-targets
 x-watchtower-targets: &watchtower-targets
   com.centurylinklabs.watchtower.enable: "${NEXUS_WATCHTOWER_ENABLED:-false}"
-  com.centurylinklabs.watchtower.monitor-only: "true"
+  com.centurylinklabs.watchtower.monitor-only: "${NEXUS_WATCHTOWER_MONITOR_ONLY:-true}"
   com.centurylinklabs.watchtower.scope: "nexus-${COMPOSE_PROJECT_NAME}"
 # END installer:watchtower-targets
 
@@ -817,7 +817,7 @@ services:
   # ─────────────────────────────────────────
   node-daemon:
     <<: *common
-    # Watchtower can check for updates; apply updates manually.
+    # Opt-in Watchtower can update this container when its configured tag changes.
     # For strict supply-chain pinning, set ML_*_IMAGE env overrides to a
     # digest-pinned ref, e.g. ML_NODE_DAEMON_IMAGE=mintlayer/node-daemon@sha256:<digest>.
     image: "${ML_NODE_DAEMON_IMAGE:-mintlayer/node-daemon:latest}"
@@ -1180,7 +1180,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     command:
-      - --monitor-only
+      - --monitor-only=${NEXUS_WATCHTOWER_MONITOR_ONLY:-true}
       - --label-enable
       - --enable-lifecycle-hooks=false
       - --scope=nexus-${COMPOSE_PROJECT_NAME}
@@ -1569,7 +1569,7 @@ validators = {
     'COMPOSE_PROFILES': r'[a-z,]*', 'DOMAIN': r'[A-Za-z0-9.-]*',
     'TAILSCALE_ENABLED': r'true|false', 'TAILSCALE_HOSTNAME': r'nexus-[a-f0-9]{8}',
     'NEXUS_TS_USERSPACE': r'true', 'NEXUS_KUBO_ENABLED': r'true|false',
-    'NEXUS_WATCHTOWER_ENABLED': r'true|false',
+    'NEXUS_WATCHTOWER_ENABLED': r'true|false', 'NEXUS_WATCHTOWER_MONITOR_ONLY': r'true|false',
     'NEXUS_ACCESS_MODE': r'local|lan|tailscale|public',
     'NEXUS_LAN_IP': r'[0-9.]*', 'NEXUS_LAN_CIDR': r'[0-9./]*', 'NEXUS_LAN_PORT': r'[0-9]*',
     'DUCKDNS_SUBDOMAIN': r'[A-Za-z0-9-]*', 'DUCKDNS_TOKEN': r'[A-Za-z0-9_.:@+/=%~-]*',
@@ -2222,14 +2222,15 @@ divider
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Step - Image update checks (optional, Linux only)
+# Step - Automatic image updates (optional, Linux only)
 # ─────────────────────────────────────────────────────────────────────────────
 ENABLE_WATCHTOWER=no
 if [[ "$OS" == linux && "$NONINTERACTIVE_MODE" != yes ]]; then
-  step 'Image update checks (Watchtower)'
-  hint 'Check the node and indexer image tags daily without restarting or replacing any containers.'
+  step 'Automatic image updates (Watchtower)'
+  hint 'Check daily and install new images for the node and optional indexer when their current tags change.'
+  warn 'Updates restart those services and do not roll back automatically. The wallet, web UI and database are excluded.'
   warn 'Watchtower gets Docker socket access (equivalent to root), even with a read-only mount.'
-  confirm ENABLE_WATCHTOWER 'Enable monitor-only Watchtower for this deployment?' 'N'
+  confirm ENABLE_WATCHTOWER 'Enable automatic image updates with Watchtower?' 'N'
   if [[ "$ENABLE_WATCHTOWER" == yes ]]; then
     if [[ "${ML_PACKAGED_INSTALL:-}" == 1 ]]; then
       watchtower_endpoint=$NEXUS_DOCKER_HOST
@@ -2243,7 +2244,7 @@ if [[ "$OS" == linux && "$NONINTERACTIVE_MODE" != yes ]]; then
       warn 'Watchtower was not enabled: it needs Compose v2 and the standard local Linux Docker socket.'
       ENABLE_WATCHTOWER=no
     else
-      hint 'Check results later with docker compose logs watchtower. Apply any update yourself.'
+      hint 'Check results later with docker compose logs watchtower.'
     fi
   fi
   divider
@@ -2333,6 +2334,9 @@ printf "${CYAN}│${RESET}  %-22s %s\n" 'Web GUI:' "${BOLD}${access_summary}${RE
 printf "${CYAN}│${RESET}  %-22s %s\n" "Indexer:"    "${BOLD}$([ "$ENABLE_INDEXER" == "yes" ] && echo "enabled - Token Management + Trading active" || echo "disabled - Token Management + Trading hidden")${RESET}"
 printf "${CYAN}│${RESET}  %-22s %s\n" "IPFS storage:" "${BOLD}$([ -n "$IPFS_PROVIDER" ] && echo "$IPFS_PROVIDER" || echo "disabled - configure later in Settings")${RESET}"
 printf "${CYAN}│${RESET}  %-22s %s\n" "Telegram:"     "${BOLD}$([ -n "$TELEGRAM_BOT_TOKEN" ] && echo "configured" || echo "disabled - configure later in Settings")${RESET}"
+if [[ "$OS" == linux ]]; then
+  printf "${CYAN}│${RESET}  %-22s %s\n" "Image updates:" "${BOLD}$([ "$ENABLE_WATCHTOWER" == "yes" ] && echo "automatic (node and indexer)" || echo "manual")${RESET}"
+fi
 printf "${CYAN}│${RESET}\n"
 
 if [[ "$NONINTERACTIVE_MODE" == "yes" ]]; then
@@ -2529,6 +2533,7 @@ TAILSCALE_HOSTNAME=nexus-$(python3 -c 'import secrets; print(secrets.token_hex(4
 NEXUS_TS_USERSPACE=true
 NEXUS_KUBO_ENABLED=$([[ "$IPFS_PROVIDER" == kubo ]] && echo true || echo false)
 NEXUS_WATCHTOWER_ENABLED=$([[ "$ENABLE_WATCHTOWER" == yes ]] && echo true || echo false)
+NEXUS_WATCHTOWER_MONITOR_ONLY=$([[ "$ENABLE_WATCHTOWER" == yes ]] && echo false || echo true)
 TS_AUTHKEY=
 TS_EXTRA_ARGS=
 
@@ -2716,7 +2721,7 @@ else
   if [[ "$ENABLE_WATCHTOWER" == yes ]]; then profiles+=(--profile watchtower); fi
   # The wizard's saved choices, not ambient profiles or enrollment inputs,
   # decide which optional services start.
-  unset COMPOSE_PROFILES TS_AUTHKEY TS_EXTRA_ARGS NEXUS_TS_USERSPACE TAILSCALE_HOSTNAME TAILSCALE_IMAGE NEXUS_KUBO_ENABLED NEXUS_WATCHTOWER_ENABLED
+  unset COMPOSE_PROFILES TS_AUTHKEY TS_EXTRA_ARGS NEXUS_TS_USERSPACE TAILSCALE_HOSTNAME TAILSCALE_IMAGE NEXUS_KUBO_ENABLED NEXUS_WATCHTOWER_ENABLED NEXUS_WATCHTOWER_MONITOR_ONLY
   unset NEXUS_LAN_IP NEXUS_LAN_CIDR NEXUS_LAN_PORT
   if ! "${compose_args[@]}" "${profiles[@]}" pull --quiet; then
     warn "Image pull failed - check your network and the registry; continuing with 'up'"
