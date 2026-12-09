@@ -407,3 +407,28 @@ try {
     Remove-Item -LiteralPath $temp -Recurse -Force
 }
 Write-Output 'Saved Windows Compose settings, local endpoint selection and environment isolation passed (synthetic fixtures)'
+
+. (Read-InstallFunction 'Select-BitcoinSetup')
+function Step-ML { }
+function Hint-ML { }
+function Divider-ML { }
+function New-RandomPassword { return 'only-a-synthetic-test-password' }
+function Confirm-ML([string]$Question, [string]$Default) {
+    if (-not $script:BitcoinAnswers.Count -or $Default -cne 'Y') { throw 'Unexpected Bitcoin prompt or default' }
+    return $script:BitcoinAnswers.Dequeue()
+}
+$script:BitcoinAnswers = [Collections.Generic.Queue[string]]::new()
+foreach ($fixture in @(
+    @{ Available = $false; Unattended = $false; Answers = @(); Expected = 'false:0:1' },
+    @{ Available = $true; Unattended = $true; Answers = @(); Expected = 'false:0:1' },
+    @{ Available = $true; Unattended = $false; Answers = @('no'); Expected = 'false:0:1' },
+    @{ Available = $true; Unattended = $false; Answers = @('yes', 'yes'); Expected = 'true:550:0' },
+    @{ Available = $true; Unattended = $false; Answers = @('yes', 'no'); Expected = 'true:0:1' })) {
+    foreach ($answer in $fixture.Answers) { $script:BitcoinAnswers.Enqueue($answer) }
+    $choice = Select-BitcoinSetup $fixture.Available $fixture.Unattended
+    if ($script:BitcoinAnswers.Count -or "$($choice.Enabled):$($choice.Prune):$($choice.TxIndex)" -ne $fixture.Expected -or
+        (($choice.Enabled -eq 'true') -ne [bool]($choice.RpcPassword -and $choice.WalletPassword))) {
+        throw 'Unexpected Bitcoin setup result'
+    }
+}
+Write-Output 'Windows Bitcoin defaults, pruned/full modes, opt-out and unattended setup passed'

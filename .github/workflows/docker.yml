@@ -21,6 +21,11 @@ on:
   # The release workflow calls this for tags so asset publication can wait
   # for the multi-arch manifests.
   workflow_call:
+    secrets:
+      DOCKER_USERNAME:
+        required: true
+      DOCKER_TOKEN:
+        required: true
   pull_request:
     branches: [main]
 
@@ -67,6 +72,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Log in to Docker Hub for the public release wallet image
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+
       - name: Compute tag base
         id: tagbase
         if: github.event_name != 'pull_request'
@@ -94,11 +106,15 @@ jobs:
           declare -A CONTEXTS=( [web-gui]=./app [bdk-wallet]=./bdk-wallet [btc-explorer]=./btc-explorer )
           for image in $IMAGES; do
             for variant in "$BASE" "$SHA_TAG"; do
+              tags=(-t "$IMAGE_NS/$image:$variant-$ARCH")
+              if [[ "$image" == bdk-wallet && "$BASE" == v* && "$variant" == "$BASE" ]]; then
+                tags+=(-t "mintlayer/bdk-wallet:${BASE#v}-$ARCH")
+              fi
               docker buildx build \
                 --platform "linux/$ARCH" \
                 --provenance=false \
                 --push \
-                -t "$IMAGE_NS/$image:$variant-$ARCH" \
+                "${tags[@]}" \
                 "${CONTEXTS[$image]}"
             done
           done
@@ -128,6 +144,13 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub for the public release wallet image
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
 
       - name: Compute tag base
         id: tagbase
@@ -174,3 +197,11 @@ jobs:
               docker manifest push "$IMAGE_NS/$image:$variant"
             done
           done
+
+      - name: Publish the versioned public Bitcoin wallet image
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          BASE: ${{ steps.tagbase.outputs.base }}
+        run: |
+          image="mintlayer/bdk-wallet:${BASE#v}"
+          docker buildx imagetools create --tag "$image" "$image-amd64" "$image-arm64"

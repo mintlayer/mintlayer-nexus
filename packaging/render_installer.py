@@ -91,7 +91,18 @@ def with_linux_release_images(text, version, core_version):
     return text
 
 
-def write_installers(directory, *, without_kubo=False, kubo_preview_tag=None, kubo_core_version=None):
+def with_public_bitcoin_wallet(text, version):
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?', version):
+        raise ValueError('Expected a published Bitcoin wallet image version, not a floating tag')
+    private = f'{REGISTRY}/bdk-wallet:latest'
+    if text.count(private) != 1:
+        raise ValueError('Expected one Bitcoin wallet image default')
+    return (text.replace(private, f'mintlayer/bdk-wallet:{version}')
+            .replace('BITCOIN_SETUP_AVAILABLE=no #', 'BITCOIN_SETUP_AVAILABLE=yes #')
+            .replace('$BitcoinSetupAvailable = $false #', '$BitcoinSetupAvailable = $true #'))
+
+
+def write_installers(directory, *, without_kubo=False, kubo_preview_tag=None, kubo_core_version=None, bitcoin_tag=None):
     text = render_linux()
     defaults = None
     if without_kubo:
@@ -107,12 +118,16 @@ def write_installers(directory, *, without_kubo=False, kubo_preview_tag=None, ku
                              linux_release_images(kubo_preview_tag[1:], kubo_core_version).items())
         text = text.replace("KUBO_PREVIEW_TAG=''\nKUBO_PREVIEW_IMAGES=''",
                             f"KUBO_PREVIEW_TAG='{kubo_preview_tag}'\nKUBO_PREVIEW_IMAGES='{defaults}'")
+    if bitcoin_tag is not None:
+        text = with_public_bitcoin_wallet(text, bitcoin_tag)
     directory.mkdir(parents=True, exist_ok=True)
     for name in ('linux.sh', 'mac.sh'):
         path = directory / name
         path.write_text(text)
         path.chmod(0o755)
     windows = render_windows(kubo_available=not without_kubo, preview_tag=kubo_preview_tag, preview_images=defaults)
+    if bitcoin_tag is not None:
+        windows = with_public_bitcoin_wallet(windows, bitcoin_tag)
     (directory / 'windows.ps1').write_text(windows, encoding='utf-8-sig', newline='\r\n')
 
 
@@ -124,12 +139,13 @@ if __name__ == '__main__':
     kubo.add_argument('--without-kubo', action='store_true', help='hide the Kubo option for older app images')
     kubo.add_argument('--kubo-preview-tag', help='offer Kubo with this published release candidate')
     parser.add_argument('--kubo-core-version', help='public Core image version paired with the preview')
+    parser.add_argument('--bitcoin-tag', help='verified public mintlayer/bdk-wallet release version')
     args = parser.parse_args()
-    if args.sync and args.output is None and not (args.without_kubo or args.kubo_preview_tag or args.kubo_core_version):
+    if args.sync and args.output is None and not (args.without_kubo or args.kubo_preview_tag or args.kubo_core_version or args.bitcoin_tag):
         SOURCE.write_text(render_linux())
         WINDOWS_SOURCE.write_text(render_windows(), encoding='utf-8-sig')
     elif not args.sync and args.output is not None:
         write_installers(args.output, without_kubo=args.without_kubo, kubo_preview_tag=args.kubo_preview_tag,
-                         kubo_core_version=args.kubo_core_version)
+                         kubo_core_version=args.kubo_core_version, bitcoin_tag=args.bitcoin_tag)
     else:
         parser.error('specify either --sync or an output directory')
