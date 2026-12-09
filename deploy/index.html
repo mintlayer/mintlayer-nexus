@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Install Mintlayer Nexus | Windows, Linux and macOS</title>
-  <meta name="description" content="Run a self-hosted Mintlayer and Bitcoin node and wallet with passkeys, 2FA, staking, DEX, Ethereum bridge, Tailscale remote access, Telegram bot, and MCP server.">
-  <meta property="og:title" content="Install Mintlayer Nexus">
-  <meta property="og:description" content="Run your own Mintlayer and Bitcoin nodes with passkeys, 2FA, staking, DEX, Ethereum bridge, Tailscale access, Telegram alerts, and an MCP server.">
+  <title>Try Mintlayer Nexus Preview | Windows, Linux and macOS</title>
+  <meta name="description" content="Try the pre-release of Mintlayer Nexus, a self-hosted node and wallet. For testing only. Do not use with real funds.">
+  <meta property="og:title" content="Try Mintlayer Nexus Preview">
+  <meta property="og:description" content="Try the pre-release of Mintlayer Nexus, a self-hosted node and wallet. For testing only. Do not use with real funds.">
 
   <link rel="shortcut icon" type="image/x-icon" href="favicon.ico">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -100,6 +100,14 @@
     h1 { margin: 18px 0; font-size: clamp(3rem, 6.65vw, 6.125rem); font-weight: 800; line-height: 0.98; letter-spacing: -0.048em; word-spacing: 0.03em; }
     h1 span { display: block; color: var(--mint); }
     .hero .lede { max-width: 29rem; color: var(--muted); font-size: clamp(1rem, 1.55vw, 1.25rem); }
+    .preview-notice {
+      padding: 0.875rem 1rem;
+      margin-bottom: 1rem;
+      border: 1px solid var(--border);
+      border-inline-start: 3px solid var(--mint);
+      border-radius: 0.5rem;
+      background: var(--card);
+    }
     .topology-wrap { width: min(100%, 460px); margin-top: 24px; }
     .topology-stage {
       position: relative;
@@ -358,8 +366,8 @@
   <main class="frame">
     <div class="download-layout">
       <div class="hero" id="hero">
-        <p class="eyebrow">Your node. Your wallet.</p>
-        <h1>Install <span>Mintlayer Nexus</span></h1>
+        <p class="eyebrow">Pre-release</p>
+        <h1>Try <span>Mintlayer Nexus</span></h1>
         <p class="lede">Run your own Mintlayer and Bitcoin nodes with passkey and 2FA security, staking, DEX, Ethereum bridge, Tailscale remote access, Telegram alerts, and an MCP server.</p>
         <div class="topology-wrap">
           <div class="topology-stage" id="topology-stage">
@@ -424,6 +432,7 @@
       </div>
 
       <div class="download-area">
+        <p class="preview-notice"><strong>Pre-release: for testing only.</strong> Do not use with real funds. For a stable command-line node, <a href="https://www.mintlayer.org/download">see Mintlayer Core</a>.</p>
         <div class="platform-picker" id="platform-picker" hidden>
           <p id="platform-label">Install on</p>
           <div class="platform-buttons" role="group" aria-labelledby="platform-label">
