@@ -76,6 +76,9 @@ services:
   # Web GUI (Astro SSR app)
   # ─────────────────────────────────────────
   web-gui:
+    # BEGIN installer:kubo-client-networks
+    networks: [default, ipfs-private]
+    # END installer:kubo-client-networks
     # Prebuilt multi-arch image from CI (amd64+arm64). Override the ref or
     # run `docker compose build` to compile locally instead.
     image: "${WEB_GUI_IMAGE:-ghcr.io/mintlayer/web-gui/web-gui:latest}"
@@ -118,6 +121,9 @@ services:
       INDEXER_URL: "http://api-web-server:3000"
       PINATA_JWT: "${PINATA_JWT:-}"
       IPFS_PROVIDER: "${IPFS_PROVIDER:-}"
+      # BEGIN installer:kubo-client-env
+      NEXUS_KUBO_ENABLED: "${NEXUS_KUBO_ENABLED:-false}"
+      # END installer:kubo-client-env
       FILEBASE_TOKEN: "${FILEBASE_TOKEN:-}"
       SESSION_SECRET: "${SESSION_SECRET:?SESSION_SECRET is not set - run ./init.sh for a real deployment, or 'make dev' for a loopback dev stack}"
       WALLET_RPC_CMD: "${WALLET_RPC_CMD:-}"
@@ -519,7 +525,31 @@ services:
     restart: unless-stopped
   # END installer:tailscale-health
 
+  # BEGIN installer:kubo
+  kubo:
+    image: ipfs/kubo:v0.43.2@sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b
+    # Only the web GUI shares the private RPC/gateway network. The other
+    # network gives the IPFS node egress for dialing peers without host ports.
+    networks: [ipfs-private, ipfs-egress]
+    volumes:
+      - kubo-data:/data/ipfs
+    environment:
+      IPFS_PROFILE: server
+    profiles: [kubo]
+    restart: unless-stopped
+  # END installer:kubo
+
+# BEGIN installer:kubo-networks
+networks:
+  ipfs-private:
+    internal: true
+  ipfs-egress:
+# END installer:kubo-networks
+
 volumes:
+  # BEGIN installer:kubo-state
+  kubo-data:
+  # END installer:kubo-state
   postgres-data:
   caddy-data:
   caddy-config:

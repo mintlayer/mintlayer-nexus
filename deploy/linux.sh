@@ -356,6 +356,9 @@ services:
   # Web GUI (Astro SSR app)
   # ─────────────────────────────────────────
   web-gui:
+    # BEGIN installer:kubo-client-networks
+    networks: [default, ipfs-private]
+    # END installer:kubo-client-networks
     image: "${ML_WEB_GUI_IMAGE:-mintlayer/web-gui:latest}"
     # Run as the invoking host user (same as the repo compose) so the
     # bind-mounted prefs DB and uploads/ stay owned by one uid.
@@ -383,6 +386,9 @@ services:
       INDEXER_URL: "http://api-web-server:3000"
       PINATA_JWT: "${PINATA_JWT:-}"
       IPFS_PROVIDER: "${IPFS_PROVIDER:-}"
+      # BEGIN installer:kubo-client-env
+      NEXUS_KUBO_ENABLED: "${NEXUS_KUBO_ENABLED:-false}"
+      # END installer:kubo-client-env
       FILEBASE_TOKEN: "${FILEBASE_TOKEN:-}"
       SESSION_SECRET: "${SESSION_SECRET}"
       WALLET_RPC_CMD: "${WALLET_RPC_CMD:-}"
@@ -634,7 +640,31 @@ services:
     restart: unless-stopped
   # END installer:tailscale-health
 
+  # BEGIN installer:kubo
+  kubo:
+    image: ipfs/kubo:v0.43.2@sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b
+    # Only the web GUI shares the private RPC/gateway network. The other
+    # network gives the IPFS node egress for dialing peers without host ports.
+    networks: [ipfs-private, ipfs-egress]
+    volumes:
+      - kubo-data:/data/ipfs
+    environment:
+      IPFS_PROFILE: server
+    profiles: [kubo]
+    restart: unless-stopped
+  # END installer:kubo
+
+# BEGIN installer:kubo-networks
+networks:
+  ipfs-private:
+    internal: true
+  ipfs-egress:
+# END installer:kubo-networks
+
 volumes:
+  # BEGIN installer:kubo-state
+  kubo-data:
+  # END installer:kubo-state
   postgres-data:
   caddy-data:
   caddy-config:
@@ -952,7 +982,7 @@ assert_new_compose_project() {
   # Check the named volumes in the generated template even if they lack labels.
   while IFS= read -r name; do
     case "$name" in
-      "${project}_postgres-data"|"${project}_caddy-data"|"${project}_caddy-config"|"${project}_tailscale-state")
+      "${project}_postgres-data"|"${project}_caddy-data"|"${project}_caddy-config"|"${project}_tailscale-state"|"${project}_kubo-data")
         die "Docker Compose project $project already has a reserved volume. No services were started." ;;
     esac
   done <<< "$volumes"
@@ -979,7 +1009,7 @@ validators = {
     'INDEXER_ENABLED': r'true|false', 'ENABLE_HTTPS': r'true|false',
     'COMPOSE_PROFILES': r'[a-z,]*', 'DOMAIN': r'[A-Za-z0-9.-]*',
     'TAILSCALE_ENABLED': r'true|false', 'TAILSCALE_HOSTNAME': r'nexus-[a-f0-9]{8}',
-    'NEXUS_TS_USERSPACE': r'true',
+    'NEXUS_TS_USERSPACE': r'true', 'NEXUS_KUBO_ENABLED': r'true|false',
     'DUCKDNS_SUBDOMAIN': r'[A-Za-z0-9-]*', 'DUCKDNS_TOKEN': r'[A-Za-z0-9_.:@+/=%~-]*',
 }
 settings = {}
@@ -1019,6 +1049,8 @@ if settings['TAILSCALE_ENABLED'] == 'true':
     if os.path.islink('tailscale') or os.path.islink('tailscale/serve-config.json') or not os.path.isfile('tailscale/serve-config.json'):
         sys.exit('Tailscale Serve configuration is missing.')
     profiles.append('tailscale')
+if settings['NEXUS_KUBO_ENABLED'] == 'true':
+    profiles.append('kubo')
 if settings['COMPOSE_PROFILES'] != ','.join(profiles):
     sys.exit('Saved profiles do not match selected features.')
 identity = (int(settings['ML_USER_ID']), int(settings['ML_GROUP_ID']))
@@ -1457,11 +1489,21 @@ if [[ "$SETUP_IPFS" == "yes" ]]; then
   hint ""
 
   IPFS_CHOICE=""
-  choose IPFS_CHOICE "Choose IPFS provider:" \
-    "Filebase (recommended - 5 GB free, always public)" \
-    "Pinata (paid account required to make files public)"
+  ipfs_choices=("Filebase (recommended - 5 GB free, always public)"
+                "Pinata (paid account required to make files public)")
+  KUBO_SETUP_AVAILABLE=yes # Requires a Nexus image with the local provider.
+  if [[ "$KUBO_SETUP_AVAILABLE" == yes ]]; then
+    ipfs_choices+=("Local Kubo (self-hosted, public metadata only)")
+  fi
+  choose IPFS_CHOICE "Choose IPFS provider:" "${ipfs_choices[@]}"
 
   case "$IPFS_CHOICE" in
+    *"Kubo"*)
+      warn 'An IPFS node is not private storage. Other peers may fetch content you publish.'
+      hint 'Local pins use this machine’s disk; back up the volume. Use external pinning if public availability matters.'
+      confirm USE_KUBO 'Store and pin public token/NFT metadata using local Kubo?' 'N'
+      if [[ "$USE_KUBO" == yes ]]; then IPFS_PROVIDER=kubo; fi
+      ;;
     *"Filebase"*)
       IPFS_PROVIDER="filebase"
       ask "Filebase API key"
@@ -1649,9 +1691,9 @@ else
 _raw_uid=$(id -u 2>/dev/null || echo "1000")
 fi
 if [[ "${ML_PACKAGED_INSTALL:-}" != 1 ]]; then
-  if grep -qsx 'TAILSCALE_ENABLED=true' "$INSTALL_DIR/.env" ||
-     { [[ "$ENABLE_TAILSCALE" == yes ]] && [[ -e "$INSTALL_DIR/.env" || -L "$INSTALL_DIR/.env" || -e "$INSTALL_DIR/docker-compose.yml" || -L "$INSTALL_DIR/docker-compose.yml" ]]; }; then
-    die 'Tailscale setup requires a new deployment. Keep the existing configuration and use its saved Compose commands.'
+  if grep -qsxE '(TAILSCALE_ENABLED|NEXUS_KUBO_ENABLED)=true' "$INSTALL_DIR/.env" ||
+     { [[ "$ENABLE_TAILSCALE" == yes || "$IPFS_PROVIDER" == kubo ]] && [[ -e "$INSTALL_DIR/.env" || -L "$INSTALL_DIR/.env" || -e "$INSTALL_DIR/docker-compose.yml" || -L "$INSTALL_DIR/docker-compose.yml" ]]; }; then
+    die 'Tailscale and Kubo setup require a new deployment. Keep the existing configuration and use its saved Compose commands.'
   fi
 fi
 bootstrap_remote
@@ -1842,6 +1884,7 @@ DUCKDNS_TOKEN=${DUCKDNS_TOKEN}
 TAILSCALE_ENABLED=$([[ "$ENABLE_TAILSCALE" == yes ]] && echo true || echo false)
 TAILSCALE_HOSTNAME=nexus-$(python3 -c 'import secrets; print(secrets.token_hex(4))')
 NEXUS_TS_USERSPACE=true
+NEXUS_KUBO_ENABLED=$([[ "$IPFS_PROVIDER" == kubo ]] && echo true || echo false)
 TS_AUTHKEY=
 TS_EXTRA_ARGS=
 
@@ -1879,6 +1922,7 @@ COMPOSE_PROFILES_LIST=""
 [[ "$HTTPS_SETUP" == "yes" ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}https"
 [[ "$HTTPS_SETUP" == "yes" && -n "$DUCKDNS_SUBDOMAIN" ]] && COMPOSE_PROFILES_LIST="$COMPOSE_PROFILES_LIST,duckdns"
 [[ "$ENABLE_TAILSCALE" == yes ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}tailscale"
+[[ "$IPFS_PROVIDER" == kubo ]] && COMPOSE_PROFILES_LIST="${COMPOSE_PROFILES_LIST:+$COMPOSE_PROFILES_LIST,}kubo"
 printf "\nCOMPOSE_PROFILES=%s\n" "$COMPOSE_PROFILES_LIST" >> .env
 ok ".env written"
 
@@ -2004,7 +2048,7 @@ elif [[ "$START" == "yes" ]]; then
   if [[ "$ENABLE_TAILSCALE" == yes ]]; then profiles+=(--profile tailscale); fi
   # The wizard's saved choices, not ambient profiles or enrollment inputs,
   # decide which optional services start.
-  unset COMPOSE_PROFILES TS_AUTHKEY TS_EXTRA_ARGS NEXUS_TS_USERSPACE TAILSCALE_HOSTNAME TAILSCALE_IMAGE
+  unset COMPOSE_PROFILES TS_AUTHKEY TS_EXTRA_ARGS NEXUS_TS_USERSPACE TAILSCALE_HOSTNAME TAILSCALE_IMAGE NEXUS_KUBO_ENABLED
   if ! "${compose_args[@]}" "${profiles[@]}" pull --quiet; then
     warn "Image pull failed - check your network and the registry; continuing with 'up'"
   fi
