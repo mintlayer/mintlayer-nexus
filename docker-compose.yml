@@ -18,7 +18,7 @@ x-node-rpc-env: &node-rpc-env
 # BEGIN installer:watchtower-targets
 x-watchtower-targets: &watchtower-targets
   com.centurylinklabs.watchtower.enable: "${NEXUS_WATCHTOWER_ENABLED:-false}"
-  com.centurylinklabs.watchtower.monitor-only: "true"
+  com.centurylinklabs.watchtower.monitor-only: "${NEXUS_WATCHTOWER_MONITOR_ONLY:-true}"
   com.centurylinklabs.watchtower.scope: "nexus-${COMPOSE_PROJECT_NAME}"
 # END installer:watchtower-targets
 
@@ -28,7 +28,7 @@ services:
   # ─────────────────────────────────────────
   node-daemon:
     <<: *common
-    # Watchtower can check for updates; apply updates manually.
+    # Opt-in Watchtower can update this container when its configured tag changes.
     # For strict supply-chain pinning, set ML_*_IMAGE env overrides to a
     # digest-pinned ref, e.g. ML_NODE_DAEMON_IMAGE=mintlayer/node-daemon@sha256:<digest>.
     image: "${ML_NODE_DAEMON_IMAGE:-ghcr.io/mintlayer/web-gui/node-daemon:latest}"
@@ -268,7 +268,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     command:
-      - --monitor-only
+      - --monitor-only=${NEXUS_WATCHTOWER_MONITOR_ONLY:-true}
       - --label-enable
       - --enable-lifecycle-hooks=false
       - --scope=nexus-${COMPOSE_PROJECT_NAME}
