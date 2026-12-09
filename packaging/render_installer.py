@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Render the standalone Bash installer from shared deployment fragments."""
+"""Render the standalone installers from shared deployment fragments."""
 import argparse
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'deploy/linux.sh'
+WINDOWS_SOURCE = ROOT / 'deploy/windows.ps1'
+WINDOWS_FRAGMENTS = {'kubo-client-networks', 'kubo-client-env', 'kubo', 'kubo-networks', 'kubo-state',
+                     'tailscale', 'tailscale-health', 'tailscale-state', 'tailscale-serve', 'lan-caddy'}
 REGISTRY = 'ghcr.io/mintlayer/web-gui'
 CORE_IMAGES = {
     'ML_NODE_DAEMON_IMAGE': 'node-daemon',
@@ -30,9 +33,7 @@ def fragments(text):
     return result
 
 
-def render_linux(source=None):
-    if source is None:
-        source = SOURCE.read_text()
+def shared_fragments():
     shared = fragments((ROOT / 'docker-compose.yml').read_text())
     shared['tailscale-serve'] = (ROOT / 'tailscale/serve-config.json').read_text()
     shared['tailscale-enroll'] = (ROOT / 'tailscale/enroll.sh').read_text()
@@ -46,6 +47,10 @@ def render_linux(source=None):
                 '\tauto_https disable_redirects\n\tadmin off\n\tservers {\n\t\tprotocols h1 h2\n\t}\n')
     shared['lan-caddy'] = caddyfile.replace('\tlocal_certs\n', globals_).replace(marker,
         '\t@outside_lan not remote_ip {$NEXUS_LAN_CIDR}\n\trespond @outside_lan 403')
+    return shared
+
+
+def embed(source, shared):
     embedded = fragments(source)
     unknown = embedded.keys() - shared.keys()
     if unknown:
@@ -54,6 +59,21 @@ def render_linux(source=None):
     if missing:
         raise ValueError(f'Missing installer fragments: {", ".join(sorted(missing))}')
     return BLOCK.sub(lambda m: m['start'] + shared[m['key']] + m['end'], source)
+
+
+def render_linux(source=None):
+    return embed(SOURCE.read_text() if source is None else source, shared_fragments())
+
+
+def render_windows(*, kubo_available=False, preview_tag=None, preview_images=None):
+    shared = shared_fragments()
+    text = embed(WINDOWS_SOURCE.read_text(encoding='utf-8-sig'), {key: shared[key] for key in WINDOWS_FRAGMENTS})
+    if kubo_available:
+        text = text.replace('$KuboSetupAvailable = $false #', '$KuboSetupAvailable = $true #')
+    if preview_tag:
+        text = text.replace("$KuboPreviewTag = ''\n$KuboPreviewImages = ''",
+                            f"$KuboPreviewTag = '{preview_tag}'\n$KuboPreviewImages = @'\n{preview_images}\n'@")
+    return text
 
 
 def linux_release_images(version, core_version):
@@ -73,6 +93,7 @@ def with_linux_release_images(text, version, core_version):
 
 def write_installers(directory, *, without_kubo=False, kubo_preview_tag=None, kubo_core_version=None):
     text = render_linux()
+    defaults = None
     if without_kubo:
         if kubo_preview_tag is not None:
             raise ValueError('Cannot combine the Kubo preview with --without-kubo')
@@ -91,6 +112,8 @@ def write_installers(directory, *, without_kubo=False, kubo_preview_tag=None, ku
         path = directory / name
         path.write_text(text)
         path.chmod(0o755)
+    windows = render_windows(kubo_available=not without_kubo, preview_tag=kubo_preview_tag, preview_images=defaults)
+    (directory / 'windows.ps1').write_text(windows, encoding='utf-8-sig', newline='\r\n')
 
 
 if __name__ == '__main__':
@@ -104,6 +127,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.sync and args.output is None and not (args.without_kubo or args.kubo_preview_tag or args.kubo_core_version):
         SOURCE.write_text(render_linux())
+        WINDOWS_SOURCE.write_text(render_windows(), encoding='utf-8-sig')
     elif not args.sync and args.output is not None:
         write_installers(args.output, without_kubo=args.without_kubo, kubo_preview_tag=args.kubo_preview_tag,
                          kubo_core_version=args.kubo_core_version)

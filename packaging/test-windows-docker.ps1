@@ -285,7 +285,8 @@ Write-Output 'Docker readiness exit-code checks passed (no Docker engine contact
 
 foreach ($name in @('Invoke-LocalDocker', 'Get-LocalDockerEndpoint', 'Assert-NewComposeProject',
                     'Assert-DeploymentEnvironment', 'Assert-LinuxDockerEngine', 'Start-FreshComposeProject',
-                    'Invoke-FirstComposeStart', 'Publish-FreshPreferences')) {
+                    'Invoke-FirstComposeStart', 'Publish-FreshPreferences', 'Clear-NexusComposeEnvironment',
+                    'Restore-NexusComposeEnvironment')) {
     . (Read-InstallFunction $name)
 }
 $endpoint = 'npipe:////./pipe/dockerDesktopLinuxEngine'
@@ -330,6 +331,8 @@ try {
         'WALLET_RPC_USERNAME=wallet_user', 'NODE_RPC_PASSWORD=test-fixture', 'WALLET_RPC_PASSWORD=wallet-fixture',
         'ML_USER_ID=1000', 'ML_GROUP_ID=1000', 'INDEXER_ENABLED=false', 'ENABLE_HTTPS=false',
         'COMPOSE_PROFILES=', 'DOMAIN=', 'DUCKDNS_SUBDOMAIN=', 'DUCKDNS_TOKEN=',
+        'NEXUS_ACCESS_MODE=local', 'NEXUS_LAN_IP=', 'NEXUS_LAN_CIDR=', 'NEXUS_LAN_PORT=',
+        'TAILSCALE_HOSTNAME=nexus-aabbccdd', 'NEXUS_TS_USERSPACE=true', 'IPFS_PROVIDER=', 'NEXUS_KUBO_ENABLED=false',
         ('SESSION_SECRET=' + 'a' * 64), ('BITCOIN_WALLET_SEED_KEY=' + 'b' * 64)) -join "`n"
     [IO.File]::WriteAllText($envFile, '')
     [IO.File]::WriteAllText((Join-Path $temp '.nexus-ready'), '')

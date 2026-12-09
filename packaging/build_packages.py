@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from render_installer import REGISTRY, render_linux, with_linux_release_images
+from render_installer import REGISTRY, render_linux, render_windows, with_linux_release_images
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -28,15 +28,15 @@ def validate_version(version):
         raise ValueError('Expected a plain release version such as 1.0.0 or 1.0.0-rc3')
 
 
-def stage(path, version, *, pin_linux_release=False):
+def stage(path, version, *, pin_release=False):
     validate_version(version)
-    if pin_linux_release:
+    if pin_release:
         workflow = (ROOT / '.github/workflows/mintlayer-daemons.yml').read_text()
         core_ref = re.search(r'^  ML_CORE_REF: v([0-9]+\.[0-9]+\.[0-9]+)$', workflow, re.MULTILINE)
         if not core_ref:
-            raise ValueError('Tagged Linux packages need a versioned Mintlayer Core build')
+            raise ValueError('Tagged packages need a versioned Mintlayer Core build')
     for name in ('linux.sh', 'windows.ps1'):
-        text = render_linux() if name == 'linux.sh' else (ROOT / 'deploy' / name).read_text(encoding='utf-8-sig')
+        text = render_linux() if name == 'linux.sh' else render_windows(kubo_available=pin_release)
         for image in DOCKERHUB_IMAGES:
             expected = f'mintlayer/{image}:latest'
             if text.count(expected) != 1:
@@ -45,12 +45,12 @@ def stage(path, version, *, pin_linux_release=False):
             expected = f'{REGISTRY}/{image}:latest'
             if text.count(expected) != 1:
                 raise ValueError(f'{name}: expected exactly one image default for {image}: {expected}')
+        if pin_release:
+            text = with_linux_release_images(text, version, core_ref[1])
         if name.endswith('.ps1'):
             # Windows PowerShell 5.1 needs a BOM to recognise UTF-8 source.
             (path / name).write_text(text, encoding='utf-8-sig', newline='\r\n')
         else:
-            if pin_linux_release:
-                text = with_linux_release_images(text, version, core_ref[1])
             (path / name).write_text(text, encoding='utf-8')
     for name in ('mintlayer-nexus', 'mintlayer-nexus.cmd', 'setup.ps1', 'README.txt'):
         shutil.copyfile(HERE / name, path / name)
@@ -66,7 +66,7 @@ def build(output, version):
     with tempfile.TemporaryDirectory(prefix='nexus-package-') as temp:
         path = Path(temp)
         tagged = os.environ.get('GITHUB_REF') == f'refs/tags/v{version}'
-        stage(path, version, pin_linux_release=tagged)
+        stage(path, version, pin_release=tagged)
         # Use the ZIP on published pre-releases, and test the desktop
         # installers on branches. MSI in particular drops SemVer's RC suffix.
         prerelease_tag = '-' in version and tagged

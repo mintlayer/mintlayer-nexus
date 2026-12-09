@@ -11,7 +11,9 @@ foreach ($name in @('Resolve-InstallDirectory', 'Select-InstallDirectory', 'New-
                     'Write-Utf8', 'Invoke-Bootstrap', 'Assert-NewComposeProject', 'Test-AbsoluteWindowsPath',
                     'Get-DockerDesktopInstallRecords', 'Find-DockerDesktop', 'Add-DockerDesktopToPath',
                     'Test-LocalDockerEndpoint', 'Invoke-LocalDocker', 'Assert-DeploymentEnvironment', 'Assert-LinuxDockerEngine',
-                    'Start-FreshComposeProject', 'Invoke-FirstComposeStart')) {
+                    'Start-FreshComposeProject', 'Invoke-FirstComposeStart', 'Clear-NexusComposeEnvironment', 'Restore-NexusComposeEnvironment',
+                    'Get-NexusLanSubnet', 'Get-NexusLanAddresses', 'Assert-NexusLanAddress', 'Get-NexusTailnetUrl', 'Test-NexusHttp',
+                    'Get-NexusTailscaleJson', 'Write-NexusBrowserStep', 'Wait-NexusTailnet', 'Wait-NexusLan', 'Show-NexusAccess')) {
     $fn = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $fn) { throw "Missing installer function: $name" }
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -144,6 +146,8 @@ try {
         'WALLET_RPC_USERNAME=wallet_user', 'NODE_RPC_PASSWORD=test-fixture', 'WALLET_RPC_PASSWORD=wallet-fixture',
         'ML_USER_ID=1000', 'ML_GROUP_ID=1000', 'INDEXER_ENABLED=false', 'ENABLE_HTTPS=false',
         'COMPOSE_PROFILES=', 'DOMAIN=', 'DUCKDNS_SUBDOMAIN=', 'DUCKDNS_TOKEN=',
+        'NEXUS_ACCESS_MODE=local', 'NEXUS_LAN_IP=', 'NEXUS_LAN_CIDR=', 'NEXUS_LAN_PORT=',
+        'TAILSCALE_HOSTNAME=nexus-aabbccdd', 'NEXUS_TS_USERSPACE=true', 'IPFS_PROVIDER=', 'NEXUS_KUBO_ENABLED=false',
         ('SESSION_SECRET=' + 'a' * 64), ('BITCOIN_WALLET_SEED_KEY=' + 'b' * 64)) -join "`n"
     [IO.File]::WriteAllText((Join-Path $expected '.env'), $settings)
     $env:DOCKER_HOST = 'tcp://127.0.0.1:2375'

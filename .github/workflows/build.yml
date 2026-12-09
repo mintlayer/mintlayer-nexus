@@ -211,8 +211,6 @@ jobs:
             render_flags+=(--kubo-preview-tag "$NEXUS_PAGES_KUBO_PREVIEW_TAG" --kubo-core-version 1.4.1)
           fi
           python3 packaging/render_installer.py "${render_flags[@]}" _site
-          # Windows PowerShell 5.1 needs a BOM when running a downloaded file.
-          python3 -c "from pathlib import Path; Path('_site/windows.ps1').write_text(Path('deploy/windows.ps1').read_text(encoding='utf-8-sig'), encoding='utf-8-sig', newline='\r\n')"
           cp deploy/agent-prompt.txt _site/agent-prompt.txt
           chmod +x _site/windows.ps1
           # Favicons (same files as www.mintlayer.org)

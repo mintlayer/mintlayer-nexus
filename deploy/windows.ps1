@@ -32,9 +32,15 @@ function Test-NonInteractiveSetup([bool]$IsGuided) {
     return (-not $IsGuided -and ($env:ML_NONINTERACTIVE -eq '1' -or $env:NONINTERACTIVE -eq '1'))
 }
 $script:NonInteractive = Test-NonInteractiveSetup $Guided.IsPresent
+$KuboSetupAvailable = $false # enabled by the renderer for compatible images
+$KuboPreviewTag = ''
+$KuboPreviewImages = ''
 
-function Exit-ML([int]$Code = 0) {
-    if (-not $script:NonInteractive) { Read-Host "Press Enter to close" | Out-Null }
+function Exit-ML([int]$Code = 0, [switch]$QuietPause) {
+    if (-not $script:NonInteractive) {
+        if ($QuietPause) { [Console]::ReadLine() | Out-Null }
+        else { Read-Host 'Press Enter to close' | Out-Null }
+    }
     exit $Code
 }
 
@@ -182,15 +188,11 @@ function New-SessionSecret {
 
 function Write-Utf8([string]$Path, [string]$Content) {
     $encoding = [System.Text.UTF8Encoding]::new($false)
-    if ($env:ML_PACKAGED_INSTALL -eq '1') {
-        $file = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
-        try {
-            $bytes = $encoding.GetBytes("$Content")
-            $file.Write($bytes, 0, $bytes.Length)
-        } finally { $file.Dispose() }
-    } else {
-        [IO.File]::WriteAllText($Path, $Content, $encoding)
-    }
+    $file = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
+    try {
+        $bytes = $encoding.GetBytes("$Content")
+        $file.Write($bytes, 0, $bytes.Length)
+    } finally { $file.Dispose() }
 }
 
 function Get-HomeDir {
@@ -318,7 +320,7 @@ function Invoke-EnsureWsl2 {
         Warn-ML "Required Windows features are not enabled: $($needEnable -join ', ')"
         Hint-ML "Docker Desktop requires WSL2 (Virtual Machine Platform + WSL)."
         Write-Host ""
-        $enable = Confirm-ML "Enable these features now? (Administrator required; a reboot will be needed)" 'Y'
+        $enable = Confirm-ML 'Enable these features now? (Administrator required; a reboot will be needed)' 'N' -Explicit
         if ($enable -eq 'yes') {
             foreach ($f in $needEnable) {
                 Enable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart | Out-Null
@@ -350,7 +352,7 @@ function Invoke-CheckPrereqs {
         $winget = Get-Command winget -ErrorAction SilentlyContinue
         if ($winget -and $script:IsAdmin) {
             Invoke-EnsureWsl2
-            $install = Confirm-ML "Install Docker Desktop automatically via winget?" 'Y'
+            $install = Confirm-ML 'Install Docker Desktop automatically via winget?' 'N' -Explicit
             if ($install -eq 'yes') {
                 Step-ML "Installing Docker Desktop"
                 winget install --id Docker.DockerDesktop --scope machine `
@@ -386,13 +388,9 @@ function Invoke-CheckPrereqs {
         Die-ML "Docker Desktop is installed but not running. Start Docker Desktop (whale icon in the system tray), wait for it to finish loading, then re-run this script."
     }
 
-    if ($env:ML_PACKAGED_INSTALL -eq '1') {
-        $script:DockerEndpoint = Get-LocalDockerEndpoint
-        Invoke-LocalDocker $script:DockerEndpoint @('compose', 'version') 2>$null | Out-Null
-    } else {
-        docker compose version 2>$null | Out-Null
-    }
-    if ($LASTEXITCODE -ne 0 -and ($env:ML_PACKAGED_INSTALL -eq '1' -or -not (Get-Command docker-compose -ErrorAction SilentlyContinue))) {
+    $script:DockerEndpoint = Get-LocalDockerEndpoint
+    Invoke-LocalDocker $script:DockerEndpoint @('compose', 'version') 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
         Die-ML "Docker Compose is not available. Reinstall Docker Desktop (Compose v2 is bundled): https://docs.docker.com/desktop/install/windows-install/"
     }
     if ($script:DockerEndpoint) {
@@ -420,8 +418,8 @@ function Select-InstallDirectory {
         $script:InstallDir = if ($env:INSTALL_DIR) { $env:INSTALL_DIR } else { Join-Path (Get-HomeDir) 'mintlayer' }
         Write-Host "${GRAY}│  Non-interactive: installing to $($script:InstallDir)${RESET}"
         $script:InstallDir = Resolve-InstallDirectory $script:InstallDir
-        if ($env:ML_PACKAGED_INSTALL -eq '1' -and (Test-Path -LiteralPath $script:InstallDir)) {
-            Die-ML 'Packaged setup needs a new directory it can create. Existing installs must be upgraded separately.'
+        if (Test-Path -LiteralPath $script:InstallDir) {
+            Die-ML 'Setup needs a new directory. Keep your existing installation and wallets; do not reinstall over them.'
         }
         Divider-ML
         return
@@ -435,32 +433,8 @@ function Select-InstallDirectory {
         $chosen = if ([string]::IsNullOrEmpty($val)) { $default } else { $val }
         $script:InstallDir = Resolve-InstallDirectory $chosen
 
-        if ($env:ML_PACKAGED_INSTALL -ne '1' -or -not (Test-Path -LiteralPath $script:InstallDir)) {
-            break
-        }
-
-        $hasItems = @(Get-ChildItem -LiteralPath $script:InstallDir -Force -ErrorAction SilentlyContinue).Count -gt 0
-        if ($hasItems) {
-            Warn-ML "Directory '$($script:InstallDir)' already exists and is not empty."
-            $backupPrompt = 'Back up the existing directory and continue installing here?'
-        } else {
-            Warn-ML "Directory '$($script:InstallDir)' already exists."
-            $backupPrompt = 'Move the existing empty directory aside and continue installing here?'
-        }
-        $answer = Confirm-ML $backupPrompt 'N' -Explicit
-        if ($answer -eq 'yes') {
-            $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-            $backupDir = "$($script:InstallDir).backup-$stamp"
-            $suffix = 1
-            while (Test-Path -LiteralPath $backupDir) {
-                $backupDir = "$($script:InstallDir).backup-$stamp-$suffix"
-                $suffix++
-            }
-            Move-Item -LiteralPath $script:InstallDir -Destination $backupDir
-            Ok-ML "Backed up existing directory to $backupDir"
-            break
-        }
-        Hint-ML 'Choose a different directory.'
+        if (-not (Test-Path -LiteralPath $script:InstallDir)) { break }
+        Warn-ML 'This directory already exists. Choose a new directory; setup will not move or overwrite your data.'
     }
     Divider-ML
 }
@@ -535,25 +509,16 @@ function New-PrivateInstallDirectory([string]$Path) {
 
 # ── Bootstrap: create the directory and write docker-compose.yml ───────────────
 function Invoke-Bootstrap {
-    if ($env:ML_PACKAGED_INSTALL -eq '1') {
-        if (Test-Path -LiteralPath $script:InstallDir) {
-            Die-ML 'Packaged setup needs a new directory it can create. Existing installs must be upgraded separately.'
-        }
-        $script:ComposeProject = 'nexus-' + [Guid]::NewGuid().ToString('n')
-        Assert-NewComposeProject $script:DockerEndpoint $script:ComposeProject
-        New-PrivateInstallDirectory $script:InstallDir
-        Write-Utf8 (Join-Path $script:InstallDir '.nexus-docker-host') $script:DockerEndpoint
-    } else {
-        [IO.Directory]::CreateDirectory($script:InstallDir) | Out-Null
-    }
+    if (Test-Path -LiteralPath $script:InstallDir) { Die-ML 'Setup needs a new directory. No files were changed.' }
+    $script:ComposeProject = 'nexus-' + [Guid]::NewGuid().ToString('n')
+    Assert-NewComposeProject $script:DockerEndpoint $script:ComposeProject
+    New-PrivateInstallDirectory $script:InstallDir
+    Write-Utf8 (Join-Path $script:InstallDir '.nexus-docker-host') $script:DockerEndpoint
     Set-Location -LiteralPath $script:InstallDir
 
     $composePath = Join-Path $script:InstallDir 'docker-compose.yml'
-    if ($env:ML_PACKAGED_INSTALL -ne '1' -and (Test-Path -LiteralPath $composePath)) {
-        Ok-ML "docker-compose.yml already exists - skipping"
-    } else {
-        # Single-quoted here-string: PowerShell does NOT expand $ signs inside @'...'@
-        $compose = @'
+    # Single-quoted here-string: PowerShell does NOT expand $ signs inside @'...'@
+    $compose = @'
 x-common: &common
   volumes:
     - "./mintlayer-data:/home/mintlayer"
@@ -625,6 +590,9 @@ services:
   # Web GUI (Astro SSR app)
   # ─────────────────────────────────────────
   web-gui:
+    # BEGIN installer:kubo-client-networks
+    networks: [default, ipfs-private]
+    # END installer:kubo-client-networks
     image: "${ML_WEB_GUI_IMAGE:-mintlayer/web-gui:latest}"
     # Run as the invoking host user (same as the repo compose) so the
     # bind-mounted prefs DB and uploads/ stay owned by one uid.
@@ -652,6 +620,9 @@ services:
       INDEXER_URL: "http://api-web-server:3000"
       PINATA_JWT: "${PINATA_JWT:-}"
       IPFS_PROVIDER: "${IPFS_PROVIDER:-}"
+      # BEGIN installer:kubo-client-env
+      NEXUS_KUBO_ENABLED: "${NEXUS_KUBO_ENABLED:-false}"
+      # END installer:kubo-client-env
       FILEBASE_TOKEN: "${FILEBASE_TOKEN:-}"
       SESSION_SECRET: "${SESSION_SECRET}"
       WALLET_RPC_CMD: "${WALLET_RPC_CMD:-}"
@@ -769,6 +740,22 @@ services:
     restart: unless-stopped
 
   # ─────────────────────────────────────────
+  lan-gateway:
+    image: caddy:2-alpine
+    environment:
+      WEB_GUI_HOST: "${NEXUS_LAN_IP:-127.0.0.1}"
+      NEXUS_LAN_CIDR: "${NEXUS_LAN_CIDR:-127.0.0.1/32}"
+    ports:
+      - "${NEXUS_LAN_IP:-127.0.0.1}:${NEXUS_LAN_PORT:-8443}:443"
+    volumes:
+      - "./nexus-lan.Caddyfile:/etc/caddy/Caddyfile:ro"
+      - "caddy-data:/data"
+      - "caddy-config:/config"
+    depends_on:
+      - web-gui
+    profiles: [lan]
+    restart: unless-stopped
+
   # Optional: DuckDNS dynamic DNS updater  (profile: duckdns)
   # Keeps your duckdns.org subdomain pointing at this server's IP.
   # Activate alongside https: docker compose --profile https --profile duckdns up -d
@@ -847,26 +834,362 @@ services:
       - bitcoin
     restart: unless-stopped
 
+  # BEGIN installer:tailscale
+  tailscale:
+    image: "${TAILSCALE_IMAGE:-tailscale/tailscale:stable}"
+    hostname: "${TAILSCALE_HOSTNAME:-nexus}"
+    # Deliberately NOT watchtower-managed (watchtower runs --label-enable):
+    # this sidecar sits on the trust path - TRUST_PROXY=true depends on its
+    # XFF-overwriting behavior - so upgrade it deliberately
+    # (docker compose pull tailscale). Default tag :stable tracks the
+    # Tailscale stable channel (not :latest); override via TAILSCALE_IMAGE.
+    depends_on:
+      - web-gui
+    environment:
+      # State must persist, or the node re-authenticates (new tailnet
+      # identity) on every restart.
+      TS_STATE_DIR: "/state"
+      TS_HOSTNAME: "${TAILSCALE_HOSTNAME:-nexus}"
+      # Empty = interactive login URL in the logs. A tskey-auth-... here
+      # joins headlessly (init.sh stores it in .env, 0600 + gitignored).
+      TS_AUTHKEY: "${TS_AUTHKEY:-}"
+      # Keep existing state across restarts even when TS_AUTHKEY is rotated.
+      TS_AUTH_ONCE: "true"
+      # Never adopt tailnet DNS settings: compose service names (web-gui,
+      # wallet-rpc-daemon, ...) must keep resolving via Docker's DNS.
+      TS_ACCEPT_DNS: "false"
+      TS_USERSPACE: "${NEXUS_TS_USERSPACE:-false}"
+      # Serves the GUI on the tailnet at ${TS_CERT_DOMAIN}:443 - see
+      # ./tailscale/serve-config.json.
+      TS_SERVE_CONFIG: "/config/serve-config.json"
+      # Optional 'tailscale up' extras, e.g. --advertise-tags=tag:nexus
+      # (recommended so a tailnet ACL can scope this device).
+      TS_EXTRA_ARGS: "${TS_EXTRA_ARGS:-}"
+    volumes:
+      - "tailscale-state:/state"
+      - "./tailscale:/config:ro"
+  # END installer:tailscale
+  # BEGIN installer:tailscale-health
+    healthcheck:
+      # --json exits 0 whenever tailscaled answers, including NeedsLogin;
+      # plain status exits 1 ("Logged out.") and would mark the sidecar
+      # unhealthy for the whole login-approval window.
+      test: ["CMD", "tailscale", "status", "--peers=false", "--json"]
+      interval: "30s"
+      timeout: "10s"
+      retries: "5"
+      start_period: "30s"
+    profiles: [tailscale]
+    restart: unless-stopped
+  # END installer:tailscale-health
+  # BEGIN installer:kubo
+  kubo:
+    image: ipfs/kubo:v0.43.2@sha256:31b965f24ee47e3cb3832a5e3973f5102dd643932a9621a8c2fd7dbe5a0a799b
+    # Only the web GUI shares the private RPC/gateway network. The other
+    # network gives the IPFS node egress for dialing peers without host ports.
+    networks: [ipfs-private, ipfs-egress]
+    volumes:
+      - kubo-data:/data/ipfs
+    environment:
+      IPFS_PROFILE: server
+    profiles: [kubo]
+    restart: unless-stopped
+  # END installer:kubo
+
+# BEGIN installer:kubo-networks
+networks:
+  ipfs-private:
+    internal: true
+  ipfs-egress:
+# END installer:kubo-networks
+
 volumes:
   postgres-data:
   caddy-data:
   caddy-config:
+  # BEGIN installer:tailscale-state
+  tailscale-state:
+  # END installer:tailscale-state
+  # BEGIN installer:kubo-state
+  kubo-data:
+  # END installer:kubo-state
 
 '@
-        if ($script:ComposeProject) { $compose = "name: $($script:ComposeProject)`n`n$compose" }
-        Write-Utf8 $composePath $compose
-        Ok-ML "docker-compose.yml written to $($script:InstallDir)"
+    Write-Utf8 $composePath "name: $($script:ComposeProject)`n`n$compose"
+    Ok-ML "docker-compose.yml written to $($script:InstallDir)"
+    $shared = foreach ($name in @('Test-AbsoluteWindowsPath', 'Get-DockerDesktopInstallRecords', 'Find-DockerDesktop',
+            'Add-DockerDesktopToPath', 'Test-LocalDockerEndpoint', 'Invoke-LocalDocker', 'Assert-NewComposeProject',
+            'Assert-LinuxDockerEngine', 'Assert-DeploymentEnvironment', 'Start-FreshComposeProject', 'Invoke-FirstComposeStart',
+            'Clear-NexusComposeEnvironment', 'Restore-NexusComposeEnvironment', 'Get-NexusLanSubnet', 'Get-NexusLanAddresses',
+            'Assert-NexusLanAddress', 'Get-NexusTailnetUrl', 'Test-NexusHttp', 'Get-NexusTailscaleJson', 'Write-NexusBrowserStep',
+            'Wait-NexusTailnet', 'Wait-NexusLan', 'Show-NexusAccess')) {
+        "function $name {`n$((Get-Item -LiteralPath "Function:\$name").Definition)`n}"
     }
-    if ($script:ComposeProject) {
-        $helper = foreach ($name in @('Test-AbsoluteWindowsPath', 'Get-DockerDesktopInstallRecords', 'Find-DockerDesktop',
-                'Add-DockerDesktopToPath', 'Test-LocalDockerEndpoint', 'Invoke-LocalDocker', 'Assert-NewComposeProject',
-                'Assert-LinuxDockerEngine', 'Assert-DeploymentEnvironment', 'Start-FreshComposeProject', 'Invoke-FirstComposeStart')) {
-            "function $name {`n$((Get-Item -LiteralPath "Function:\$name").Definition)`n}"
-        }
-        $content = (@('$ErrorActionPreference = "Stop"') + @($helper) + @('Start-FreshComposeProject $PSScriptRoot')) -join "`n"
-        Write-Utf8 (Join-Path $script:InstallDir 'nexus-start.ps1') $content
-    }
+    $body = (@('$ErrorActionPreference = "Stop"') + @($shared)) -join "`n"
+    Write-Utf8 (Join-Path $script:InstallDir 'nexus-start.ps1') ($body + "`n" + 'Start-FreshComposeProject $PSScriptRoot; Show-NexusAccess $PSScriptRoot')
+    Write-Utf8 (Join-Path $script:InstallDir 'nexus-access.ps1') ($body + "`n" + 'Show-NexusAccess $PSScriptRoot')
     Divider-ML
+}
+
+# Functions used by the installer and its saved access helper.
+function Get-NexusLanSubnet([string]$Address, [int]$Prefix) {
+    if ($Address -cnotmatch '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$' -or $Prefix -lt 8 -or $Prefix -gt 30) { return }
+    $ip = $null
+    if (-not [Net.IPAddress]::TryParse($Address, [ref]$ip) -or $ip.ToString() -cne $Address) { return }
+    $parts = $ip.GetAddressBytes()
+    $minimum = if ($parts[0] -eq 10) { 8 }
+        elseif ($parts[0] -eq 172 -and $parts[1] -in (16..31)) { 12 }
+        elseif ($parts[0] -eq 192 -and $parts[1] -eq 168) { 16 }
+        else { 33 }
+    if ($Prefix -lt $minimum) { return }
+    $hostBits = 32 - $Prefix
+    $n = ([uint64]$parts[0] -shl 24) -bor ([uint64]$parts[1] -shl 16) -bor ([uint64]$parts[2] -shl 8) -bor $parts[3]
+    $network = ($n -shr $hostBits) -shl $hostBits
+    if ($n -eq $network -or $n -eq ($network + (([uint64]1 -shl $hostBits) - 1))) { return }
+    $octets = foreach ($shift in @(24, 16, 8, 0)) { ($network -shr $shift) -band 255 }
+    return "$($octets -join '.')/$Prefix"
+}
+
+function Get-NexusLanAddresses {
+    foreach ($entry in Get-NetIPAddress -AddressFamily IPv4 -AddressState Preferred -ErrorAction Stop) {
+        $subnet = Get-NexusLanSubnet $entry.IPAddress $entry.PrefixLength
+        if ($subnet) {
+            [pscustomobject]@{ IP = $entry.IPAddress; Subnet = $subnet; Adapter = $entry.InterfaceAlias }
+        }
+    }
+}
+
+function Assert-NexusLanAddress([string]$Address, [string]$Subnet, [int]$Port, [switch]$CheckPort) {
+    if ($Port -lt 1024 -or $Port -gt 65535 -or -not @(Get-NexusLanAddresses | Where-Object {
+                $_.IP -ceq $Address -and $_.Subnet -ceq $Subnet })) {
+        throw 'Select an assigned private IPv4 address and a port from 1024 to 65535.'
+    }
+    if ($CheckPort) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Parse($Address), $Port)
+        $listener.ExclusiveAddressUse = $true
+        try { $listener.Start() } catch { throw 'The selected LAN address or port is in use.' }
+        finally { $listener.Stop() }
+    }
+}
+
+function Get-NexusTailnetUrl($Status, $Serve) {
+    if ($Status.BackendState -cne 'Running' -or @($Serve.AllowFunnel.PSObject.Properties | Where-Object Value -eq $true).Count) { return }
+    $name = ([string]$Status.Self.DNSName).TrimEnd('.')
+    if ($name -cnotmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$') { return }
+    $listener = $Serve.TCP.'443'
+    $site = $Serve.Web."${name}:443"
+    if ($listener.HTTPS -eq $true -and $site.Handlers.'/'.Proxy -ceq 'http://web-gui:4321') {
+        return "https://$name/setup"
+    }
+}
+
+function Test-NexusHttp([string]$Url, [string]$Certificate) {
+    $curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
+    if (-not [IO.File]::Exists($curl)) { return $false }
+    $options = @('--silent', '--max-time', '3', '--noproxy', '*', '--output', 'NUL', '--write-out', '%{http_code}')
+    if ($Certificate) { $options += @('--cacert', $Certificate) }
+    $response = & $curl @options $Url 2>$null
+    return ($LASTEXITCODE -eq 0 -and $response -match '^[23][0-9]{2}$')
+}
+
+function Get-NexusTailscaleJson([string]$Endpoint, [string[]]$Compose, [string[]]$Request) {
+    $text = Invoke-LocalDocker $Endpoint ($Compose + @('exec', '-T', 'tailscale', 'tailscale') + $Request) 2>$null | Out-String
+    if ($LASTEXITCODE -ne 0 -or -not $text.Trim()) { return }
+    try { return ($text | ConvertFrom-Json -ErrorAction Stop) } catch { return }
+}
+
+function Write-NexusBrowserStep([string]$Url, [string]$Context) {
+    Write-Host "`nNEXT STEP: Open Nexus in your browser to set up your wallet."
+    if ($Context) { Write-Host $Context }
+    Write-Host "`n$Url"
+}
+
+function Wait-NexusTailnet([string]$Endpoint, [string[]]$Compose, [bool]$Interactive) {
+    Write-Host 'Connecting Nexus to your private Tailscale network.'
+    $lastLink = $lastMessage = ''
+    do {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            $status = Get-NexusTailscaleJson $Endpoint $Compose @('status', '--json', '--peers=false')
+            $message = 'Waiting for the Tailscale service to respond.'
+            $question = 'Check the Tailscale service again?'
+            switch ($status.BackendState) {
+                'NeedsLogin' {
+                    $link = [string]$status.AuthURL
+                    if ($Interactive -and $link -cmatch '^https://login\.tailscale\.com/a/[a-zA-Z0-9]+$' -and $link -cne $lastLink) {
+                        $caption = if ($lastLink) { 'Approval link changed. Use this new link instead' } else { 'Open this approval link in your browser' }
+                        Write-Host "${caption}: $link"
+                        $lastLink = $link
+                    }
+                    $message = if ($lastLink) { 'Approve this Nexus device in your browser.' } else { 'Waiting for a browser approval link.' }
+                    $question = 'Check again for browser approval?'
+                }
+                'NeedsMachineAuth' {
+                    $message = 'Ask a tailnet administrator to approve this Nexus device on the Machines page.'
+                    $question = 'Check again for administrator approval?'
+                }
+                'Running' {
+                    $serve = Get-NexusTailscaleJson $Endpoint $Compose @('serve', 'status', '--json')
+                    $url = Get-NexusTailnetUrl $status $serve
+                    if ($url -and (Test-NexusHttp 'http://127.0.0.1:4321/setup')) {
+                        Write-Host 'Nexus is ready on your Tailscale network.'
+                        Write-NexusBrowserStep $url 'Use a device connected to the same Tailscale network:'
+                        return $true
+                    }
+                    if ($url) {
+                        $message = 'Tailscale is connected. Waiting for the Nexus web UI to respond.'
+                        $question = 'Check the Nexus web UI again?'
+                    } else {
+                        $message = 'Tailscale sign-in is complete; private HTTPS is not ready. Check MagicDNS and HTTPS Certificates in the Tailscale admin console.'
+                        $question = 'Check private HTTPS again?'
+                    }
+                }
+            }
+            if ($message -cne $lastMessage) { Write-Host $message; $lastMessage = $message }
+            if (-not $Interactive -or $timer.Elapsed.TotalSeconds -ge 90) { break }
+            Start-Sleep -Seconds 3
+        } while ($true)
+        if (-not $Interactive -or (Read-Host "$question [y/N]").Trim() -notin @('y', 'yes')) { return $false }
+    } while ($true)
+}
+
+function Wait-NexusLan([string]$Path, [string]$Endpoint, [string[]]$Compose, [hashtable]$Settings) {
+    Assert-NexusLanAddress $Settings.NEXUS_LAN_IP $Settings.NEXUS_LAN_CIDR ([int]$Settings.NEXUS_LAN_PORT)
+    $url = "https://$($Settings.NEXUS_LAN_IP):$($Settings.NEXUS_LAN_PORT)/setup"
+    $export = Join-Path $Path 'nexus-lan-ca.crt'
+    Write-Host 'Preparing the local HTTPS certificate...'
+    for ($i = 0; $i -lt 8; $i++) {
+        $pem = Invoke-LocalDocker $Endpoint ($Compose + @('exec', '-T', 'lan-gateway', 'cat', '/data/caddy/pki/authorities/local/root.crt')) 2>$null | Out-String
+        if ($LASTEXITCODE -eq 0 -and $pem -cmatch '\A-----BEGIN CERTIFICATE-----\s+([A-Za-z0-9+/=\r\n]+)\s+-----END CERTIFICATE-----\s*\z') {
+            $der = [Convert]::FromBase64String($Matches[1])
+            if ([IO.File]::Exists($export)) {
+                if (([IO.File]::GetAttributes($export) -band [IO.FileAttributes]::ReparsePoint) -or
+                    [IO.File]::ReadAllText($export).Trim() -cne $pem.Trim()) {
+                    throw 'The saved LAN certificate changed or is not a regular file. Verify the CA before trusting it.'
+                }
+            } else {
+                $file = [IO.File]::Open($export, 'CreateNew', 'Write', 'None')
+                try {
+                    $bytes = [Text.Encoding]::ASCII.GetBytes($pem)
+                    $file.Write($bytes, 0, $bytes.Length)
+                } finally { $file.Dispose() }
+            }
+            if (Test-NexusHttp $url $export) {
+                $sha = [Security.Cryptography.SHA256]::Create()
+                try { $fingerprint = [BitConverter]::ToString($sha.ComputeHash($der)).Replace('-', ':') }
+                finally { $sha.Dispose() }
+                Write-Host "On the client, copy and trust this certificate only after verifying its SHA-256 fingerprint: $export"
+                Write-Host $fingerprint
+                Write-NexusBrowserStep $url "Use a device on $($Settings.NEXUS_LAN_CIDR). Do not bypass certificate warnings:"
+                return $true
+            }
+        }
+        Start-Sleep -Seconds 1
+    }
+    Write-Host 'LAN HTTPS is not reachable with the expected certificate. Check the selected LAN address, Windows Firewall and Docker Desktop networking. Setup did not change Windows Firewall.'
+    return $false
+}
+
+function Show-NexusAccess([string]$Path, [bool]$Interactive = $true) {
+    $helper = Join-Path $Path 'nexus-access.ps1'
+    try {
+        if (-not (Test-Path -LiteralPath (Join-Path $Path '.nexus-started') -PathType Leaf)) {
+            throw 'Services have not completed first startup. Use nexus-start.ps1 first.'
+        }
+        $envPath = Join-Path $Path '.env'
+        $settings = Assert-DeploymentEnvironment $envPath
+        $endpoint = [IO.File]::ReadAllText((Join-Path $Path '.nexus-docker-host')).Trim()
+        if (-not (Test-LocalDockerEndpoint $endpoint)) { throw 'The saved Docker endpoint is not a supported local pipe.' }
+        $composePath = Join-Path $Path 'docker-compose.yml'
+        $yaml = [IO.File]::ReadAllText($composePath)
+        if ($yaml -cnotmatch '^name: (nexus-[0-9a-f]{32})\r?\n') { throw 'Missing or invalid deployment project name.' }
+        $compose = @('compose', '--project-name', $Matches[1], '--project-directory', $Path, '--file', $composePath, '--env-file', $envPath)
+        $desktop = Find-DockerDesktop
+        if ($desktop) { Add-DockerDesktopToPath $desktop }
+        $saved = Clear-NexusComposeEnvironment $yaml
+        try {
+            switch ($settings.NEXUS_ACCESS_MODE) {
+                'tailscale' { if (Wait-NexusTailnet $endpoint $compose $Interactive) { return } }
+                'lan' { if (Wait-NexusLan $Path $endpoint $compose $settings) { return } }
+                default {
+                    $url = if ($settings.NEXUS_ACCESS_MODE -eq 'public') { "https://$($settings.DOMAIN)/setup" } else { 'http://127.0.0.1:4321/setup' }
+                    for ($i = 0; $i -lt 8; $i++) {
+                        if (Test-NexusHttp $url) { Write-NexusBrowserStep $url ''; return }
+                        Start-Sleep -Seconds 1
+                    }
+                    Write-Host 'The web interface has not answered at the selected address yet.'
+                }
+            }
+        } finally { Restore-NexusComposeEnvironment $saved }
+    } catch { Write-Warning $_.Exception.Message }
+    Write-Host 'Browser access is not confirmed. Do not rerun setup. Check it again with:'
+    Write-Host "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File `"$helper`""
+}
+
+function Get-NexusServeConfig {
+    $wrapped = @'
+# BEGIN installer:tailscale-serve
+{
+  "TCP": {
+    "443": {
+      "HTTPS": true
+    }
+  },
+  "Web": {
+    "${TS_CERT_DOMAIN}:443": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://web-gui:4321"
+        }
+      }
+    }
+  }
+}
+# END installer:tailscale-serve
+'@
+    $json = $wrapped -creplace '(?m)^# (?:BEGIN|END) installer:tailscale-serve\r?$\n?', ''
+    if (-not ($json | ConvertFrom-Json -ErrorAction Stop)) { throw 'Invalid embedded Tailscale Serve configuration.' }
+    return $json
+}
+
+function Get-NexusLanCaddyfile {
+    return @'
+# BEGIN installer:lan-caddy
+# LAN HTTPS gateway for the web GUI.
+#
+# Mounted read-only into the caddy container (profile "web"). The site
+# address comes from the WEB_GUI_HOST env var (Caddy {$VAR} syntax) - set by
+# docker-compose from the value chosen in init.sh, e.g. ml1.local.
+#
+# `local_certs` makes Caddy act as its own Certificate Authority: it
+# generates a root certificate on first start (persisted in the caddy-data
+# volume) and issues valid TLS certificates for the configured hostname.
+# Browsers warn until the root is imported on the client - download it from
+# Settings → HTTPS in the web GUI, which serves it out of the same volume.
+
+{
+	local_certs
+	default_sni {$WEB_GUI_HOST}
+	skip_install_trust
+	auto_https disable_redirects
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+{$WEB_GUI_HOST} {
+	@outside_lan not remote_ip {$NEXUS_LAN_CIDR}
+	respond @outside_lan 403
+	# Overwrite (not append) X-Forwarded-For: the app trusts the first entry
+	# when TRUST_PROXY=true, so an appended attacker-controlled chain would
+	# defeat per-IP login rate limiting. Overwriting keeps it honest.
+	reverse_proxy web-gui:4321 {
+		header_up X-Forwarded-For {client_ip}
+	}
+}
+# END installer:lan-caddy
+'@
 }
 
 function Assert-LinuxDockerEngine([string]$Endpoint) {
@@ -888,7 +1211,7 @@ function Assert-NewComposeProject([string]$Endpoint, [string]$Project) {
     }
     $volumes = @(Invoke-LocalDocker $Endpoint @('volume', 'ls', '--quiet'))
     if ($LASTEXITCODE -ne 0) { throw 'Could not check reserved Compose volume names.' }
-    foreach ($name in @('postgres-data', 'caddy-data', 'caddy-config')) {
+    foreach ($name in @('postgres-data', 'caddy-data', 'caddy-config', 'tailscale-state', 'kubo-data')) {
         if ($volumes -ccontains "${Project}_$name") {
             throw "Docker Compose project $Project already has a reserved volume. No services were started."
         }
@@ -914,6 +1237,14 @@ function Assert-DeploymentEnvironment([string]$Path) {
         DOMAIN = '^[A-Za-z0-9.-]*$'
         DUCKDNS_SUBDOMAIN = '^[A-Za-z0-9-]*$'
         DUCKDNS_TOKEN = '^[A-Za-z0-9_.:@+/=%~-]*$'
+        NEXUS_ACCESS_MODE = '^(local|lan|tailscale|public)$'
+        NEXUS_LAN_IP = '^[0-9.]*$'
+        NEXUS_LAN_CIDR = '^[0-9./]*$'
+        NEXUS_LAN_PORT = '^[0-9]*$'
+        TAILSCALE_HOSTNAME = '^nexus-[0-9a-f]{8}$'
+        NEXUS_TS_USERSPACE = '^true$'
+        NEXUS_KUBO_ENABLED = '^(true|false)$'
+        IPFS_PROVIDER = '^(|filebase|pinata|kubo)$'
     }
     $settings = @{}
     foreach ($line in [IO.File]::ReadAllLines($Path)) {
@@ -953,9 +1284,38 @@ function Assert-DeploymentEnvironment([string]$Path) {
             $profiles += 'duckdns'
         }
     }
+    if (($settings.NEXUS_ACCESS_MODE -ceq 'public') -ne ($settings.ENABLE_HTTPS -ceq 'true')) {
+        throw 'Saved public HTTPS settings do not match the selected access mode.'
+    }
+    if ($settings.NEXUS_ACCESS_MODE -ceq 'lan') { $profiles += 'lan' }
+    if ($settings.NEXUS_ACCESS_MODE -ceq 'tailscale') {
+        if ($settings.TS_AUTHKEY -or $settings.TS_EXTRA_ARGS) { throw 'Private access requires browser approval.' }
+        $profiles += 'tailscale'
+    }
+    if (($settings.IPFS_PROVIDER -ceq 'kubo') -ne ($settings.NEXUS_KUBO_ENABLED -ceq 'true')) {
+        throw 'Saved IPFS settings do not match the selected provider.'
+    }
+    if ($settings.NEXUS_KUBO_ENABLED -ceq 'true') { $profiles += 'kubo' }
     if ($settings.COMPOSE_PROFILES -cne ($profiles -join ',')) {
         throw 'Saved profiles do not match selected features.'
     }
+    return $settings
+}
+
+function Clear-NexusComposeEnvironment([string]$Yaml) {
+    $keys = @((Get-ChildItem Env: | Where-Object Name -like 'COMPOSE_*').Name) + @(
+        [regex]::Matches($Yaml, '\$\{([a-zA-Z_][a-zA-Z0-9_]*)') | ForEach-Object { $_.Groups[1].Value }
+    )
+    $saved = @{}
+    foreach ($key in $keys | Where-Object { $_ } | Sort-Object -Unique) {
+        $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+        [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+    }
+    return $saved
+}
+
+function Restore-NexusComposeEnvironment([hashtable]$Saved) {
+    foreach ($key in $Saved.Keys) { [Environment]::SetEnvironmentVariable($key, $Saved[$key], 'Process') }
 }
 
 function Start-FreshComposeProject([string]$Path) {
@@ -987,7 +1347,21 @@ function Invoke-FirstComposeStart([string]$Path) {
     if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf) -or (Get-Item -LiteralPath $dbPath).Length -eq 0) {
         throw 'Seeded preferences are missing. Do not start an incomplete setup.'
     }
-    Assert-DeploymentEnvironment $envPath
+    $settings = Assert-DeploymentEnvironment $envPath
+    if ($settings.NEXUS_ACCESS_MODE -ceq 'lan') {
+        Assert-NexusLanAddress $settings.NEXUS_LAN_IP $settings.NEXUS_LAN_CIDR ([int]$settings.NEXUS_LAN_PORT) -CheckPort
+        if (-not (Test-Path -LiteralPath (Join-Path $Path 'nexus-lan.Caddyfile') -PathType Leaf)) {
+            throw 'The LAN HTTPS configuration was not saved. No services were started.'
+        }
+    }
+    if ($settings.NEXUS_ACCESS_MODE -ceq 'tailscale') {
+        $serveFile = Join-Path $Path 'tailscale\serve-config.json'
+        try { $serve = [IO.File]::ReadAllText($serveFile) | ConvertFrom-Json -ErrorAction Stop }
+        catch { throw 'Tailscale Serve configuration is missing or invalid. No services were started.' }
+        if ($serve.AllowFunnel -or $serve.Web.'${TS_CERT_DOMAIN}:443'.Handlers.'/'.Proxy -cne 'http://web-gui:4321') {
+            throw 'Tailscale Serve must use the private Nexus proxy. No services were started.'
+        }
+    }
     $endpoint = [IO.File]::ReadAllText($hostFile).Trim()
     if (-not (Test-LocalDockerEndpoint $endpoint)) { throw 'The saved Docker endpoint is not a supported local pipe.' }
     $yaml = [IO.File]::ReadAllText($composePath)
@@ -998,15 +1372,8 @@ function Invoke-FirstComposeStart([string]$Path) {
     Assert-LinuxDockerEngine $endpoint
     Assert-NewComposeProject $endpoint $project
 
-    $keys = @((Get-ChildItem Env: | Where-Object Name -like 'COMPOSE_*').Name) + @(
-        [regex]::Matches($yaml, '\$\{([a-zA-Z_][a-zA-Z0-9_]*)') | ForEach-Object { $_.Groups[1].Value }
-    )
-    $saved = @{}
+    $saved = Clear-NexusComposeEnvironment $yaml
     try {
-        foreach ($key in $keys | Where-Object { $_ } | Sort-Object -Unique) {
-            $saved[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
-            [Environment]::SetEnvironmentVariable($key, $null, 'Process')
-        }
         $options = @('compose', '--project-name', $project, '--project-directory', $Path, '--file', $composePath, '--env-file', $envPath)
         Write-Host 'Pulling images for this deployment...'
         Invoke-LocalDocker $endpoint ($options + @('pull', '--quiet'))
@@ -1019,9 +1386,8 @@ function Invoke-FirstComposeStart([string]$Path) {
         }
         $marker = [IO.File]::Open($firstStart, 'CreateNew', 'Write', 'None')
         $marker.Dispose()
-        Write-Host 'Services started. Open your configured HTTPS address or http://127.0.0.1:4321/setup on this PC.'
     } finally {
-        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key], 'Process') }
+        Restore-NexusComposeEnvironment $saved
     }
 }
 
@@ -1226,21 +1592,48 @@ if ($script:NonInteractive) {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Step 4 - HTTPS / Public access
+# Step 4 - Browser access
 # ─────────────────────────────────────────────────────────────────────────────
+$AccessMode = 'local'; $LanIp = ''; $LanCidr = ''; $LanPort = ''
 $httpsSetup = 'no'; $Domain = ''; $DuckdnsSubdomain = ''; $DuckdnsToken = ''
+Step-ML 'Where will you open Nexus?'
 if ($script:NonInteractive) {
-    Step-ML "HTTPS / Public access"
-    Ok-ML 'Skipped (non-interactive). Follow the documentation to configure HTTPS on an existing deployment.'
-    Divider-ML
+    Hint-ML 'Same computer only (non-interactive).'
 } else {
-    Step-ML "HTTPS / Public access"
-    Hint-ML "Caddy can automatically provision a free TLS certificate (Let's Encrypt)"
-    Hint-ML "so the GUI is served over HTTPS - recommended for internet-facing servers."
-    Hint-ML ""
-    $httpsSetup = Confirm-ML "Set up HTTPS with automatic TLS certificate?" 'N'
-
-    if ($httpsSetup -eq 'yes') {
+    $accessOptions = @('On this computer only')
+    # Docker Desktop LAN ingress must be verified with a second LAN client and
+    # an out-of-subnet client before offering this mode by default.
+    if ($env:NEXUS_WINDOWS_LAN_PREVIEW -ceq '1') {
+        $accessOptions += 'From another device on my local network (LAN HTTPS preview)'
+    }
+    $accessOptions += @('From my private Tailscale network', 'Using a public HTTPS domain')
+    $access = Choose-ML 'Choose how to access Nexus:' $accessOptions
+    switch -Wildcard ($access) {
+        '*LAN HTTPS*' {
+            $addresses = @(Get-NexusLanAddresses)
+            if (-not $addresses.Count) { Die-ML 'No supported private LAN IPv4 address was found. Connect to your LAN or choose a different access mode.' }
+            $labels = @($addresses | ForEach-Object { "$($_.IP) $($_.Subnet) [$($_.Adapter)]" })
+            $entry = $addresses[[Array]::IndexOf($labels, (Choose-ML 'Select the LAN address:' $labels))]
+            $LanIp = $entry.IP; $LanCidr = $entry.Subnet
+            do {
+                $LanPort = Prompt-ML 'HTTPS port' '8443'
+                if ($LanPort -cnotmatch '^[1-9][0-9]{3,4}$') { Warn-ML 'Choose a port from 1024 to 65535.'; continue }
+                try { Assert-NexusLanAddress $LanIp $LanCidr ([int]$LanPort) -CheckPort; break }
+                catch { Warn-ML $_.Exception.Message }
+            } while ($true)
+            $AccessMode = 'lan'
+            Hint-ML 'Only Nexus HTTPS is published to the chosen LAN address. Do not forward this port on your router.'
+            Hint-ML 'Windows Firewall is not changed. You will need to trust the local Nexus CA on each client.'
+        }
+        '*Tailscale*' {
+            $AccessMode = 'tailscale'
+            Hint-ML 'Approve this device in your browser after services start. No public ports are needed.'
+        }
+        '*public HTTPS*' { $AccessMode = 'public' }
+    }
+    if ($AccessMode -eq 'public') {
+        $httpsSetup = 'yes'
+        Hint-ML 'Caddy will request a public TLS certificate for your domain.'
         $domainType = Choose-ML "How will you reach this server?" @(
             "I have a domain name already pointing at this server's IP",
             "Set up a free DuckDNS subdomain (e.g. mywallet.duckdns.org)")
@@ -1323,10 +1716,16 @@ if ($script:NonInteractive) {
     Hint-ML ""
     $setupIpfs = Confirm-ML "Configure IPFS now?" 'N'
     if ($setupIpfs -eq 'yes') {
-        $ipfsChoice = Choose-ML "Choose IPFS provider:" @(
-            "Filebase (recommended - 5 GB free, always public)",
-            "Pinata (paid account required to make files public)")
-        if ($ipfsChoice -like "*Filebase*") {
+        $providers = @('Filebase (5 GB free, always public)', 'Pinata (paid account required to make files public)')
+        if ($KuboSetupAvailable) {
+            $providers += if ($KuboPreviewTag) { "Local Kubo node (Nexus $KuboPreviewTag preview)" } else { 'Local Kubo node' }
+        }
+        $ipfsChoice = Choose-ML 'Choose IPFS provider:' $providers
+        if ($ipfsChoice -like '*Local Kubo*') {
+            Warn-ML 'IPFS is not private storage. Only publish intentionally public token/NFT metadata.'
+            $message = if ($KuboPreviewTag) { "Use published Nexus $KuboPreviewTag preview images and start a local Kubo node?" } else { 'Start a local Kubo node for this deployment?' }
+            if ((Confirm-ML $message 'N' -Explicit) -eq 'yes') { $IpfsProvider = 'kubo' }
+        } elseif ($ipfsChoice -like '*Filebase*') {
             $IpfsProvider = "filebase"
             Ask-ML "Filebase API key"
             Hint-ML "Find it at https://console.filebase.com/keys"
@@ -1374,11 +1773,11 @@ if ($script:NonInteractive) {
 # ─────────────────────────────────────────────────────────────────────────────
 $P2pPort = if ($Network -eq 'mainnet') { 3031 } else { 13031 }
 $setupFirewall = 'no'; $openP2pPort = 'no'
-if ($script:NonInteractive) {
-    Ok-ML "Firewall: left unchanged (non-interactive) - the default stack needs zero inbound ports"
+if ($AccessMode -ne 'public') {
+    Hint-ML 'Windows Firewall was left unchanged.'
 } else {
-    Step-ML "Windows Firewall"
-    Hint-ML "Adds inbound Allow rules for ports 80, 443, 4321."
+    Step-ML 'Windows Firewall'
+    Hint-ML 'Adds inbound Allow rules for public HTTP (80) and HTTPS (443).'
     Hint-ML "Does NOT block other ports - only adds rules for Mintlayer."
     Hint-ML ""
     if (-not $script:IsAdmin) {
@@ -1406,11 +1805,16 @@ Remove-Variable value
 Write-Host ""
 Step-ML "Summary"
 Write-Host "${CYAN}│${RESET}"
-$guiUrl = if ($httpsSetup -eq 'yes' -and $Domain) { "https://$Domain" } else { "http://localhost:4321" }
+$guiUrl = if ($AccessMode -eq 'public') { "https://$Domain" } else { 'http://127.0.0.1:4321' }
+$AccessSummary = switch ($AccessMode) {
+    'tailscale' { 'Private Tailscale HTTPS (address assigned after approval)' }
+    'lan' { "Private LAN HTTPS on ${LanIp}:${LanPort}" }
+    default { $guiUrl }
+}
 Write-Host "${CYAN}│${RESET}  $("Network:".PadRight(22)) ${BOLD}$Network${RESET}"
 Write-Host "${CYAN}│${RESET}  $("Passwords:".PadRight(22)) ${BOLD}$(if ($useRandom -eq 'yes') {'randomly generated'} else {'custom'})${RESET}"
 Write-Host "${CYAN}│${RESET}  $("Web UI auth:".PadRight(22)) ${BOLD}password + TOTP 2FA${RESET}"
-Write-Host "${CYAN}│${RESET}  $("Web GUI:".PadRight(22)) ${BOLD}$guiUrl${RESET}"
+Write-Host "${CYAN}│${RESET}  $("Web GUI:".PadRight(22)) ${BOLD}$AccessSummary${RESET}"
 Write-Host "${CYAN}│${RESET}  $("Indexer:".PadRight(22)) ${BOLD}$(if ($enableIndexer -eq 'yes') {'enabled - Token Management + Trading active'} else {'disabled - Token Management + Trading hidden'})${RESET}"
 Write-Host "${CYAN}│${RESET}  $("IPFS storage:".PadRight(22)) ${BOLD}$(if ($IpfsProvider) {$IpfsProvider} else {'disabled - configure later in Settings'})${RESET}"
 Write-Host "${CYAN}│${RESET}  $("Telegram:".PadRight(22)) ${BOLD}$(if ($TelegramBotToken) {'configured'} else {'disabled - configure later in Settings'})${RESET}"
@@ -1436,16 +1840,7 @@ Divider-ML
 # ─────────────────────────────────────────────────────────────────────────────
 # Write .env
 # ─────────────────────────────────────────────────────────────────────────────
-$existingEnvPath = Join-Path $script:InstallDir '.env'
-$BitcoinWalletSeedKey = ''
-if ($env:ML_PACKAGED_INSTALL -ne '1' -and (Test-Path -LiteralPath $existingEnvPath)) {
-    $savedKey = Get-Content -LiteralPath $existingEnvPath | Where-Object { $_ -clike 'BITCOIN_WALLET_SEED_KEY=*' } | Select-Object -First 1
-    if ($savedKey) { $BitcoinWalletSeedKey = $savedKey.Substring('BITCOIN_WALLET_SEED_KEY='.Length) }
-}
-if (!$BitcoinWalletSeedKey) { $BitcoinWalletSeedKey = New-SessionSecret }
-if ($BitcoinWalletSeedKey -notmatch '^[0-9a-fA-F]{64}$') {
-    Die-ML 'Invalid BITCOIN_WALLET_SEED_KEY in .env; restore the original key before continuing.'
-}
+$BitcoinWalletSeedKey = New-SessionSecret
 $MlUserId  = 1000; $MlGroupId = 1000
 if ($script:NonInteractive) {
     if ($env:ML_USER_ID) {
@@ -1471,6 +1866,10 @@ $composeProfiles = @()
 if ($enableIndexer -eq 'yes') { $composeProfiles += 'indexer' }
 if ($httpsSetup -eq 'yes')    { $composeProfiles += 'https' }
 if ($httpsSetup -eq 'yes' -and $DuckdnsSubdomain) { $composeProfiles += 'duckdns' }
+if ($AccessMode -in @('lan', 'tailscale')) { $composeProfiles += $AccessMode }
+$KuboEnabled = if ($IpfsProvider -eq 'kubo') { $composeProfiles += 'kubo'; 'true' } else { 'false' }
+$previewImages = if ($KuboEnabled -eq 'true') { $KuboPreviewImages } else { '' }
+$tailnetHostname = 'nexus-' + [Guid]::NewGuid().ToString('n').Substring(0, 8)
 
 $envContent = @"
 # Generated by windows.ps1 on $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
@@ -1513,6 +1912,15 @@ ENABLE_HTTPS=$EnableHttps
 DOMAIN=$Domain
 DUCKDNS_SUBDOMAIN=$DuckdnsSubdomain
 DUCKDNS_TOKEN=$DuckdnsToken
+NEXUS_ACCESS_MODE=$AccessMode
+NEXUS_LAN_IP=$LanIp
+NEXUS_LAN_CIDR=$LanCidr
+NEXUS_LAN_PORT=$LanPort
+TAILSCALE_HOSTNAME=$tailnetHostname
+NEXUS_TS_USERSPACE=true
+NEXUS_KUBO_ENABLED=$KuboEnabled
+IPFS_PROVIDER=$IpfsProvider
+$previewImages
 
 # ── Optional Bitcoin stack (profile: bitcoin) ────────────────────────────────
 # To enable: set BITCOIN_ENABLED=true, fill in RPC credentials, then:
@@ -1538,11 +1946,13 @@ COMPOSE_PROFILES=$($composeProfiles -join ',')
 Invoke-Bootstrap
 $script:DeploymentFilesWritten = $true
 $envPath = Join-Path $script:InstallDir '.env'
-if ($env:ML_PACKAGED_INSTALL -ne '1' -and (Test-Path -LiteralPath $envPath)) {
-    $envBackup = "$envPath.bak.$(Get-Date -Format yyyyMMdd-HHmmss)"
-    Copy-Item -LiteralPath $envPath -Destination $envBackup
-    Warn-ML "Existing .env backed up to $envBackup."
-    Warn-ML "Re-running setup REGENERATES the password, 2FA secret and RPC credentials; you will be logged out and must re-scan TOTP."
+if ($AccessMode -eq 'tailscale') {
+    $tailscaleDir = Join-Path $script:InstallDir 'tailscale'
+    [IO.Directory]::CreateDirectory($tailscaleDir) | Out-Null
+    Write-Utf8 (Join-Path $tailscaleDir 'serve-config.json') (Get-NexusServeConfig)
+}
+if ($AccessMode -eq 'lan') {
+    Write-Utf8 (Join-Path $script:InstallDir 'nexus-lan.Caddyfile') (Get-NexusLanCaddyfile)
 }
 Write-Utf8 $envPath $envContent
 Ok-ML ".env written"
@@ -1599,27 +2009,12 @@ if ($TelegramBotToken) { $sqlLines.Add("INSERT OR REPLACE INTO prefs VALUES ('te
 if ($TelegramChatId)   { $sqlLines.Add("INSERT OR REPLACE INTO prefs VALUES ('telegram.chat_id',    '`"$(sql_lit $TelegramChatId)`"');") }
 # Stream SQL as UTF-8 without storing another copy of credentials in %TEMP%.
 $dbPath = Join-Path $prefsDir 'mintlayer_prefs.sqlite'
-$dockerArgs = @('run', '--rm', '-i', '-v', "${prefsDir}:/prefs", 'alpine', 'sh', '-c')
-$seed = 'apk add -q --no-progress sqlite >/dev/null 2>&1 && sqlite3 /prefs/'
-if ($script:ComposeProject) {
-    Publish-FreshPreferences $script:DockerEndpoint $prefsDir ($sqlLines -join "`n")
-} else {
-    & {
-        $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-        ($sqlLines -join "`n") | & docker @dockerArgs ($seed + 'mintlayer_prefs.sqlite')
-        if ($LASTEXITCODE -ne 0) { throw "prefs seeding failed (sqlite3 exit $LASTEXITCODE)" }
-    }
-}
-if ($env:ML_PACKAGED_INSTALL -ne '1') {
-    # Existing, unpackaged setups may not have inherited the fresh-directory ACL.
-    if (Test-Path -LiteralPath $dbPath) { icacls $dbPath /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null }
-    icacls $envPath /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null
-}
+Publish-FreshPreferences $script:DockerEndpoint $prefsDir ($sqlLines -join "`n")
 if (-not (Test-Path -LiteralPath $dbPath) -or (Get-Item -LiteralPath $dbPath).Length -eq 0) {
     throw 'SQLite file was not created. Check Docker Desktop file sharing for the install drive.'
 }
 $script:PrefsSeeded = $true
-if ($script:ComposeProject) { Write-Utf8 (Join-Path $script:InstallDir '.nexus-ready') '' }
+Write-Utf8 (Join-Path $script:InstallDir '.nexus-ready') ''
 Ok-ML 'Credentials written to mintlayer-data\prefs\mintlayer_prefs.sqlite'
 Ok-ML "mintlayer-data\ directory ready"
 
@@ -1632,29 +2027,13 @@ if (-not $script:NonInteractive) {
     $start = Confirm-ML "Start services now with docker compose?" 'Y'
 }
 
-if ($start -eq 'yes' -and $script:ComposeProject) {
-    Start-FreshComposeProject $script:InstallDir
-    Ok-ML 'Services started'
-} elseif ($start -eq 'yes') {
-    Write-Host "${CYAN}│${RESET}"
-    Hint-ML "Pulling images and starting containers..."
-    Write-Host "${CYAN}│${RESET}"
-
-    $profiles = @()
-    if ($enableIndexer -eq 'yes')        { $profiles += '--profile', 'indexer' }
-    if ($httpsSetup -eq 'yes')           { $profiles += '--profile', 'https' }
-    if ($DuckdnsSubdomain)               { $profiles += '--profile', 'duckdns' }
-
-    & docker compose @profiles pull --quiet
-    if ($LASTEXITCODE -ne 0) { Write-Host "${YELLOW}Image pull failed - continuing with 'up'; check the registry if services fail to start${RESET}" }
-    & docker compose @profiles up -d
-    if ($LASTEXITCODE -ne 0) { throw "stack start failed (docker compose up exit $LASTEXITCODE)" }
-    Ok-ML "Services started"
-} elseif ($script:ComposeProject) {
-    Hint-ML "Deployment files are ready in $($script:InstallDir). No services, firewall changes or shortcuts were started."
-    Hint-ML 'To start this deployment later, run powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\nexus-start.ps1 from its directory.'
-    Exit-ML 0
+if ($start -ne 'yes') {
+    Hint-ML 'Deployment files saved. No services were started.'
+    $startHelper = Join-Path $script:InstallDir 'nexus-start.ps1'
+    Write-Host "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File `"$startHelper`""
+    Exit-ML 0 -QuietPause
 }
+Start-FreshComposeProject $script:InstallDir
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Apply firewall rules
@@ -1667,19 +2046,18 @@ if ($setupFirewall -eq 'yes' -and $script:IsAdmin) {
     }
     New-NetFirewallRule -Name "$rulePrefix-http" -DisplayName 'Mintlayer Web GUI (HTTP)' -Direction Inbound -Protocol TCP -LocalPort 80 -Action Allow | Out-Null
     New-NetFirewallRule -Name "$rulePrefix-https" -DisplayName 'Mintlayer Web GUI (HTTPS)' -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow | Out-Null
-    New-NetFirewallRule -Name "$rulePrefix-app" -DisplayName 'Mintlayer Web GUI (App)' -Direction Inbound -Protocol TCP -LocalPort 4321 -Action Allow | Out-Null
     if ($openP2pPort -eq 'yes') {
         New-NetFirewallRule -Name "$rulePrefix-p2p" -DisplayName "Mintlayer Node P2P ($P2pPort)" -Direction Inbound -Protocol TCP -LocalPort $P2pPort -Action Allow | Out-Null
-        Ok-ML "Firewall rules added - HTTP (80), HTTPS (443), App (4321), P2P ($P2pPort)"
+        Ok-ML "Firewall rules added - HTTP (80), HTTPS (443), P2P ($P2pPort)"
     } else {
-        Ok-ML "Firewall rules added - HTTP (80), HTTPS (443), App (4321)"
+        Ok-ML "Firewall rules added - HTTP (80), HTTPS (443)"
     }
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Desktop & Start Menu shortcuts (wizard only)
 # ─────────────────────────────────────────────────────────────────────────────
-if (-not $script:NonInteractive) {
+if (-not $script:NonInteractive -and $AccessMode -eq 'local') {
     $createShortcuts = Confirm-ML "Create Desktop and Start Menu shortcuts?" 'Y'
     if ($createShortcuts -eq 'yes') {
         $iconPath = Join-Path $script:InstallDir 'mintlayer.ico'
@@ -1705,41 +2083,10 @@ if (-not $script:NonInteractive) {
 }
 
 Divider-ML
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Done
-# ─────────────────────────────────────────────────────────────────────────────
-Write-Host ""
-Write-Host "${GREEN}${BOLD}  Setup complete!${RESET}"
-Write-Host ""
-
 if ($script:NonInteractive) {
-    Write-Host "  ${BOLD}Next steps${RESET}"
-    Write-Host ""
-    if (-not $script:ComposeProject) {
-        Write-Host "  ${YELLOW}1.${RESET} Verify:  ${CYAN}docker compose ps${RESET}   (from $($script:InstallDir))"
-    }
-    Write-Host "  ${YELLOW}2.${RESET} Web UI:  ${CYAN}http://localhost:4321${RESET}  (bound to 127.0.0.1 only)"
-    Write-Host "  ${YELLOW}3.${RESET} Hand the web UI password and mintlayer-totp.txt to the operator"
-    Write-Host ""
-    Write-Host "  ${DIM}Note: mainnet sync takes hours on first run.${RESET}"
-    Write-Host ""
-    Exit-ML 0
+    Hint-ML 'Hand the web UI password and mintlayer-totp.txt to the operator.'
+} else {
+    Hint-ML 'You can close this window with Enter after opening Nexus or saving the resume command.'
 }
-
-Write-Host "  ${BOLD}Next steps${RESET}"
-Write-Host ""
-Write-Host "  ${YELLOW}1.${RESET} Create your wallet via the web UI:"
-Write-Host "     ${CYAN}$guiUrl/setup${RESET}"
-Write-Host ""
-if (-not $script:ComposeProject) {
-    Write-Host "  ${DIM}Other useful commands (run from $($script:InstallDir)):${RESET}"
-    Write-Host "  ${GRAY}docker compose logs -f wallet-rpc-daemon${RESET}"
-    Write-Host "  ${GRAY}docker compose run --rm wallet-cli${RESET}"
-    Write-Host "  ${GRAY}docker compose down${RESET}"
-}
-Write-Host ""
-Write-Host "  ${DIM}Note: mainnet sync takes hours on first run.${RESET}"
-Write-Host "  ${DIM}Balance and history appear once the node is fully synced.${RESET}"
-Write-Host ""
-Exit-ML 0
+Show-NexusAccess $script:InstallDir (-not $script:NonInteractive)
+Exit-ML 0 -QuietPause
