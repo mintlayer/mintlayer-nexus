@@ -306,9 +306,9 @@ export function recordBootstrapAttempt(ip: string): void {
 }
 
 // ── RPC rate limiting ──────────────────────────────────────────────────────────
-// Max 120 requests per 60 seconds per IP
+// Max 500 requests per 60 seconds per IP.
 
-const RPC_MAX_REQUESTS = 120;
+const RPC_MAX_REQUESTS = 500;
 const RPC_WINDOW_MS = 60 * 1000;
 
 const rpcAttempts = new Map<string, RateEntry>();
