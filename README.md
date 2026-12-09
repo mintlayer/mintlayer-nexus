@@ -193,6 +193,12 @@ services start, open the browser approval link printed by setup and sign into yo
 Setup will continue here and print the private HTTPS address. If you save and start later,
 use the exact command printed by the wizard. You do not need an SSH tunnel.
 
+If an older standalone installer enrolled the device but produced an invalid Serve JSON
+file, run the current standalone installer with `--repair-tailscale /path/to/Nexus`, as
+your regular setup user. It recognizes the known malformed file, asks first, backs up
+that file, and restarts only Tailscale. It does not re-enroll the device, modify your
+wallet, or replace a custom Serve configuration.
+
 From a source checkout, run `./init.sh` and pick **Tailnet (Tailscale)**: it joins
 the stack to your tailnet, captures the assigned `https://<name>.<tailnet>.ts.net`
 name, and derives the passkey (WebAuthn) settings from it. Manual setup:
