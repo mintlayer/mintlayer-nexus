@@ -146,9 +146,26 @@ jobs:
           name: native-packages
           path: native-packages
 
-      - name: Verify release files
+      - name: Verify and name release files
         run: |
-          (cd native-packages && sha256sum --check SHA256SUMS)
+          (
+            cd native-packages
+            sha256sum --strict --check SHA256SUMS
+            # GitHub replaces tildes in asset names, not in their contents.
+            # Normalize uploaded filenames before generating the public manifest.
+            shopt -s nullglob
+            for asset in *~*; do
+              published="${asset//\~/.}"
+              if [[ -e "$published" || -L "$published" ]]; then
+                printf 'Asset name collision: %s\n' "$published" >&2
+                exit 1
+              fi
+              mv -- "$asset" "$published"
+            done
+            assets=(mintlayer-nexus-* mintlayer-nexus_*)
+            test "${#assets[@]}" -gt 0
+            sha256sum -- "${assets[@]}" > SHA256SUMS
+          )
           sha256sum mintlayer-gui.tar.gz >> native-packages/SHA256SUMS
 
       - name: Create GitHub Release
@@ -181,6 +198,7 @@ jobs:
       - name: Prepare Pages content
         env:
           NEXUS_PAGES_KUBO_ENABLED: ${{ vars.NEXUS_PAGES_KUBO_ENABLED }}
+          NEXUS_PAGES_KUBO_PREVIEW_TAG: ${{ vars.NEXUS_PAGES_KUBO_PREVIEW_TAG || 'v1.0.0-rc5' }}
         run: |
           mkdir _site
           cp deploy/index.html _site/
@@ -190,7 +208,7 @@ jobs:
           # Only users who select Kubo and accept the preview use the RC images.
           render_flags=()
           if [[ "$NEXUS_PAGES_KUBO_ENABLED" != true ]]; then
-            render_flags+=(--kubo-preview-tag v1.0.0-rc5 --kubo-core-version 1.4.1)
+            render_flags+=(--kubo-preview-tag "$NEXUS_PAGES_KUBO_PREVIEW_TAG" --kubo-core-version 1.4.1)
           fi
           python3 packaging/render_installer.py "${render_flags[@]}" _site
           # Windows PowerShell 5.1 needs a BOM when running a downloaded file.
