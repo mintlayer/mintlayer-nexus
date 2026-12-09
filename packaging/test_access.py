@@ -1,5 +1,6 @@
 import importlib.util
 import ipaddress
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -117,6 +118,48 @@ utun1: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1500
         with patch.object(access.subprocess, 'run') as docker:
             self.assertTrue(access.restart_tailnet_service(['docker', 'compose'], {}, 'restart'))
         self.assertEqual(docker.call_args.args[0], ['docker', 'compose', 'restart', '--no-deps', 'tailscale'])
+
+    def test_serve_payload_strips_wrappers_without_expanding_tailscale_variable(self):
+        canonical = (root / 'tailscale/serve-config.json').read_text()
+        wrapped = f'# BEGIN installer:tailscale-serve\n{canonical}# END installer:tailscale-serve\n'
+        self.assertEqual(access.tailnet_serve_body(wrapped), canonical)
+        with self.assertRaisesRegex(ValueError, 'installer markers'):
+            access.tailnet_serve_body(canonical)
+
+    def test_repair_updates_only_the_known_broken_file_and_only_with_consent(self):
+        original = (root / 'tailscale/serve-config.json').read_text()
+        wrapped = f'# BEGIN installer:tailscale-serve\n{original}# END installer:tailscale-serve\n'
+        with tempfile.TemporaryDirectory() as temp:
+            stack = Path(temp)
+            tailnet = stack / 'tailscale'
+            tailnet.mkdir()
+            path = tailnet / 'serve-config.json'
+            path.write_text(wrapped)
+            (stack / '.env').write_text('NEXUS_ACCESS_MODE=tailscale\nTAILSCALE_ENABLED=true\n')
+            (stack / '.nexus-docker-host').write_text('unix:///var/run/docker.sock\n')
+            (stack / 'docker-compose.yml').write_text('services: {}\n')
+            wallet = stack / 'wallet-fixture'
+            wallet.write_bytes(b'unchanged')
+            with (patch.object(access, 'compose_command', return_value=(['compose'], {})),
+                  patch.object(access, 'probe', return_value=b'abc123abc123\n'),
+                  patch.object(access.sys.stdin, 'isatty', return_value=True),
+                  patch.object(access, 'restart_tailnet_service', return_value=True) as restart,
+                  patch('builtins.input', side_effect=['n', 'y']), patch('builtins.print')):
+                custom = wrapped.replace('4321', '8080')
+                path.write_text(custom)
+                with self.assertRaisesRegex(ValueError, 'not the known installer marker problem'):
+                    access.repair_tailscale(stack, original)
+                self.assertEqual(path.read_text(), custom)
+                restart.assert_not_called()
+                path.write_text(wrapped)
+                self.assertFalse(access.repair_tailscale(stack, original))
+                self.assertEqual(path.read_text(), wrapped)
+                restart.assert_not_called()
+                self.assertTrue(access.repair_tailscale(stack, original))
+                restart.assert_called_once_with(['compose'], {}, 'restart')
+            self.assertEqual(path.read_text(), original)
+            self.assertEqual(path.with_suffix('.json.before-marker-repair').read_text(), wrapped)
+            self.assertEqual(wallet.read_bytes(), b'unchanged')
 
     def test_serve_config_uses_the_tailscale_proxy_key(self):
         config = access.json.loads((root / 'tailscale/serve-config.json').read_text())

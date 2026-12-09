@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import re
@@ -191,7 +192,14 @@ exit 1
                 self.assertEqual((stack / 'nexus-tailnet.sh').exists(), deferred)
                 if deferred:
                     self.assertIn('COMPOSE_PROFILES=tailscale\n', (stack / '.env').read_text())
-                    self.assertIn('"HTTPS": true', (stack / 'tailscale/serve-config.json').read_text())
+                    generated = json.loads((stack / 'tailscale/serve-config.json').read_text())
+                    original = Path(__file__).resolve().parents[1] / 'tailscale/serve-config.json'
+                    expected = json.loads(original.read_text())
+                    self.assertEqual(generated, expected)
+                    self.assertNotIn('AllowFunnel', generated)
+                    # Tailscale substitutes the hostname and only reads this JSON after sign-in.
+                    joined = (stack / 'tailscale/serve-config.json').read_text().replace('${TS_CERT_DOMAIN}', 'nexus.example.ts.net')
+                    self.assertIn('nexus.example.ts.net:443', json.loads(joined)['Web'])
                     self.assertFalse(args_file.exists())
                     helper = ['bash', str(Path(folder) / 'nexus-start.sh')]
                     helper_env = {**env, 'DOCKER_HOST': 'tcp://127.0.0.1:2375', 'CDPATH': str(path / 'first')}

@@ -277,6 +277,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -384,8 +385,19 @@ def approval_url(state):
     return url if isinstance(url, str) and AUTH_LINK.fullmatch(url) else None
 
 
+def tailnet_serve_body(wrapped):
+    lines = wrapped.splitlines(keepends=True)
+    if (len(lines) < 3 or lines[0].strip() != '# BEGIN installer:tailscale-serve' or
+            lines[-1].strip() != '# END installer:tailscale-serve'):
+        raise ValueError('Expected the installer markers around the Tailscale Serve config.')
+    body = ''.join(lines[1:-1])
+    if not isinstance(json.loads(body), dict):
+        raise ValueError('Expected a JSON object for the Tailscale Serve config.')
+    return body
+
+
 def saved_settings():
-    keys = {'NEXUS_ACCESS_MODE', 'NEXUS_LAN_IP', 'NEXUS_LAN_CIDR', 'NEXUS_LAN_PORT', 'DOMAIN'}
+    keys = {'NEXUS_ACCESS_MODE', 'NEXUS_LAN_IP', 'NEXUS_LAN_CIDR', 'NEXUS_LAN_PORT', 'DOMAIN', 'TAILSCALE_ENABLED'}
     return dict((key, value) for line in Path('.env').read_text().splitlines()
                 for key, sep, value in [line.partition('=')] if sep and key in keys)
 
@@ -443,8 +455,8 @@ def tailnet_service_problem(command, env):
         return ('Tailscale cannot issue the Nexus certificate. In the Tailscale admin console, '
                 'open DNS and enable HTTPS Certificates.', None)
     if 'failed to read serve config' in logs:
-        return ('Tailscale could not read its HTTPS configuration. Check that '
-                'tailscale/serve-config.json still exists in this Nexus installation. Do not reinstall Nexus.', None)
+        return ('Tailscale could not read its HTTPS configuration. This is a configuration error, '
+                'not another browser approval. Do not reinstall Nexus.', None)
     if status == 'restarting':
         return 'The Tailscale service keeps restarting. Opening another approval link will not fix this.', 'restart'
     if status in ('created', 'dead', 'exited'):
@@ -583,6 +595,76 @@ def wait_lan(command, env, settings):
     return False
 
 
+def repair_tailscale(directory, canonical):
+    """Fix only the known malformed config; never replace a custom Serve config."""
+    directory = directory.resolve(strict=True)
+    user = os.getuid()
+    tailnet = directory / 'tailscale'
+    if not user or not tailnet.is_dir() or tailnet.is_symlink() or tailnet.stat().st_uid != user:
+        raise ValueError('Run the repair as the regular user who owns the Nexus installation.')
+    required = ('tailscale/serve-config.json', '.env', '.nexus-docker-host', 'docker-compose.yml')
+    for name in required:
+        path = directory / name
+        if path.is_symlink() or not path.is_file() or path.stat().st_uid != user:
+            raise ValueError(f'Expected an installer-owned file at {path}. No changes made.')
+    config = tailnet / 'serve-config.json'
+    original = config.read_text()
+    expected = json.loads(canonical)
+    private_proxy = {
+        'TCP': {'443': {'HTTPS': True}},
+        'Web': {'${TS_CERT_DOMAIN}:443': {'Handlers': {'/': {'Proxy': 'http://web-gui:4321'}}}},
+    }
+    if expected != private_proxy:
+        raise ValueError('Expected the default private Nexus Serve configuration. No changes made.')
+    try:
+        existing = json.loads(original)
+    except ValueError:
+        existing = None
+    if existing == expected:
+        print('The Tailscale Serve file is already valid. No changes made.')
+        return True
+    try:
+        known_broken = json.loads(tailnet_serve_body(original)) == expected
+    except ValueError:
+        known_broken = False
+    if not known_broken:
+        raise ValueError('This is not the known installer marker problem. No changes made.')
+    old_directory = Path.cwd()
+    try:
+        os.chdir(directory)
+        settings = saved_settings()
+        if settings.get('NEXUS_ACCESS_MODE') != 'tailscale' or settings.get('TAILSCALE_ENABLED') != 'true':
+            raise ValueError('This deployment does not have installer-managed Tailscale access enabled.')
+        command, env = compose_command()
+        if not re.fullmatch(rb'[a-f0-9]{12,64}', probe(command, env, 'ps', '--all', '--quiet', 'tailscale').strip()):
+            raise ValueError('Could not find this installation’s Tailscale container on its saved Docker engine. No changes made.')
+        print('Found the installer’s invalid template markers. This repair changes only the Serve JSON and restarts only Tailscale.')
+        if not sys.stdin.isatty() or input('Repair private HTTPS without changing your Tailscale identity or wallet? [y/N] ').strip().lower() not in ('y', 'yes'):
+            print('Repair not approved. No changes made.')
+            return False
+        if config.is_symlink() or config.read_text() != original:
+            raise ValueError('The configuration changed while waiting. No changes made; check it before retrying.')
+        backup = config.with_suffix('.json.before-marker-repair')
+        with backup.open('x') as saved:
+            saved.write(original)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=tailnet, delete=False) as staged:
+            pending = Path(staged.name)
+            staged.write(canonical)
+        try:
+            pending.replace(config)
+        finally:
+            pending.unlink(missing_ok=True)
+        if restart_tailnet_service(command, env, 'restart'):
+            print(f'HTTPS configuration repaired. Previous file: {backup}')
+            print('Only Tailscale was restarted. The existing device identity and Nexus data were preserved.')
+            return True
+        print(f'HTTPS configuration repaired and backed up at {backup}, but Docker could not restart Tailscale.')
+        print(f'Resume private access to check the service: python3 {shlex.quote(str(directory / ".nexus-access.py"))}')
+        return False
+    finally:
+        os.chdir(old_directory)
+
+
 def run_access(start=False):
     os.chdir(Path(__file__).resolve().parent)
     command, env = compose_command()
@@ -632,10 +714,14 @@ if __name__ == '__main__':
                 print(' '.join(row))
         elif len(sys.argv) == 5 and sys.argv[1] == 'port':
             port_available(*sys.argv[2:])
+        elif sys.argv[1:] == ['serve-config']:
+            sys.stdout.write(tailnet_serve_body(sys.stdin.read()))
+        elif len(sys.argv) == 4 and sys.argv[1] == 'repair-tailscale':
+            sys.exit(0 if repair_tailscale(Path(sys.argv[2]), sys.argv[3] + '\n') else 2)
         elif sys.argv[1:] in ([], ['--start']):
             sys.exit(0 if run_access(start=sys.argv[1:] == ['--start']) else 2)
         else:
-            raise ValueError('Expected no arguments, --start, interfaces, or port ADDRESS NETWORK PORT.')
+            raise ValueError('Invalid access helper arguments.')
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'Access check stopped: {error}', file=sys.stderr)
         sys.exit(1)
@@ -645,6 +731,30 @@ NEXUS_ACCESS_PY
 
 access_command() {
   python3 -c "$(access_source)" "$@"
+}
+
+tailscale_serve_config() {
+  # The renderer retains its marker lines. Feed only the JSON to Tailscale.
+  access_command serve-config <<'SERVE_JSON'
+# BEGIN installer:tailscale-serve
+{
+  "TCP": {
+    "443": {
+      "HTTPS": true
+    }
+  },
+  "Web": {
+    "${TS_CERT_DOMAIN}:443": {
+      "Handlers": {
+        "/": {
+          "Proxy": "http://web-gui:4321"
+        }
+      }
+    }
+  }
+}
+# END installer:tailscale-serve
+SERVE_JSON
 }
 
 # ── Bootstrap: create install dir and write docker-compose.yml ────────────────
@@ -1500,6 +1610,13 @@ if settings['TAILSCALE_ENABLED'] == 'true':
         sys.exit('Tailscale setup must use browser approval and cannot also enable public HTTPS.')
     if os.path.islink('tailscale') or os.path.islink('tailscale/serve-config.json') or not os.path.isfile('tailscale/serve-config.json'):
         sys.exit('Tailscale Serve configuration is missing.')
+    import json
+    try:
+        with open('tailscale/serve-config.json', encoding='utf-8') as config:
+            if not isinstance(json.load(config), dict):
+                raise ValueError('expected an object')
+    except ValueError:
+        sys.exit('Tailscale Serve config is not valid JSON. Use the current installer’s --repair-tailscale option before starting.')
     profiles.append('tailscale')
 access_mode = settings['NEXUS_ACCESS_MODE']
 if ((access_mode == 'public') != (settings['ENABLE_HTTPS'] == 'true') or
@@ -1577,6 +1694,12 @@ report_access() (
 # ─────────────────────────────────────────────────────────────────────────────
 # Prereqs and location selection
 # ─────────────────────────────────────────────────────────────────────────────
+if [[ "${1:-}" == --repair-tailscale ]]; then
+  [[ $# == 2 ]] || die 'Usage: bash linux.sh --repair-tailscale /path/to/existing/Nexus'
+  serve_config=$(tailscale_serve_config)
+  access_command repair-tailscale "$2" "$serve_config"
+  exit
+fi
 linux_root_handoff "$@"
 check_prereqs "$@"
 select_install_dir
@@ -2299,27 +2422,8 @@ NEXUS_LAN_CADDY
 fi
 if [[ "$ENABLE_TAILSCALE" == yes ]]; then
   mkdir -m 700 -- tailscale || die 'Could not create a new Tailscale configuration directory.'
-  (set -o noclobber; cat > tailscale/serve-config.json <<'SERVE_JSON'
-# BEGIN installer:tailscale-serve
-{
-  "TCP": {
-    "443": {
-      "HTTPS": true
-    }
-  },
-  "Web": {
-    "${TS_CERT_DOMAIN}:443": {
-      "Handlers": {
-        "/": {
-          "Proxy": "http://web-gui:4321"
-        }
-      }
-    }
-  }
-}
-# END installer:tailscale-serve
-SERVE_JSON
-  )
+  serve_config=$(tailscale_serve_config)
+  (umask 077; set -o noclobber; printf '%s\n' "$serve_config" > tailscale/serve-config.json)
   (set -o noclobber; cat > nexus-tailnet.sh <<'TAILNET_HELPER'
 # BEGIN installer:tailscale-enroll
 #!/usr/bin/env bash
