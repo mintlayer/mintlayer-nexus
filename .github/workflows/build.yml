@@ -41,6 +41,9 @@ jobs:
       - name: Run feature-enabler shell tests
         run: npm run test:enabler
 
+      - name: Check download recommendations
+        run: node --test ../packaging/test_downloads.cjs
+
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v7
@@ -201,7 +204,7 @@ jobs:
           NEXUS_PAGES_KUBO_PREVIEW_TAG: ${{ vars.NEXUS_PAGES_KUBO_PREVIEW_TAG || 'v1.0.0-rc5' }}
         run: |
           mkdir _site
-          cp deploy/index.html _site/
+          cp deploy/index.html deploy/downloads.js _site/
           cp deploy/CNAME      _site/
           # Installers + agent prompt
           # Docker Hub latest does not have Kubo until the stable rollout.
