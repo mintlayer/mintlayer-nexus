@@ -58,66 +58,67 @@
 
   const picker = document.getElementById('platform-picker');
   const buttons = [...picker.querySelectorAll('[data-platform]')];
+  const methods = [...document.querySelectorAll('[data-method-os]')];
+  const panels = [...document.querySelectorAll('[data-os-panel]')];
   const packages = [...document.querySelectorAll('[data-package]')];
-  const linuxPrimary = document.getElementById('linux-download');
-  const linuxLabel = document.getElementById('linux-download-label');
-  const linuxStatus = document.getElementById('linux-download-status');
-  const windowsPrimary = document.getElementById('windows-download');
-  const windowsStatus = document.getElementById('windows-download-status');
-  const macStatus = document.getElementById('mac-download-status');
+  const status = document.getElementById('platform-status');
+  const terminalCaption = document.getElementById('terminal-caption');
+  const packageTitle = document.getElementById('package-title');
+  const packageCaption = document.getElementById('package-caption');
+  const names = { windows: 'Windows', linux: 'Linux', macos: 'macOS' };
   let detected = detectDevice(navigator);
   let selected = detected.platform;
 
   function render() {
-    document.getElementById('choose-platform').hidden = Boolean(selected);
     for (const button of buttons) {
-      const active = button.dataset.platform === selected;
-      button.setAttribute('aria-pressed', String(active));
-      for (const id of button.getAttribute('aria-controls').split(' ')) {
-        document.getElementById(id).hidden = !active;
-      }
+      button.setAttribute('aria-pressed', String(button.dataset.platform === selected));
     }
+    for (const method of methods) {
+      method.hidden = method.dataset.methodOs !== 'any' && !method.dataset.methodOs.split(' ').includes(selected);
+      if (method.hidden) method.open = false;
+    }
+    for (const panel of panels) panel.hidden = panel.dataset.osPanel !== selected;
 
     const recommendation = recommendedPackage(selected, detected);
+    const recommended = packages.find(card => card.dataset.package === recommendation);
+    const architecture = selected === detected.platform ? detected.architecture : '';
     for (const card of packages) {
-      const badge = card.querySelector('[data-recommended]');
-      badge.hidden = card.dataset.package !== recommendation || recommendation === 'portable';
-      card.classList.toggle('recommended-package', !badge.hidden);
+      const suggested = card === recommended;
+      card.querySelector('[data-recommended]').hidden = !suggested;
+      card.classList.toggle('recommended-package', suggested);
     }
+    status.textContent = selected ? `${names[selected]} selected. Expand a method to see the instructions.`
+      : 'Choose the operating system of the computer that will run Nexus.';
+    terminalCaption.textContent = 'Run the interactive installer from your terminal';
 
-    if (selected === 'linux') {
-      const packageLink = packages.find(card => card.dataset.package === recommendation);
-      linuxPrimary.hidden = !packageLink;
-      if (packageLink) {
-        linuxPrimary.href = packageLink.href;
-        linuxLabel.textContent = packageLink.dataset.downloadLabel;
-        linuxStatus.textContent = recommendation === 'portable'
-          ? 'Not sure which distro package you need? The portable archive works on supported Linux x64 and ARM64 hosts.'
-          : 'Matched to the Linux distribution reported by your browser.';
-      } else {
-        linuxStatus.textContent = 'This browser appears to be on a 32-bit machine. Run Nexus on a Linux x64 or ARM64 host.';
-      }
-    } else if (selected === 'windows') {
-      windowsPrimary.classList.toggle('primary', recommendation === 'windows-zip');
-      windowsPrimary.classList.toggle('secondary-download', recommendation !== 'windows-zip');
-      windowsStatus.textContent = recommendation
-        ? 'Requires Docker Desktop with WSL 2 and Linux containers.'
-        : 'This device does not appear to be Windows x64. Use the ZIP on an Intel or AMD x64 Windows host.';
+    if (selected === 'windows') {
+      terminalCaption.textContent = 'Run the current installer in PowerShell';
+      if (!recommendation) status.textContent = 'Windows ARM and 32-bit PCs are not verified. The Windows options below are for an x64 host.';
+    } else if (selected === 'linux') {
+      packageTitle.textContent = 'Install a Linux package';
+      const formats = 'Debian/Ubuntu · Fedora/RHEL · Arch/Omarchy · Portable Linux';
+      packageCaption.textContent = `${formats}${recommended && recommendation !== 'portable' ? ` · Suggested: ${recommended.dataset.format}` : ''}`;
+      if (!recommendation) status.textContent = 'This device reports a 32-bit CPU. Run Nexus on a Linux x64 or ARM64 host.';
     } else if (selected === 'macos') {
-      const architecture = detected.platform === 'macos' ? detected.architecture : '';
       const label = architecture === 'arm64' ? 'Apple silicon' : architecture === 'x64' ? 'Intel' : '';
-      macStatus.textContent = label
-        ? `Your browser reports ${label}. Choose that Docker Desktop build; the Nexus script is the same for both.`
-        : 'The Nexus script is the same for Apple silicon and Intel Macs.';
+      packageTitle.textContent = 'Download the macOS installer';
+      packageCaption.textContent = 'Shell installer (.sh) · Apple silicon and Intel';
+      if (label) status.textContent = `macOS · ${label} reported by your browser. Expand a method to get started.`;
     }
   }
 
-  for (const button of buttons) button.addEventListener('click', () => {
-    selected = button.dataset.platform;
+  function selectPlatform(platform) {
+    selected = platform;
     render();
+    const preferred = platform && methods.find(method => !method.hidden);
+    for (const method of methods) method.open = method === preferred;
+  }
+
+  for (const button of buttons) button.addEventListener('click', () => {
+    if (selected !== button.dataset.platform) selectPlatform(button.dataset.platform);
   });
   picker.hidden = false;
-  render();
+  selectPlatform(detected.platform);
 
   if (detected.platform && navigator.userAgentData?.getHighEntropyValues) {
     // Read only hardware compatibility hints. Never send them or download anything automatically.

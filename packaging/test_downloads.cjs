@@ -34,8 +34,13 @@ test('prefers native client hints to legacy architecture strings, when available
   assert.equal(device('Macintosh; Intel Mac OS X', 'MacIntel', {}, { architecture: 'arm', bitness: '64' }).architecture, 'arm64');
 });
 
-test('the shipped HTML has direct downloads and visible distro links without JavaScript', () => {
+test('the shipped HTML has direct downloads and expandable methods without JavaScript', () => {
   const html = readFileSync(require.resolve('../deploy/index.html'), 'utf8');
+  assert.match(html, /<details\b[^>]+\bid="method-terminal"[^>]*\sopen>/, 'terminal instructions are open even before detection loads');
+  const methods = [...html.matchAll(/<details[^>]*id="method-([^" ]+)"[^>]*data-method-os="([^" ]+(?: [^" ]+)*)"/g)];
+  for (const [os, order] of [['windows', ['exe', 'terminal', 'agent']], ['linux', ['terminal', 'agent', 'package']], ['macos', ['terminal', 'agent', 'package']]]) {
+    assert.deepEqual(methods.filter(([, , platforms]) => platforms === 'any' || platforms.split(' ').includes(os)).map(([, id]) => id), order);
+  }
   const packages = html.match(/<section[^>]*id="linux-packages"[^>]*>[\s\S]+?<\/section>/)?.[0];
   assert.ok(packages);
   assert.doesNotMatch(packages, /<details|<(?:section|a|div)\b[^>]*\shidden(?:\s|>)/);
