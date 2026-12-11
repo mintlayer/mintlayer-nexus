@@ -57,7 +57,7 @@ Download the package for your system from the [release assets](https://github.co
 | Fedora / RHEL family | `sudo dnf install ./mintlayer-nexus-<version>-1.noarch.rpm` |
 | openSUSE | `sudo zypper install --allow-unsigned-rpm ./mintlayer-nexus-<version>-1.noarch.rpm` |
 | Arch Linux | `sudo pacman -U ./mintlayer-nexus-<version>-1-any.pkg.tar.zst` |
-| Windows x64 | Open `mintlayer-nexus-windows-x64-setup.exe` and click **Finish** with **Launch Mintlayer Nexus Setup** selected. Use the MSI if you don't want setup to start automatically. For pre-releases, use the ZIP. |
+| Windows x64 | Open `mintlayer-nexus-windows-x64-setup.exe` and click **Finish** with **Launch Mintlayer Nexus Setup** selected. Use the ZIP to start setup yourself, or the passive MSI if the release includes one. |
 
 **Windows:** The guided EXE launches the wizard as your user. If Docker Desktop is missing, the wizard checks WSL 2 before asking permission to download and run Docker's verified installer. If prompted to set up WSL 2, run `wsl --install --no-distribution` in administrator PowerShell, restart, and open **Mintlayer Nexus Setup** from Start. Complete Docker's own first-run prompts. The MSI (**Mintlayer Nexus Setup (managed)** in Start) and portable ZIP don't install Docker; install and start Docker Desktop in Linux container mode before using them.
 

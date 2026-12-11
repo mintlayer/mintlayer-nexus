@@ -177,15 +177,25 @@ jobs:
           )
           sha256sum mintlayer-gui.tar.gz >> native-packages/SHA256SUMS
 
-      - name: Create GitHub Release
+      - name: Stage a draft prerelease for native Windows verification
+        if: contains(github.ref_name, '-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Publish this draft only after clean Windows 11 QA of the exact EXE.
+          # Create, rather than edit, so a rerun cannot replace a candidate.
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease --latest=false \
+            --generate-notes mintlayer-gui.tar.gz native-packages/*
+
+      - name: Create stable GitHub Release
+        if: '!contains(github.ref_name, ''-'')'
         uses: softprops/action-gh-release@v2
         with:
           files: |
             mintlayer-gui.tar.gz
             native-packages/*
           fail_on_unmatched_files: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ !contains(github.ref_name, '-') }}
+          make_latest: true
           generate_release_notes: true
 
   deploy-pages:
