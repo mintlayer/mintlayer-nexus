@@ -68,8 +68,8 @@ def build(output, version):
         path = Path(temp)
         tagged = os.environ.get('GITHUB_REF') == f'refs/tags/v{version}'
         stage(path, version, pin_release=tagged)
-        # Use the ZIP on published pre-releases, and test the desktop
-        # installers on branches. MSI in particular drops SemVer's RC suffix.
+        # Keep the ZIP and guided EXE for candidate testing. MSI drops
+        # SemVer's RC suffix, so build it on branches and stable tags only.
         prerelease_tag = '-' in version and tagged
         packagers = ('deb', 'rpm', 'archlinux') if prerelease_tag else ('deb', 'rpm', 'archlinux', 'msi')
         for packager in packagers:
@@ -81,11 +81,10 @@ def build(output, version):
             env = {**os.environ, 'NEXUS_VERSION': package_version, 'NEXUS_STAGE': str(path)}
             subprocess.run(['nfpm', 'package', '--config', str(HERE / config),
                             '--packager', packager, '--target', str(target)], env=env, check=True)
-        if not prerelease_tag:
-            subprocess.run(['makensis', '-V2', f'-DNEXUS_VERSION={version}',
-                            f'-DNEXUS_FILE_VERSION={version.split("-", 1)[0]}',
-                            f'-DNEXUS_PAYLOAD={path}', f'-DNEXUS_OUTPUT={output}',
-                            str(HERE / 'windows-setup.nsi')], check=True)
+        subprocess.run(['makensis', '-V2', f'-DNEXUS_VERSION={version}',
+                        f'-DNEXUS_FILE_VERSION={version.split("-", 1)[0]}',
+                        f'-DNEXUS_PAYLOAD={path}', f'-DNEXUS_OUTPUT={output}',
+                        str(HERE / 'windows-setup.nsi')], check=True)
         with tarfile.open(output / f'mintlayer-nexus-{version}-linux.tar.gz', 'w:gz') as archive:
             for name in ('mintlayer-nexus', 'linux.sh', 'VERSION', 'README.txt'):
                 archive.add(path / name, arcname=f'mintlayer-nexus-{version}/{name}')

@@ -5,8 +5,9 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from build_packages import DOCKERHUB_IMAGES, REGISTRY, SIDECAR_IMAGES, stage, validate_version
+from build_packages import DOCKERHUB_IMAGES, REGISTRY, SIDECAR_IMAGES, build, stage, validate_version
 
 
 class PackageStagingTests(unittest.TestCase):
@@ -17,6 +18,25 @@ class PackageStagingTests(unittest.TestCase):
         for version in ('latest', 'v1.0.0', '1.0', '1.0.0\n', '../1.0.0'):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 validate_version(version)
+
+    def test_tagged_rc_builds_guided_exe_with_release_images_but_not_msi(self):
+        version = '1.0.0-rc7'
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+
+            def run(args, **kwargs):
+                if args[0] == 'makensis':
+                    payload = Path(next(x.removeprefix('-DNEXUS_PAYLOAD=') for x in args if x.startswith('-DNEXUS_PAYLOAD=')))
+                    self.assertIn(f'mintlayer/web-gui:{version}', (payload / 'windows.ps1').read_text(encoding='utf-8-sig'))
+                    self.assertIn('-DNEXUS_FILE_VERSION=1.0.0', args)
+                    (output / 'mintlayer-nexus-windows-x64-setup.exe').write_bytes(b'guided-setup-test-fixture')
+                if args[0] == 'nfpm':
+                    self.assertNotIn('msi', args)
+
+            with patch.dict(os.environ, GITHUB_REF=f'refs/tags/v{version}'), patch('build_packages.subprocess.run', side_effect=run):
+                build(output, version)
+            self.assertTrue((output / f'mintlayer-nexus-{version}-windows.zip').is_file())
+            self.assertRegex((output / 'SHA256SUMS').read_text(), r'(?m)^[a-f0-9]{64}  mintlayer-nexus-windows-x64-setup\.exe$')
 
     def test_branch_packages_keep_unreleased_images_available(self):
         with tempfile.TemporaryDirectory() as temp:

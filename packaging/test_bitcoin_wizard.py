@@ -14,7 +14,7 @@ class BitcoinWizardTest(unittest.TestCase):
             write_installers(root / 'download', bitcoin_tag='1.0.0-rc7')
             fixtures = {
                 'uname': 'printf "%s\\n" Darwin',
-                'qrencode': 'exit 0',
+                'qrencode': 'cat >/dev/null',
                 'curl': 'exit 91',
                 'docker': '''case "$*" in
   "info"|"compose version"|"run --rm -v "*) exit 0 ;;
