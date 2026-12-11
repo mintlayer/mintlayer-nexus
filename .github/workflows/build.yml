@@ -213,9 +213,12 @@ jobs:
           NEXUS_PAGES_KUBO_ENABLED: ${{ vars.NEXUS_PAGES_KUBO_ENABLED }}
           NEXUS_PAGES_KUBO_PREVIEW_TAG: ${{ vars.NEXUS_PAGES_KUBO_PREVIEW_TAG || 'v1.0.0-rc5' }}
           NEXUS_PAGES_BITCOIN_TAG: ${{ vars.NEXUS_PAGES_BITCOIN_TAG }}
+          # The value is '<public release tag> <EXE SHA-256 approved in native QA>'.
+          NEXUS_PAGES_WINDOWS_EXE: ${{ vars.NEXUS_PAGES_WINDOWS_EXE }}
         run: |
           mkdir _site
           cp deploy/index.html deploy/downloads.js _site/
+          python3 packaging/render_windows_download.py _site/index.html
           cp deploy/CNAME      _site/
           # Installers + agent prompt
           # Docker Hub latest does not have Kubo until the stable rollout.
