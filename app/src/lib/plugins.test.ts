@@ -9,6 +9,7 @@ vi.mock('@/lib/prefs-db', () => ({
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
+    cpSync: vi.fn(),
     existsSync: vi.fn(),
     mkdirSync: vi.fn(),
     mkdtempSync: vi.fn(() => actual.mkdtempSync('/tmp/plugin-test-')),
@@ -25,8 +26,8 @@ vi.mock('node:url', () => ({
   pathToFileURL: (p: string) => ({ href: `file://${p}` }),
 }));
 
-vi.mock('node:child_process', () => ({
-  execFileSync: vi.fn(),
+vi.mock('@/lib/tar-extract', () => ({
+  extractTgzArchive: vi.fn(),
 }));
 
 vi.mock('@/lib/wallet-rpc', () => ({
@@ -35,7 +36,9 @@ vi.mock('@/lib/wallet-rpc', () => ({
 
 import { getPref, setPref, deletePref } from '@/lib/prefs-db';
 import { rpcCall } from '@/lib/wallet-rpc';
+import { extractTgzArchive } from '@/lib/tar-extract';
 import {
+  cpSync,
   existsSync,
   readFileSync,
   readdirSync,
@@ -43,7 +46,6 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import {
   getInstalledPlugins,
   getEnabledPlugins,
@@ -61,7 +63,8 @@ const mockReadFileSync = vi.mocked(readFileSync);
 const mockReaddirSync = vi.mocked(readdirSync);
 const mockRealpathSync = vi.mocked(realpathSync);
 const mockStatSync = vi.mocked(statSync);
-const mockExecFileSync = vi.mocked(execFileSync);
+const mockCpSync = vi.mocked(cpSync);
+const mockExtractTgz = vi.mocked(extractTgzArchive);
 
 const MANIFEST = {
   id: 'my-plugin',
@@ -162,58 +165,47 @@ describe('uninstallPlugin', () => {
 
 // ── installPlugin ─────────────────────────────────────────────────────────────
 
-// Helper: make execFileSync succeed for tar+find+cp calls.
-// find returns a NUL-separated list containing only the tmpDir itself
-// (no files inside), so the path-traversal check trivially passes.
-// realpathSync is set to identity so any path passes.
 function setupSuccessfulExtract() {
-  // tar call → return empty buffer
-  mockExecFileSync.mockReturnValueOnce(Buffer.alloc(0));
-  // find call → return just the tmpDir path followed by NUL
-  // We don't know the exact tmpDir value, so we capture it via a custom impl
-  mockExecFileSync.mockImplementationOnce((_cmd, args) => {
-    // args[0] is the tmpDir; return it so the traversal check sees only tmpDir
-    const dir = (args as string[])[0];
-    return Buffer.from(`${dir}\0`);
-  });
-  // realpathSync → identity (safe path)
+  mockExtractTgz.mockImplementation(() => {});
   mockRealpathSync.mockImplementation((p) => p as string);
-  // cp call → return empty buffer
-  mockExecFileSync.mockReturnValueOnce(Buffer.alloc(0));
+  mockStatSync.mockReturnValue({ isDirectory: () => false } as ReturnType<typeof statSync>);
+  mockCpSync.mockImplementation(() => {});
 }
 
 describe('installPlugin', () => {
   it('throws when archive extraction fails', async () => {
-    mockExecFileSync.mockImplementationOnce(() => { throw new Error('tar: command not found'); });
+    mockRealpathSync.mockImplementation((p) => p as string);
+    mockExtractTgz.mockImplementationOnce(() => {
+      throw new Error('Failed to extract archive: invalid gzip');
+    });
     await expect(installPlugin(Buffer.from('fake'))).rejects.toThrow('Failed to extract archive');
   });
 
   it('throws when a path escapes the extraction directory', async () => {
-    // tar succeeds
-    mockExecFileSync.mockReturnValueOnce(Buffer.alloc(0));
-    // find returns a path outside tmpDir
-    mockExecFileSync.mockImplementationOnce((_cmd, args) => {
-      const dir = (args as string[])[0];
-      return Buffer.from(`${dir}\0${dir}/ok\0/etc/passwd\0`);
-    });
-    // realpathSync: /etc/passwd resolves to itself (outside tmpDir)
-    mockRealpathSync.mockImplementation((p) => p as string);
+    mockExtractTgz.mockImplementation(() => {});
+    mockReaddirSync.mockReturnValueOnce(['escaped'] as unknown as ReturnType<typeof readdirSync>);
+    mockStatSync.mockReturnValueOnce({ isDirectory: () => false } as ReturnType<typeof statSync>);
+    mockRealpathSync
+      .mockImplementationOnce((p) => p as string) // realTmp
+      .mockImplementationOnce((p) => p as string) // tmpDir itself
+      .mockImplementationOnce(() => '/etc/passwd'); // escaped child
     await expect(installPlugin(Buffer.from('fake'))).rejects.toThrow(
       'Archive contains path escaping extraction directory',
     );
   });
 
   it('rejects archives containing a dangling symlink', async () => {
-    // tar succeeds; find returns a path that realpathSync cannot resolve
-    vi.mocked(execFileSync)
-      .mockReturnValueOnce(Buffer.from('')) // tar
-      .mockImplementationOnce((_cmd, args) => {
-        const dir = (args as string[])[0];
-        return Buffer.from(`${dir}\0${dir}/dangling-link\0`);
-      }); // find
-    vi.mocked(realpathSync)
-      .mockImplementationOnce((p) => p as string) // tmpDir itself resolves fine
-      .mockImplementationOnce(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
+    mockExtractTgz.mockImplementation(() => {});
+    mockReaddirSync.mockReturnValueOnce(['dangling-link'] as unknown as ReturnType<typeof readdirSync>);
+    mockStatSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    });
+    mockRealpathSync
+      .mockImplementationOnce((p) => p as string) // realTmp
+      .mockImplementationOnce((p) => p as string) // tmpDir itself
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
 
     await expect(installPlugin(Buffer.from('fake'))).rejects.toThrow(
       'Archive contains path escaping extraction directory',
@@ -282,13 +274,17 @@ describe('installPlugin', () => {
 
     const result = await installPlugin(Buffer.from('fake'));
     expect(result).toMatchObject({ id: 'my-plugin' });
+    expect(mockCpSync).toHaveBeenCalled();
     expect(mockSetPref).toHaveBeenCalledWith('plugins.registry', [MANIFEST]);
     expect(mockSetPref).toHaveBeenCalledWith('plugins.my-plugin.enabled', false);
   });
 
   it('handles single-directory npm pack layout', async () => {
     setupSuccessfulExtract();
-    mockReaddirSync.mockReturnValue(['package'] as unknown as ReturnType<typeof readdirSync>);
+    mockReaddirSync
+      .mockReturnValueOnce(['package'] as unknown as ReturnType<typeof readdirSync>) // collectExtractedPaths(tmpDir)
+      .mockReturnValueOnce([] as unknown as ReturnType<typeof readdirSync>)          // collectExtractedPaths(tmpDir/package)
+      .mockReturnValueOnce(['package'] as unknown as ReturnType<typeof readdirSync>); // layout detection
     mockStatSync.mockReturnValue({ isDirectory: () => true } as ReturnType<typeof statSync>);
     mockExistsSync.mockReturnValueOnce(true).mockReturnValueOnce(true);
     mockReadFileSync.mockReturnValueOnce(JSON.stringify(MANIFEST));

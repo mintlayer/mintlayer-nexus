@@ -3,8 +3,8 @@
  * We override PREFS_DB_PATH to ':memory:' before the module is imported
  * so no file is created on disk.
  */
-import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
-import Database from 'better-sqlite3';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { rmSync } from 'node:fs';
@@ -89,7 +89,7 @@ describe('corrupt JSON tolerance', () => {
     // imported - the module's own API cannot produce corrupt values, so we
     // simulate a partial write at the storage layer.
     const dbPath = join(tmpdir(), `prefs-corrupt-${process.pid}-${Date.now()}.sqlite`);
-    const seed = new Database(dbPath);
+    const seed = new DatabaseSync(dbPath);
     seed.exec('CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     seed.prepare('INSERT INTO prefs (key, value) VALUES (?, ?)').run('corrupt.key', '{truncated-write');
     seed.close();

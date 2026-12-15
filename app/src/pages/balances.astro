@@ -4,7 +4,7 @@ import ReceiveModal from '@/components/ReceiveModal';
 import { getBalance, getTokensInfo, isWalletNotOpenError, type TokenInfo } from '@/lib/wallet-rpc';
 import { hexToText } from '@/lib/token-utils';
 import { safeImageUri } from '@/lib/safe-uri';
-import { INDEXER_START_CMD } from '@/lib/indexer';
+import IndexerOfflineBanner from '@/components/IndexerOfflineBanner.astro';
 
 // Mintlayer bech32 hrp (verified: testnet=tmt, mainnet=mtc). Null on other
 // networks - address correction then stays off and the daemon validates.
@@ -79,13 +79,7 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
     <ReceiveModal client:load />
   </div>
 
-  <div id="indexer-warning" style="display:none"
-       class="rounded-lg border border-amber-700 bg-amber-900/20 p-4 mb-6 text-amber-300 text-sm">
-    <strong class="block mb-1">Indexer not running</strong>
-    Token information may be incomplete.
-    Start it with:
-    <code class="block mt-2 rounded bg-gray-900 px-3 py-1.5 text-xs text-gray-300 font-mono">{INDEXER_START_CMD}</code>
-  </div>
+  <IndexerOfflineBanner description="Token information may be incomplete." />
 
   <div id="indexer-syncing" style="display:none"
        class="rounded-lg border border-yellow-700 bg-yellow-900/20 p-4 mb-6 text-yellow-300 text-sm">

@@ -10,8 +10,8 @@ import {
   clearExplorerTokensCache,
 } from '../pages/api/explorer-tokens';
 
-const MAINNET = 'https://staging.explorer.mintlayer.org';
-const TESTNET = 'https://staging.lovelace.explorer.mintlayer.org';
+const MAINNET = 'https://explorer.mintlayer.org';
+const TESTNET = 'https://lovelace.explorer.mintlayer.org';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -72,13 +72,16 @@ describe('explorer-tokens route', () => {
     expect(explorerTokensBase('mainnet')).toBeNull();
   });
 
-  it('merges both filters, keeps verified rows only, emits lean rows', async () => {
+  it('fetches ?verified=1 directly and sanitizes logoUrl + lean row fields', async () => {
     stubEnv({ NETWORK: 'mainnet' });
-    fetchMock
-      .mockResolvedValueOnce(jsonResponse([row(), row({ id: 'raw1', verified: false }), 'junk']))
-      .mockResolvedValueOnce(
-        jsonResponse([row({ id: 'lock1', ticker: '', categories: Array(10).fill('x') })]),
-      );
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse([
+        row({ logoUrl: 'https://coin-images.coingecko.com/coins/images/325/large/Tether.png' }),
+        row({ id: 'raw1', verified: false }),
+        row({ id: 'ipfs1', ticker: '', logoUrl: '/api/ipfs-media/bafybeie5zkq2rux37xrmyicudbp3d3wqyucoach3d5ddadhif5kuy7e4re', categories: Array(10).fill('x') }),
+        'junk',
+      ]),
+    );
 
     const res = await call(new Request('http://localhost/api/explorer-tokens'));
     expect(res.status).toBe(200);
@@ -91,31 +94,50 @@ describe('explorer-tokens route', () => {
       tokenId: 'tmltoken1234567890abcdef',
       ticker: 'tst',
       displayName: 'Test Token',
+      logoUrl: 'https://coin-images.coingecko.com/coins/images/325/large/Tether.png',
       categories: ['meme'],
       circulatingSupply: '1,000,000',
       decimals: 18,
     });
-    // Empty ticker falls back to the first four id characters.
     const second = body.tokens[1] as Record<string, unknown>;
-    expect(second.ticker).toBe('LOCK');
+    expect(second.ticker).toBe('IPFS');
+    expect(second.logoUrl).toBe('/ipfs/bafybeie5zkq2rux37xrmyicudbp3d3wqyucoach3d5ddadhif5kuy7e4re');
     expect((second.categories as unknown[]).length).toBeLessThanOrEqual(8);
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${MAINNET}/api/tokens-search?filter=Fixed`);
-    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${MAINNET}/api/tokens-search?verified=1`);
+  });
+
+  it('falls back to merging Fixed + Lockable filters when a legacy mirror returns null for ?verified=1', async () => {
+    stubEnv({ NETWORK: 'mainnet' });
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(null))
+      .mockResolvedValueOnce(jsonResponse([row(), row({ id: 'raw1', verified: false }), 'junk']))
+      .mockResolvedValueOnce(
+        jsonResponse([row({ id: 'lock1', ticker: '', categories: Array(10).fill('x') })]),
+      );
+
+    const res = await call(new Request('http://localhost/api/explorer-tokens'));
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; tokens: unknown[] };
+    expect(body.ok).toBe(true);
+    expect(body.tokens).toHaveLength(2);
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${MAINNET}/api/tokens-search?verified=1`);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(`${MAINNET}/api/tokens-search?filter=Fixed`);
+    expect(String(fetchMock.mock.calls[2]?.[0])).toBe(
       `${MAINNET}/api/tokens-search?filter=Lockable`,
     );
   });
 
   it('serves from cache within the TTL without refetching', async () => {
     stubEnv({ NETWORK: 'mainnet' });
-    fetchMock
-      .mockResolvedValueOnce(jsonResponse([row()]))
-      .mockResolvedValueOnce(jsonResponse([]));
+    fetchMock.mockResolvedValueOnce(jsonResponse([row()]));
 
     await call(new Request('http://localhost/api/explorer-tokens'));
     await call(new Request('http://localhost/api/explorer-tokens'));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('rejects literal null / non-array bodies with 502', async () => {
@@ -186,8 +208,8 @@ describe('explorer-tokens route', () => {
       call(new Request('http://localhost/api/explorer-tokens')),
       call(new Request('http://localhost/api/explorer-tokens')),
     ]);
-    // 3 concurrent requests share one refresh = exactly 2 filter fetches.
-    expect(calls).toBe(2);
+    // 3 concurrent requests share one refresh = exactly 1 ?verified=1 fetch.
+    expect(calls).toBe(1);
   });
 
   it('reports network failures as 502', async () => {

@@ -6,23 +6,39 @@ import {
   hashPassword,
   generateSessionToken,
   makeSessionCookieHeader,
+  cookieSecureAttr,
   checkLoginRateLimit,
   recordLoginFailure,
+  clearLoginRateLimits,
   checkBootstrapRateLimit,
   recordBootstrapAttempt,
   SESSION_COOKIE_NAME,
   verifySessionToken, getClientAddress } from '@/lib/auth';
 import { BOOTSTRAP_COOKIE, BOOTSTRAP_TTL_MS, finishBootstrap, pendingBootstrap, restartBootstrap, stageBootstrap } from '@/lib/bootstrap';
-import { verifyAndBurnTotpCode } from '@/lib/step-up';
+import { isDesktopRuntime } from '@/lib/paths';
+import { clearTotpRateLimits, verifyAndBurnTotpCode } from '@/lib/step-up';
 import { safeRelativePath } from '@/lib/safe-uri';
 import { getStringPref, getPref, setPref, withPrefsTransaction } from '@/lib/prefs-db';
 import { readFormWithinLimit, LOGIN_BODY_LIMIT } from '@/lib/api-utils';
 import TotpQrCode from '@/components/TotpQrCode';
 import { getCredentials, isValidRpId, getRpId } from '@/lib/passkey';
 
-// Current session version; incremented on password change to invalidate old tokens.
+const isDesktop = isDesktopRuntime();
+const secureAttr = cookieSecureAttr();
+
+// Track auth.session_version across requests in module scope: when an operator
+// runs tools/reset-password.sh or tools/reset-totp.sh on the host, the version
+// bumps in SQLite and any in-memory lockout from prior failed attempts must clear.
+const g = globalThis as unknown as { __mlLastAuthSessionVersion?: number };
+
+// Current session version; incremented on password/TOTP reset to invalidate old tokens.
 // Must match middleware.ts, which checks the same value on every request.
 const sessionVersion = getPref<number>('auth.session_version') ?? 0;
+if (g.__mlLastAuthSessionVersion !== undefined && g.__mlLastAuthSessionVersion !== sessionVersion) {
+  clearLoginRateLimits();
+  clearTotpRateLimits();
+}
+g.__mlLastAuthSessionVersion = sessionVersion;
 
 const passwordHash = getStringPref('auth.password_hash');
 const totpSecret   = getStringPref('auth.totp_secret');
@@ -65,12 +81,14 @@ if (Astro.request.method === 'POST' && unconfigured) {
     } else if (form.get('restart') === '1') {
       // "Start over" discards the staged state, but only for the browser
       // that staged it - an unauthenticated POST would let anyone on the
-      // network keep resetting the owner's in-progress setup.
+      // network keep resetting the owner's in-progress setup. In loopback-only
+      // desktop mode (`HOST=127.0.0.1`), restartBootstrap also permits resetting
+      // a stranded setup if the user switched windows.
       if (restartBootstrap(bootCookie)) {
         const clear = new Headers({ Location: '/login' });
         clear.append(
           'Set-Cookie',
-          `${BOOTSTRAP_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0`,
+          `${BOOTSTRAP_COOKIE}=; Path=/; HttpOnly; SameSite=Strict${secureAttr}; Max-Age=0`,
         );
         return new Response(null, { status: 302, headers: clear });
       }
@@ -100,7 +118,7 @@ if (Astro.request.method === 'POST' && unconfigured) {
               status: 302,
               headers: {
                 Location: `/login?next=${encodeURIComponent(nextParam)}`,
-                'Set-Cookie': `${BOOTSTRAP_COOKIE}=${staged.token}; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=${Math.floor(BOOTSTRAP_TTL_MS / 1000)}`,
+                'Set-Cookie': `${BOOTSTRAP_COOKIE}=${staged.token}; Path=/; HttpOnly; SameSite=Strict${secureAttr}; Max-Age=${Math.floor(BOOTSTRAP_TTL_MS / 1000)}`,
               },
             });
           }
@@ -122,7 +140,7 @@ if (Astro.request.method === 'POST' && unconfigured) {
         headers.append('Set-Cookie', makeSessionCookieHeader(token));
         headers.append(
           'Set-Cookie',
-          `${BOOTSTRAP_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0`,
+          `${BOOTSTRAP_COOKIE}=; Path=/; HttpOnly; SameSite=Strict${secureAttr}; Max-Age=0`,
         );
         return new Response(null, { status: 302, headers });
       } else {
@@ -183,9 +201,9 @@ if (Astro.request.method === 'POST' && !unconfigured) {
       recordLoginFailure(ip);
       // Artificial delay to slow brute-force before lockout kicks in
       await new Promise((r) => setTimeout(r, 500));
-      if (!passwordOk || !totpCheck.ok || totpCheck.reason === 'invalid') {
+      if (!passwordOk || (!totpCheck.ok && totpCheck.reason === 'invalid')) {
         errorMessage = 'Invalid credentials.';
-      } else {
+      } else if (!totpCheck.ok) {
         // Burned or throttled code: say so, the remedy differs from a typo.
         errorMessage = totpCheck.error;
       }
@@ -216,7 +234,9 @@ if (Astro.request.method === 'POST' && !unconfigured) {
 
       {unconfigured && !bootstrapping && (
         <div class="mb-4 px-4 py-3 rounded-lg border border-amber-800 bg-amber-950/50 text-amber-300 text-sm">
-          First-time setup: enter the setup code from the server operator and choose your login password.
+          {isDesktop
+            ? 'First-time setup: choose your login password below, then enroll two-factor authentication.'
+            : 'First-time setup: enter the setup code from the server operator and choose your login password.'}
         </div>
       )}
 
@@ -232,12 +252,14 @@ if (Astro.request.method === 'POST' && !unconfigured) {
           class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-xl space-y-4"
         >
           <p class="text-xs text-gray-500">Choose a password of at least 8 characters; you'll enroll two-factor authentication next.</p>
-          <div>
-            <label for="setup_code" class="block text-sm font-medium text-gray-400 mb-1.5">Setup code</label>
-            <input id="setup_code" name="setup_code" type="password" required minlength="64" maxlength="64"
-              autocomplete="off" spellcheck="false"
-              class="w-full px-3 py-2 rounded-lg bg-gray-800 border border-gray-700 text-gray-100" />
-          </div>
+          {!isDesktop && (
+            <div>
+              <label for="setup_code" class="block text-sm font-medium text-gray-400 mb-1.5">Setup code</label>
+              <input id="setup_code" name="setup_code" type="password" required minlength="64" maxlength="64"
+                autocomplete="off" spellcheck="false"
+                class="w-full px-3 py-2 rounded-lg bg-gray-800 border border-gray-700 text-gray-100" />
+            </div>
+          )}
           <div>
             <label for="password" class="block text-sm font-medium text-gray-400 mb-1.5">New password</label>
             <input id="password" name="password" type="password" required minlength="8"
@@ -299,12 +321,24 @@ if (Astro.request.method === 'POST' && !unconfigured) {
       )}
 
       {bootstrapping && !stagedForViewer && (
-        <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-xl text-sm text-gray-400 space-y-2">
+        <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-xl text-sm text-gray-400 space-y-3">
           <p>First-time setup is in progress in another browser session.</p>
           <p class="text-xs text-gray-500">
             For safety the enrollment details are only shown there. It expires
             after 15 minutes, or the other session can start over.
           </p>
+          {isDesktop && (
+            <form method="post">
+              <button
+                type="submit"
+                name="restart"
+                value="1"
+                class="w-full py-2 px-4 rounded-lg border border-gray-700 hover:bg-gray-800 text-gray-200 text-xs font-medium transition-colors"
+              >
+                Reset &amp; start over on this desktop
+              </button>
+            </form>
+          )}
         </div>
       )}
 

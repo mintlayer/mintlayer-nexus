@@ -4,7 +4,7 @@ import OrderBook from '@/components/OrderBook';
 import NFTMarketplace from '@/components/NFTMarketplace';
 import { listOwnOrders, getBalance, getTokensInfo, isWalletNotOpenError, type OrderInfo } from '@/lib/wallet-rpc';
 import { hexToText } from '@/lib/wallet-rpc';
-import { INDEXER_START_CMD } from '@/lib/indexer';
+import IndexerOfflineBanner from '@/components/IndexerOfflineBanner.astro';
 
 let ownOrders: OrderInfo[] = [];
 let loadError: string | null = null;
@@ -69,13 +69,7 @@ const initialTab     = initialNFTId ? 'nft' : 'trading';
     <h1 class="text-2xl font-bold text-gray-100">Trading</h1>
   </div>
 
-  <div id="indexer-warning" style="display:none"
-       class="rounded-lg border border-amber-700 bg-amber-900/20 p-4 mb-6 text-amber-300 text-sm">
-    <strong class="block mb-1">Indexer not running</strong>
-    Some features (browsing all market orders, filtering by trading pair) require the indexer.
-    Start it with:
-    <code class="block mt-2 rounded bg-gray-900 px-3 py-1.5 text-xs text-gray-300 font-mono">{INDEXER_START_CMD}</code>
-  </div>
+  <IndexerOfflineBanner description="Some features (browsing all market orders, filtering by trading pair) require the indexer." />
 
   <div id="indexer-syncing" style="display:none"
        class="rounded-lg border border-yellow-700 bg-yellow-900/20 p-4 mb-6 text-yellow-300 text-sm">

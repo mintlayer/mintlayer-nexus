@@ -10,7 +10,13 @@
  */
 
 import type { APIRoute } from 'astro';
-import { ensureWalletOpen, isWalletNotOpenError, walletInfo, WalletRpcError } from '@/lib/wallet-rpc';
+import {
+  ensureWalletOpen,
+  isWalletNotOpenError,
+  isWalletRpcTimeoutError,
+  walletInfo,
+  WalletRpcError,
+} from '@/lib/wallet-rpc';
 import { json } from '@/lib/api-utils';
 
 /** Redaction parity with /api/rpc: transport-band codes (-32000/-32001) and
@@ -29,12 +35,23 @@ function browserSafeOpenError(err: unknown): string {
 }
 
 export const POST: APIRoute = async () => {
-  // Check if already open - if so, nothing to do
+  // Fast probe (4s): when wallet-rpc-daemon is in the middle of a multi-minute
+  // catch-up scan across hundreds of thousands of blocks, its single worker
+  // queues RPC calls behind `wallet_controller::sync`. Detecting the timeout
+  // quickly lets the dashboard show a live "Syncing wallet blocks…" state
+  // instead of hanging 30s on "Opening wallet…".
   try {
-    await walletInfo();
+    await walletInfo({ timeoutMs: 4_000 });
     console.log('[wallet] wallet already open');
     return json({ ok: true, status: 'already_open' });
   } catch (alreadyErr) {
+    if (isWalletRpcTimeoutError(alreadyErr)) {
+      return json({
+        ok: false,
+        status: 'syncing',
+        message: 'Wallet is scanning historical blocks to catch up with the local node…',
+      });
+    }
     if (!isWalletNotOpenError(alreadyErr)) {
       // Daemon unreachable or some other hard error - log the detail, give
       // the browser the redacted copy (never the raw daemon URL).
@@ -54,6 +71,13 @@ export const POST: APIRoute = async () => {
   }
   if (result.status === 'not_found') {
     return json({ ok: false, status: 'not_found' });
+  }
+  if (isWalletRpcTimeoutError(result.error)) {
+    return json({
+      ok: false,
+      status: 'syncing',
+      message: 'Wallet opened and is scanning historical blocks to catch up with the local node…',
+    });
   }
   return json({ ok: false, status: 'error', message: browserSafeOpenError(result.error) });
 };

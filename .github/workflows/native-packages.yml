@@ -1,4 +1,4 @@
-name: Native Packages
+name: Native Linux Server Packages
 
 on:
   workflow_call:
@@ -20,10 +20,8 @@ jobs:
           cache: false
       - name: Install package builders
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y nsis
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0
-      - name: Test and build packages
+      - name: Test and build Linux server packages
         run: |
           export PATH="$(go env GOPATH)/bin:$PATH"
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s packaging
@@ -61,7 +59,7 @@ jobs:
         with:
           name: native-packages
           path: packages
-      - name: Install and remove the native package
+      - name: Install and remove the Linux server CLI package
         env:
           IMAGE: ${{ matrix.image }}
           MANAGER: ${{ matrix.manager }}
@@ -71,52 +69,3 @@ jobs:
             -v "$PWD/packages:/packages:ro" \
             -v "$PWD/packaging/smoke-linux.sh:/smoke.sh:ro" \
             "$IMAGE" bash /smoke.sh "$MANAGER" "$version"
-
-  windows:
-    needs: package
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: native-packages
-          path: packages
-      - name: Check Windows ZIP and install and remove the MSI
-        shell: pwsh
-        run: |
-          $version = (Get-Content app/package.json -Raw | ConvertFrom-Json).version
-          Expand-Archive -LiteralPath "packages/mintlayer-nexus-$version-windows.zip" -DestinationPath $env:RUNNER_TEMP
-          $launcher = Join-Path $env:RUNNER_TEMP "mintlayer-nexus-$version/mintlayer-nexus.cmd"
-          $script = Join-Path (Split-Path -Parent $launcher) 'windows.ps1'
-          Set-Content -LiteralPath $script -Stream Zone.Identifier -Value @('[ZoneTransfer]', 'ZoneId=3')
-          try {
-            $message = & $launcher --version
-            if ($LASTEXITCODE -ne 3 -or ($message -join ' ') -notlike '*Check SHA256SUMS*') {
-              throw 'Windows ZIP did not explain how to handle a marked download'
-            }
-          } finally {
-            Remove-Item -LiteralPath $script -Stream Zone.Identifier
-          }
-          $actual = & $launcher --version
-          if ($LASTEXITCODE -ne 0 -or $actual -ne "Mintlayer Nexus $version") {
-            throw "Unexpected ZIP launcher result: $actual"
-          }
-          if (Test-Path -LiteralPath "packages/mintlayer-nexus-$version-x64.msi") {
-            ./packaging/smoke-windows.ps1 -Version $version
-          } elseif ($env:GITHUB_REF -notlike 'refs/tags/*' -or $version -notlike '*-*') {
-            throw 'Missing MSI for the package smoke test'
-          }
-      - name: Test Windows prerequisites, deployment safeguards, and the guided installer
-        shell: powershell
-        run: |
-          ./packaging/test-windows-docker.ps1
-          ./packaging/test-windows-deployment.ps1
-          ./packaging/test-windows-access.ps1
-          $version = (Get-Content app/package.json -Raw | ConvertFrom-Json).version
-          if (-not (Test-Path -LiteralPath 'packages/mintlayer-nexus-windows-x64-setup.exe')) {
-            throw 'Missing guided installer for the package smoke test'
-          }
-          ./packaging/smoke-guided-windows.ps1 -Version $version

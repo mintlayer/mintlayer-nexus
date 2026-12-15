@@ -2,8 +2,29 @@
 import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { existsSync } from 'node:fs';
-import qrcode from 'qrcode';
-import Database from 'better-sqlite3';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+// Resolve `qrcode` from app/node_modules or staged desktop/resources/app/node_modules;
+// degrade gracefully to printing the secret + otpauth:// URI if unavailable.
+let qrcode = null;
+for (const base of [
+  join(__dirname, '..'),
+  resolve(__dirname, '..', '..', 'desktop', 'resources', 'app'),
+  process.cwd(),
+]) {
+  try {
+    const req = createRequire(join(base, 'package.json'));
+    qrcode = req('qrcode');
+    break;
+  } catch {
+    /* try next location */
+  }
+}
 
 const RESET  = '\x1b[0m';
 const BOLD   = '\x1b[1m';
@@ -14,6 +35,7 @@ const DIM    = '\x1b[2m';
 const YELLOW = '\x1b[33m';
 
 const DB_PATH = process.env.PREFS_DB_PATH ?? '/app/prefs/mintlayer_prefs.sqlite';
+const PRINT_SQL_ONLY = process.env.RESET_TOTP_SQL_FD === '3';
 
 // ── TOTP helpers (mirrors app/src/lib/auth.ts) ──────────────────────────────
 
@@ -75,30 +97,49 @@ function verifyTOTP(code, secret) {
 // ── Readline helper ──────────────────────────────────────────────────────────
 
 function prompt(rl, question) {
-  return new Promise(resolve => rl.question(question, resolve));
+  return new Promise(resolve => {
+    let settled = false;
+    const onClose = () => {
+      if (!settled) {
+        settled = true;
+        resolve('');
+      }
+    };
+    rl.once('close', onClose);
+    rl.question(question, answer => {
+      rl.removeListener('close', onClose);
+      if (!settled) {
+        settled = true;
+        resolve(answer);
+      }
+    });
+  });
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
   console.log(`\n${BOLD}${CYAN}┌─────────────────────────────────────────┐${RESET}`);
-  console.log(`${BOLD}${CYAN}│   Mintlayer GUI - Update TOTP Secret    │${RESET}`);
+  console.log(`${BOLD}${CYAN}│  Mintlayer Nexus - Reset TOTP 2FA       │${RESET}`);
   console.log(`${BOLD}${CYAN}└─────────────────────────────────────────┘${RESET}\n`);
 
-  if (!existsSync(DB_PATH)) {
-    console.error(`${RED}Error: database not found at ${DB_PATH}${RESET}`);
+  if (!PRINT_SQL_ONLY && !existsSync(DB_PATH)) {
+    console.error(`${RED}Error: prefs database not found at ${DB_PATH}${RESET}`);
     console.error(`${DIM}Set PREFS_DB_PATH env var to point to mintlayer_prefs.sqlite${RESET}`);
     process.exit(1);
   }
 
+  console.log(`${DIM}Target database: ${DB_PATH}${RESET}\n`);
+
   const secret = generateTotpSecret();
   const issuer = 'Mintlayer';
-  const label  = encodeURIComponent('Mintlayer GUI');
+  const label  = encodeURIComponent('Mintlayer Nexus');
   const uri    = `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}`;
 
-  // Render QR code
-  const qr = await qrcode.toString(uri, { type: 'utf8', errorCorrectionLevel: 'M' });
-  console.log(qr);
+  if (qrcode) {
+    const qr = await qrcode.toString(uri, { type: 'utf8', errorCorrectionLevel: 'M' });
+    console.log(qr);
+  }
 
   console.log(`${BOLD}TOTP Secret (manual entry):${RESET}`);
   console.log(`  ${YELLOW}${BOLD}${secret}${RESET}\n`);
@@ -106,7 +147,7 @@ async function main() {
   console.log(`  ${DIM}${uri}${RESET}\n`);
 
   console.log(`${YELLOW}Scan the QR code with your authenticator app before continuing.${RESET}`);
-  console.log(`${YELLOW}The current secret will be overwritten and cannot be recovered.${RESET}\n`);
+  console.log(`${YELLOW}The current secret will be replaced and all active UI sessions signed out.${RESET}\n`);
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 
@@ -127,13 +168,41 @@ async function main() {
     process.exit(1);
   }
 
-  // Write to SQLite
-  const db = new Database(DB_PATH);
-  db.prepare("INSERT OR REPLACE INTO prefs (key, value) VALUES ('auth.totp_secret', ?)").run(JSON.stringify(secret));
-  db.close();
+  // Secret is strict Base32 ([A-Z2-7]+). When invoked by tools/reset-totp.sh
+  // against a rootless-Docker volume owned by a container subuid, emit the
+  // SQL transaction on FD 3 so the wrapper can apply it via an alpine sqlite
+  // container (same pattern as tools/reset-password.sh).
+  if (PRINT_SQL_ONLY) {
+    const { writeSync } = await import('node:fs');
+    const sql =
+      'BEGIN IMMEDIATE;\n' +
+      'CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n' +
+      `INSERT OR REPLACE INTO prefs (key, value) VALUES ('auth.totp_secret', '"${secret}"');\n` +
+      "INSERT OR REPLACE INTO prefs (key, value) VALUES ('auth.session_version', COALESCE((SELECT CAST(CAST(value AS INTEGER) + 1 AS TEXT) FROM prefs WHERE key = 'auth.session_version'), '1'));\n" +
+      'COMMIT;\n';
+    writeSync(3, sql);
+    return;
+  }
 
-  console.log(`\n${GREEN}${BOLD}✓ TOTP secret updated successfully.${RESET}`);
-  console.log(`${DIM}Restart the web-gui container if it is currently running.${RESET}\n`);
+  // Write directly via Node 22 built-in SQLite + bump auth.session_version to revoke old sessions
+  const db = new DatabaseSync(DB_PATH);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.exec('CREATE TABLE IF NOT EXISTS prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    db.prepare("INSERT OR REPLACE INTO prefs (key, value) VALUES ('auth.totp_secret', ?)").run(JSON.stringify(secret));
+    db.exec(
+      "INSERT OR REPLACE INTO prefs (key, value) VALUES ('auth.session_version', COALESCE((SELECT CAST(CAST(value AS INTEGER) + 1 AS TEXT) FROM prefs WHERE key = 'auth.session_version'), '1'))",
+    );
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw err;
+  } finally {
+    db.close();
+  }
+
+  console.log(`\n${GREEN}${BOLD}✓ TOTP secret updated and existing UI sessions signed out.${RESET}`);
+  console.log(`${DIM}Sign back in with your password and a fresh 6-digit code (wait ~30s if the enrollment code is still displayed).${RESET}\n`);
 }
 
 main().catch(err => {

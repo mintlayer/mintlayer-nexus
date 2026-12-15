@@ -58,9 +58,31 @@ describe('getBridgeApiUrl', () => {
 });
 
 describe('getMintlayerApiUrl', () => {
-  it('falls back to the default URL when no public var is defined', async () => {
+  it('falls back to the default URL when no public var is defined (Docker default)', async () => {
     vi.resetModules();
     const { getMintlayerApiUrl } = await import('@/lib/bridge-sdk/config');
     expect(getMintlayerApiUrl()).toBe(DEFAULT_MINTLAYER_API_URL);
+  });
+
+  it('never uses public api-server.mintlayer.org on SSR when ML_RUNTIME=desktop', async () => {
+    vi.stubEnv('ML_RUNTIME', 'desktop');
+    vi.stubEnv('INDEXER_URL', 'http://127.0.0.1:13000/');
+    vi.resetModules();
+    const { getMintlayerApiUrl } = await import('@/lib/bridge-sdk/config');
+    expect(getMintlayerApiUrl()).toBe('http://127.0.0.1:13000/api/v2/');
+    expect(getMintlayerApiUrl()).not.toContain('mintlayer.org');
+  });
+
+  it('routes browser calls to /api/local-indexer/ when body data-runtime is desktop', async () => {
+    vi.stubGlobal('window', { location: { origin: 'http://localhost:4321' } });
+    vi.stubGlobal('document', { body: { dataset: { runtime: 'desktop' } } });
+    try {
+      vi.resetModules();
+      const { getMintlayerApiUrl } = await import('@/lib/bridge-sdk/config');
+      expect(getMintlayerApiUrl()).toBe('http://localhost:4321/api/local-indexer/');
+      expect(getMintlayerApiUrl()).not.toContain('mintlayer.org');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

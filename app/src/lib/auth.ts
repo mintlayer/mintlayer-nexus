@@ -14,19 +14,33 @@
  */
 
 import crypto from 'node:crypto';
+import { isDesktopRuntime } from './paths';
 
 // ── Session constants ──────────────────────────────────────────────────────────
 
 export const SESSION_COOKIE_NAME = 'session';
 const SESSION_MAX_AGE_MS = 30 * 60 * 1000; // 30 minutes
-const SESSION_COOKIE_ATTRS = 'Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=1800';
+
+/**
+ * WebKit (WebKit2GTK on Linux Tauri, WKWebView/Safari on macOS Tauri) rejects
+ * `Secure` cookies over plain `http://localhost` / `http://127.0.0.1` (WebKit
+ * bug 232088). In desktop mode the server binds strictly to `127.0.0.1` (never
+ * LAN-exposed), so omit `; Secure` unless TLS is explicitly enabled; keep
+ * `; Secure` unconditionally in Docker/server deployments.
+ */
+export function cookieSecureAttr(): string {
+  if (isDesktopRuntime() && process.env.WEB_GUI_TLS !== 'true') {
+    return '';
+  }
+  return '; Secure';
+}
 
 export function makeSessionCookieHeader(token: string): string {
-  return `${SESSION_COOKIE_NAME}=${token}; ${SESSION_COOKIE_ATTRS}`;
+  return `${SESSION_COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Strict${cookieSecureAttr()}; Max-Age=1800`;
 }
 
 export function clearSessionCookieHeader(): string {
-  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=0`;
+  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict${cookieSecureAttr()}; Max-Age=0`;
 }
 
 // ── Session secret guard ───────────────────────────────────────────────────────
@@ -271,6 +285,12 @@ export function recordLoginFailure(ip: string): void {
   } else {
     entry.count += 1;
   }
+}
+
+/** Clear all in-memory login rate-limit lockouts (e.g. after an operator resets credentials in prefs). */
+export function clearLoginRateLimits(): void {
+  loginAttempts.clear();
+  bootstrapAttempts.clear();
 }
 
 // ── Bootstrap KDF throttling ─────────────────────────────────────────────────

@@ -6,8 +6,8 @@
  * how Astro integrations and VS Code extensions work.
  */
 
-import { execFileSync } from 'node:child_process';
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,15 +16,15 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { getPref, setPref, deletePref } from './prefs-db';
 import { rpcCall } from './wallet-rpc';
 import { ALLOWED_RPC_METHODS } from './rpc-allowlist';
 import { indexerBaseUrl } from './indexer';
+import { extractTgzArchive } from './tar-extract';
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -123,6 +123,24 @@ export async function installPlugin(buffer: Buffer): Promise<PluginManifest> {
 
 let installQueue: Promise<unknown> = Promise.resolve();
 
+function collectExtractedPaths(dir: string, out: string[] = [dir]): string[] {
+  for (const name of readdirSync(dir)) {
+    const child = join(dir, name);
+    out.push(child);
+    let st;
+    try {
+      st = statSync(child);
+    } catch {
+      // Dangling symlink or unreadable entry - let realpathSync below reject it
+      continue;
+    }
+    if (st.isDirectory()) {
+      collectExtractedPaths(child, out);
+    }
+  }
+  return out;
+}
+
 async function installPluginInner(buffer: Buffer): Promise<PluginManifest> {
   // mkdtemp gives a unique directory per install - two same-millisecond
   // uploads must not share an extraction target.
@@ -131,33 +149,14 @@ async function installPluginInner(buffer: Buffer): Promise<PluginManifest> {
   // canonical too or a symlinked TMPDIR (e.g. macOS /tmp -> /private/tmp)
   // rejects every path and fails 100% of installs.
   const realTmp = realpathSync(tmpDir);
-  // The archive itself lives OUTSIDE the extraction dir: a plugin.tgz next
-  // to the extracted entries would break the single-directory (npm pack)
-  // layout detection below and, for flat layouts, leak the 50 MB raw
-  // archive into the served plugin directory.
-  const dlDir = mkdtempSync(join(tmpdir(), 'plugin-dl-'));
-  const tmpTgz = join(dlDir, 'plugin.tgz');
 
   try {
-    writeFileSync(tmpTgz, buffer);
     mkdirSync(tmpDir, { recursive: true });
+    extractTgzArchive(buffer, tmpDir);
 
-    try {
-      execFileSync('tar', ['-xzf', tmpTgz, '-C', tmpDir, '--no-same-owner'], { timeout: 30_000 });
-    } catch (err) {
-      throw new Error(`Failed to extract archive: ${(err as Error).message}`);
-    }
-
-    // Verify no extracted path escapes tmpDir (catches symlinks and ../ entries)
-    let allExtracted: string[];
-    try {
-      allExtracted = execFileSync('find', [tmpDir, '-print0'], { timeout: 10_000 })
-        .toString()
-        .split('\0')
-        .filter(Boolean);
-    } catch (err) {
-      throw new Error(`Failed to enumerate archive contents: ${(err as Error).message}`);
-    }
+    // Defense-in-depth: verify no extracted path escapes tmpDir
+    const allExtracted = collectExtractedPaths(tmpDir);
+    const prefix = realTmp.endsWith(sep) ? realTmp : realTmp + sep;
     for (const p of allExtracted) {
       let real: string;
       try {
@@ -165,7 +164,7 @@ async function installPluginInner(buffer: Buffer): Promise<PluginManifest> {
       } catch {
         throw new Error(`Archive contains path escaping extraction directory: ${p}`);
       }
-      if (!real.startsWith(realTmp + '/') && real !== realTmp) {
+      if (!real.startsWith(prefix) && real !== realTmp) {
         throw new Error(`Archive contains path escaping extraction directory: ${p}`);
       }
     }
@@ -190,7 +189,7 @@ async function installPluginInner(buffer: Buffer): Promise<PluginManifest> {
     }
 
     // Reject traversal attempts in the manifest entry (Minor hardening)
-    if (manifest.entry.includes('..') || manifest.entry.startsWith('/')) {
+    if (manifest.entry.includes('..') || manifest.entry.startsWith('/') || manifest.entry.startsWith('\\')) {
       throw new Error(`Invalid plugin.json: entry "${manifest.entry}" must be a relative path without ".."`);
     }
     const entryPath = join(pluginRoot, manifest.entry);
@@ -206,10 +205,9 @@ async function installPluginInner(buffer: Buffer): Promise<PluginManifest> {
     const destDir = join(PLUGINS_DIR, manifest.id);
     mkdirSync(PLUGINS_DIR, { recursive: true });
     // A crashed prior install can leave the directory without a registry
-    // entry; POSIX cp -r into an existing dir would nest the tree one
-    // level down and the plugin could never load. Clear first.
+    // entry; clear first so stale files never linger.
     rmSync(destDir, { recursive: true, force: true });
-    execFileSync('cp', ['-r', pluginRoot, destDir], { timeout: 10_000 });
+    cpSync(pluginRoot, destDir, { recursive: true });
 
     existing.push(manifest);
     setPref('plugins.registry', existing);
@@ -218,9 +216,7 @@ async function installPluginInner(buffer: Buffer): Promise<PluginManifest> {
 
     return manifest;
   } finally {
-    try { rmSync(tmpTgz); } catch { /* ignore */ }
-    try { rmSync(tmpDir, { recursive: true }); } catch { /* ignore */ }
-    try { rmSync(dlDir, { recursive: true }); } catch { /* ignore */ }
+    try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
 

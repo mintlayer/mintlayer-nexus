@@ -20,12 +20,8 @@ env:
   REGISTRY: ghcr.io
   OWNER: mintlayer
   IMAGE_NS: ghcr.io/mintlayer/web-gui
-  ML_CORE_REF: v1.4.1
-  # v1.4.1 api-web-server adds: /v2/stream SSE (tx_seen/block/reorg),
-  # /v2/mempool/transactions + mempool fallback on /v2/transaction/{id},
-  # keyset pagination + holders + order book endpoints, WS auto-reconnect
-  # in the scanner. Storage version 25->26: indexer profile needs a resync
-  # after pulling these images.
+  ML_CORE_REF: v1.5.1
+  # Keep ML_CORE_REF synchronized with root `versions.json` (`node tools/bump-version.mjs --check`).
   DAEMONS: "node-daemon wallet-rpc-daemon api-blockchain-scanner-daemon api-web-server"
 
 permissions:
@@ -47,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Checkout mintlayer-core (v1.4.1)
+      - name: Checkout mintlayer-core (${{ env.ML_CORE_REF }})
         uses: actions/checkout@v7
         with:
           repository: mintlayer/mintlayer-core

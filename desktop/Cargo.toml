@@ -1,0 +1,39 @@
+[package]
+name = "mintlayer-nexus-desktop"
+version = "1.0.0-rc8"
+description = "Mintlayer Nexus — Native Desktop Full Node & Sovereign Wallet"
+authors = ["Mintlayer Contributors"]
+edition = "2021"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+flate2 = "1.1"
+open = "5"
+postgresql_embedded = { version = "0.20", default-features = false, features = ["theseus", "tokio", "rustls"] }
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = "0.4"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = { version = "2", optional = true }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[features]
+default = []
+# Compile-time bundled PostgreSQL archive for 100% offline/air-gapped installs (enabled in release packaging & CI).
+bundled-postgres = ["postgresql_embedded/bundled"]
+updater = ["dep:tauri-plugin-updater"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

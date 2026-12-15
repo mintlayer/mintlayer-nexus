@@ -7,6 +7,7 @@ import { getEnabledPlugins } from '@/lib/plugins';
 import type { PluginManifest } from '@/lib/plugins';
 import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
 import { getPref } from '@/lib/prefs-db';
+import { isDesktopRuntime } from '@/lib/paths';
 
 export interface Props {
   title?: string;
@@ -26,6 +27,7 @@ const explorerBase = (process.env.ML_EXPLORER_URL ?? (
       ? 'https://explorer.mintlayer.org'
       : ''
 )).replace(/\/+$/, '');
+const isDesktop = isDesktopRuntime();
 const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
 const bitcoinEnabled = isBitcoinEnabled() && getBitcoinShowUi();
 // The bridge agents run on Mintlayer mainnet only - hide the section elsewhere.
@@ -94,7 +96,7 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   </head>
 
-  <body class="h-full text-gray-100 font-sans" data-network={network} data-explorer-base={explorerBase} data-sync-only={syncOnly || undefined}>
+  <body class="h-full text-gray-100 font-sans" data-network={network} data-explorer-base={explorerBase} data-sync-only={syncOnly || undefined} data-runtime={isDesktop ? 'desktop' : 'docker'}>
     <ToastContainer client:load />
 
     <!-- ═══════════════════ SIDEBAR ═══════════════════ -->

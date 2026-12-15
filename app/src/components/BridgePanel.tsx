@@ -38,9 +38,13 @@ import { validateEvmAddress } from '@/lib/bridge-sdk/addresses';
 import {
   fetchUsdPrices,
   resolveTokenMetadata,
+  sanitizeTokenMetadata,
   tickerToPriceId,
+  toGatewayUrl,
   type TokenMetadata,
 } from '@/lib/bridge-sdk';
+import { CopyButton } from '@/components/CopyButton';
+import type { TokenInfo as WalletRpcTokenInfo } from '@/lib/wallet-rpc';
 import BridgeTokenPicker, { type PickerAsset } from '@/components/BridgeTokenPicker';
 import BridgeHistorySection from '@/components/BridgeHistorySection';
 import { appendHistory, updateHistoryStatus } from '@/lib/bridge-sdk/bridge-history';
@@ -139,12 +143,32 @@ interface IndexerStatus {
   synced: boolean;
 }
 
-export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled?: boolean }) {
+export default function BridgePanel({
+  indexerEnabled = false,
+  isDesktop: isDesktopProp = false,
+}: {
+  indexerEnabled?: boolean;
+  isDesktop?: boolean;
+}) {
+  const isDesktop =
+    isDesktopProp ||
+    (typeof document !== 'undefined' && document.body?.dataset?.runtime === 'desktop');
+  const metamaskInstalled = hasEthereumProvider();
+  // Inside the native desktop WebView window browser extensions cannot be installed;
+  // hide the Ethereum Wallet block there and default to Mintlayer -> Ethereum (which
+  // signs natively via the local Mintlayer wallet). When the user opens the local
+  // loopback URL in Chrome/Brave/Firefox where MetaMask IS installed, `metamaskInstalled`
+  // is true and the full Ethereum -> Mintlayer deposit flow unlocks automatically.
+  const hideEthWalletBlock = isDesktop && !metamaskInstalled;
+
   const [config, setConfig] = useState<BridgeConfig | null>(null);
   const [fees, setFees] = useState<BridgeFees | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
 
-  const [direction, setDirection] = useState<Direction>('e2m');
+  const [direction, setDirection] = useState<Direction>(() =>
+    hideEthWalletBlock ? 'm2e' : 'e2m',
+  );
+  const [openingSystemBrowser, setOpeningSystemBrowser] = useState(false);
   const [assetTicker, setAssetTicker] = useState<string>('');
   const [amount, setAmount] = useState('');
   const [receiver, setReceiver] = useState('');
@@ -181,8 +205,6 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
   useEffect(() => {
     submitPhaseRef.current = phase;
   }, [phase]);
-
-  const metamaskInstalled = hasEthereumProvider();
 
   // ── Bridge config + fees ────────────────────────────────────────────────────
   useEffect(() => {
@@ -301,9 +323,13 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
   // ── Display metadata + USD prices (strictly display-only) ────────────────
   // Null prototype: a hostile config ticker must not be able to touch
   // Object.prototype ('__proto__', 'constructor', …).
-  const [metaMap, setMetaMap] = useState<Record<string, TokenMetadata | null>>(
-    () => Object.create(null),
-  );
+  const [metaMap, setMetaMap] = useState<Record<string, TokenMetadata | null>>(() => {
+    const initial: Record<string, TokenMetadata | null> = Object.create(null);
+    // Native ML has no on-chain token_id — use the bundled Mintlayer Nexus mark
+    // (mirrors bridge-frontend's ML_COIN_LOGO).
+    initial.ml = { name: 'Mintlayer', symbol: 'ML', icon: '/mintlayer-nexus-m-icon.svg' };
+    return initial;
+  });
   const [usdPrices, setUsdPrices] = useState<Record<string, number | null>>(
     () => Object.create(null),
   );
@@ -321,8 +347,41 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
     let cancelled = false;
     const missing = assets.filter((a) => a.mlTokenId && !(a.ticker in metaMap));
     if (missing.length === 0) return;
+
+    async function resolveOne(tokenId: string): Promise<TokenMetadata | null> {
+      const viaApi = await resolveTokenMetadata(tokenId);
+      if (viaApi) return viaApi;
+      // Direct local node-daemon chainstate fallback (via wallet-rpc-daemon's
+      // `node_get_tokens_info`), so icons & MLS-01 metadata load even when
+      // the optional local indexer is turned OFF or still catching up.
+      try {
+        const infos = await rpc<(WalletRpcTokenInfo | null)[]>('node_get_tokens_info', {
+          token_ids: [tokenId],
+        });
+        const info = infos?.[0];
+        const rawUri =
+          info?.type === 'FungibleToken'
+            ? info.content.metadata_uri?.text?.trim()
+            : info?.type === 'NonFungibleToken'
+              ? (info.content.metadata.icon_uri?.text ?? info.content.metadata.media_uri?.text)?.trim()
+              : undefined;
+        if (!rawUri || (!rawUri.startsWith('ipfs://') && !rawUri.startsWith('https://'))) {
+          return null;
+        }
+        const docRes = await fetch(toGatewayUrl(rawUri), {
+          headers: { accept: 'application/json' },
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!docRes.ok) return null;
+        const rawDoc = (await docRes.json()) as unknown;
+        return sanitizeTokenMetadata(rawDoc);
+      } catch {
+        return null;
+      }
+    }
+
     void Promise.all(
-      missing.map(async (a) => [a.ticker, await resolveTokenMetadata(a.mlTokenId!)] as const),
+      missing.map(async (a) => [a.ticker, await resolveOne(a.mlTokenId!)] as const),
     ).then((entries) => {
       if (cancelled) return;
       setMetaMap((prev) => {
@@ -784,7 +843,9 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
         }
       } else {
         // ── Mintlayer → Ethereum ──
-        if (!ethAccount) throw new Error('Connect MetaMask first (it is the receiver).');
+        // Note: `receiver` was already validated via `validateEvmAddress` above;
+        // Mintlayer → Ethereum signs strictly with the local Mintlayer wallet and
+        // does not require MetaMask to be connected.
         setPhase('signing');
         const signedRes = await fetch('/api/bridge/ml-intent-tx', {
           method: 'POST',
@@ -881,6 +942,29 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
   const busy = phase === 'approve' || phase === 'deposit' || phase === 'signing' || phase === 'submitting' || phase === 'polling';
   const receiverLabel = direction === 'e2m' ? 'Your Mintlayer address (receiver)' : 'Your Ethereum address (receiver)';
 
+  async function openBridgeInSystemBrowser() {
+    setOpeningSystemBrowser(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/desktop/open-browser', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: '/bridge' }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; url?: string; error?: string };
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error ?? 'Could not open system browser automatically — copy the URL below.');
+      }
+      setInfo(
+        `Opened ${data.url ?? 'the local Bridge'} in your default browser. Sign in there to connect MetaMask against your local Mintlayer node.`,
+      );
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setOpeningSystemBrowser(false);
+    }
+  }
+
   // ── Gating cards ──────────────────────────────────────────────────────────────
   if (indexerEnabled && indexerError) {
     return (
@@ -905,13 +989,21 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
           <span className="w-2 h-2 rounded-full bg-red-500 shrink-0"></span>
           <h2 className="text-base font-semibold text-gray-100">The Mintlayer node is unreachable</h2>
         </div>
-        <p className="text-sm text-gray-400 mb-3">
-          The bridge needs the node to verify balances and history. Check that the node daemon is
-          running:
-        </p>
-        <code className="block rounded bg-gray-800 px-3 py-2 text-xs font-mono text-mint-400 mb-4">
-          docker compose ps node-daemon
-        </code>
+        {isDesktop ? (
+          <p className="text-sm text-gray-400 mb-4">
+            The bridge needs your local node to verify balances and history. Check that the desktop node daemon has finished starting.
+          </p>
+        ) : (
+          <>
+            <p className="text-sm text-gray-400 mb-3">
+              The bridge needs the node to verify balances and history. Check that the node daemon is
+              running:
+            </p>
+            <code className="block rounded bg-gray-800 px-3 py-2 text-xs font-mono text-mint-400 mb-4">
+              docker compose ps node-daemon
+            </code>
+          </>
+        )}
         <button onClick={loadIndexerStatus} className={primaryBtn + ' w-auto px-4'}>Retry</button>
       </div>
     );
@@ -927,12 +1019,23 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
           <span className="w-2 h-2 rounded-full bg-red-500 shrink-0"></span>
           <h2 className="text-base font-semibold text-gray-100">The indexer is offline</h2>
         </div>
-        <p className="text-sm text-gray-400 mb-3">
-          The bridge needs the indexer to read balances and history. Start it with:
-        </p>
-        <code className="block rounded bg-gray-800 px-3 py-2 text-xs font-mono text-mint-400 mb-4">
-          docker compose --profile indexer up -d
-        </code>
+        {isDesktop ? (
+          <p className="text-sm text-gray-400 mb-4">
+            The bridge needs the local indexer to read balances and history. Turn on the{' '}
+            <a href="/management/settings#optional-services" className="text-mint-400 hover:text-mint-300 underline">
+              Local Indexer in Settings
+            </a>.
+          </p>
+        ) : (
+          <>
+            <p className="text-sm text-gray-400 mb-3">
+              The bridge needs the indexer to read balances and history. Start it with:
+            </p>
+            <code className="block rounded bg-gray-800 px-3 py-2 text-xs font-mono text-mint-400 mb-4">
+              docker compose --profile indexer up -d
+            </code>
+          </>
+        )}
         <button onClick={loadIndexerStatus} className={primaryBtn + ' w-auto px-4'}>Retry</button>
       </div>
     );
@@ -1033,38 +1136,40 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
         ))}
       </div>
 
-      {/* ── Ethereum side ── */}
-      <div className={card}>
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-base font-semibold text-gray-100">Ethereum wallet</h2>
+      {/* ── Ethereum side (hidden inside the Desktop WebView where browser extensions cannot be installed) ── */}
+      {!hideEthWalletBlock && (
+        <div className={card}>
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-base font-semibold text-gray-100">Ethereum wallet</h2>
+            {ethAccount ? (
+              <span className="text-xs text-gray-500 font-mono">
+                {ethAccount.slice(0, 6)}…{ethAccount.slice(-4)}
+                {ethBalance !== null && ` · ${ethBalance} ${assetTicker}`}
+              </span>
+            ) : null}
+          </div>
           {ethAccount ? (
-            <span className="text-xs text-gray-500 font-mono">
-              {ethAccount.slice(0, 6)}…{ethAccount.slice(-4)}
-              {ethBalance !== null && ` · ${ethBalance} ${assetTicker}`}
-            </span>
-          ) : null}
+            <p className="text-sm text-mint-300">MetaMask connected.</p>
+          ) : metamaskInstalled ? (
+            <button onClick={connectWallet} disabled={connecting} className={primaryBtn}>
+              {connecting ? 'Connecting…' : 'Connect MetaMask'}
+            </button>
+          ) : (
+            <p className="text-sm text-gray-400">
+              MetaMask not detected.{' '}
+              <a
+                href="https://metamask.io/download/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-mint-400 underline hover:text-mint-300"
+              >
+                Install MetaMask
+              </a>{' '}
+              to bridge ERC20 tokens.
+            </p>
+          )}
         </div>
-        {ethAccount ? (
-          <p className="text-sm text-mint-300">MetaMask connected.</p>
-        ) : metamaskInstalled ? (
-          <button onClick={connectWallet} disabled={connecting} className={primaryBtn}>
-            {connecting ? 'Connecting…' : 'Connect MetaMask'}
-          </button>
-        ) : (
-          <p className="text-sm text-gray-400">
-            MetaMask not detected.{' '}
-            <a
-              href="https://metamask.io/download/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-mint-400 underline hover:text-mint-300"
-            >
-              Install MetaMask
-            </a>{' '}
-            to bridge ERC20 tokens.
-          </p>
-        )}
-      </div>
+      )}
 
       {/* ── Bridge form ── */}
       <div className={card + ' space-y-4'}>
@@ -1163,7 +1268,7 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
               id="bridge-receiver"
               value={receiver}
               onChange={e => { setReceiver(e.target.value); setReceiverSuggestion(null); }}
-              placeholder={direction === 'e2m' ? 'tmt1…' : '0x…'}
+              placeholder={direction === 'e2m' ? (networkType === 'mainnet' ? 'mtc1…' : 'tmt1…') : '0x…'}
               className={input}
               autoComplete="off"
               spellCheck={false}
@@ -1178,7 +1283,7 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
               >
                 {addressLoading ? '…' : 'Use my ML address'}
               </button>
-            ) : (
+            ) : !hideEthWalletBlock ? (
               <button
                 type="button"
                 onClick={() => { if (ethAccount) { setReceiver(ethAccount); setReceiverSuggestion(null); } }}
@@ -1188,7 +1293,7 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
               >
                 Use MetaMask
               </button>
-            )}
+            ) : null}
           </div>
           {receiverSuggestion && (
             <div className="mt-2">
@@ -1402,8 +1507,35 @@ export default function BridgePanel({ indexerEnabled = false }: { indexerEnabled
           </div>
         )}
 
-        {!ethAccount ? (
-          <button onClick={connectWallet} disabled={connecting} className={primaryBtn}>
+        {direction === 'e2m' && hideEthWalletBlock ? (
+          <div className="rounded-lg border border-mint-800/70 bg-mint-950/30 p-4 space-y-3">
+            <div>
+              <p className="text-sm font-semibold text-gray-100">
+                Sign Ethereum → Mintlayer deposits in your system browser
+              </p>
+              <p className="text-xs text-gray-400 mt-1">
+                Desktop app windows cannot run browser extensions like MetaMask or Rabby. Open this local Bridge URL in your browser (Chrome, Brave, or Firefox) — it connects directly to your local Mintlayer Nexus node on <code className="font-mono text-gray-300">localhost</code>, fills your ML receive address automatically, and lets your browser wallet sign the ERC-20 deposit.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={openingSystemBrowser}
+                onClick={() => void openBridgeInSystemBrowser()}
+                className="rounded-lg bg-mint-700 hover:bg-mint-600 px-4 py-2 text-xs font-semibold text-white transition-colors disabled:opacity-50"
+              >
+                {openingSystemBrowser ? 'Opening browser…' : 'Open Bridge in Default Browser ↗'}
+              </button>
+              {typeof window !== 'undefined' && (
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-900/80 px-2.5 py-1.5 text-xs font-mono text-gray-300">
+                  {`${window.location.origin}/bridge`}
+                  <CopyButton value={`${window.location.origin}/bridge`} title="Copy local Bridge URL" />
+                </span>
+              )}
+            </div>
+          </div>
+        ) : direction === 'e2m' && !ethAccount ? (
+          <button onClick={connectWallet} disabled={connecting || !metamaskInstalled} className={primaryBtn}>
             {connecting ? 'Connecting…' : 'Connect MetaMask'}
           </button>
         ) : (

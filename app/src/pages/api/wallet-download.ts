@@ -1,10 +1,7 @@
 import type { APIRoute } from 'astro';
 import { LOGIN_BODY_LIMIT, readFormWithinLimit } from '@/lib/api-utils';
 import { requireStepUp } from '@/lib/step-up';
-
-const WALLET_FILENAME = 'mintlayer.wallet';
-// ./mintlayer-data/ on host is mounted at /app/mintlayer-data/ in the web-gui container
-const LOCAL_PATH = `/app/mintlayer-data/${WALLET_FILENAME}`;
+import { WALLET_FILENAME, getLocalWalletPath } from '@/lib/paths';
 
 export const POST: APIRoute = async ({ request, clientAddress }) => {
   const headers = { 'Cache-Control': 'no-store' };
@@ -16,7 +13,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   const { readFile } = await import('node:fs/promises');
   let data: Buffer;
   try {
-    data = await readFile(LOCAL_PATH);
+    data = await readFile(getLocalWalletPath());
   } catch {
     return new Response('Wallet file not found or not readable.', { status: 404, headers });
   }

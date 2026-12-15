@@ -1,12 +1,14 @@
 ---
 import Layout from '@/layouts/Layout.astro';
 import BridgePanel from '@/components/BridgePanel';
+import { isDesktopRuntime } from '@/lib/paths';
 
 if (process.env.NETWORK !== 'mainnet') {
   return Astro.redirect('/');
 }
 
 const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
+const isDesktop = isDesktopRuntime();
 ---
 
 <Layout title="Bridge" activeNav="bridge">
@@ -14,5 +16,5 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
   <p class="text-sm text-gray-500 mb-6">
     Move tokens between Mintlayer and Ethereum.
   </p>
-  <BridgePanel client:only="react" indexerEnabled={indexerEnabled} />
+  <BridgePanel client:only="react" indexerEnabled={indexerEnabled} isDesktop={isDesktop} />
 </Layout>

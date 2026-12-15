@@ -3,49 +3,52 @@ Install Mintlayer Nexus with a coding agent
 1. Plan the install
 
 Start at https://get.mintlayer.org/. Confirm the target OS, processor,
-installation directory, and whether this is a new setup or an upgrade.
-The browser and the target machine may be different. For upgrades, consult
-the release notes and agree on a backup and upgrade plan first. Do not run
-new setup over an existing deployment.
+whether the target is a personal desktop/laptop or a headless Linux server,
+and whether this is a new setup or an upgrade. The browser and the target
+machine may be different. For upgrades, consult the release notes and agree on
+a backup and upgrade plan first. Do not run new setup over an existing
+deployment.
 
-Explain how you would check for Docker, Compose v2, and free disk space.
-Linux and macOS also need Python 3. Windows x64 uses Docker Desktop in Linux
-containers mode with WSL 2. Allow roughly 50 GB for Mintlayer mainnet or
-5 GB for testnet as a starting point, plus room for growth. The optional
-Bitcoin node has separate storage requirements.
+Choose the right deployment mode for the target OS:
+- Windows x64: Native Tauri desktop installer (`Mintlayer-Nexus-<version>-windows-x64-setup.exe`, or portable `.zip`). Do NOT install Docker or WSL for Windows end users.
+- macOS (Apple silicon or Intel): Native Tauri desktop `.dmg` (`Mintlayer-Nexus-<version>-macos-arm64.dmg` or `-macos-x64.dmg`). Do NOT install Docker for macOS end users.
+- Linux Desktop: Native Tauri desktop package (`Mintlayer-Nexus-Desktop-<version>-linux-<arch>.deb`, `.rpm`, or `.AppImage`).
+- Linux Server / VPS / 24-7 Staker: Docker Compose stack via `linux.sh` (requires Linux Docker Engine, Compose v2, and Python 3).
 
-Read the platform instructions and review the linked installer source. On
-Windows x64, prefer the guided EXE when a stable release includes it and
-SHA256SUMS. Choose the matching script or package on Linux or macOS. Verify
-versioned downloads against SHA256SUMS from the same release before opening
-them. If a matching asset or checksum is missing, explain the alternatives.
+Check free disk space: allow roughly 50 GB for Mintlayer mainnet or 5 GB for
+testnet as a starting point, plus room for growth. The optional Bitcoin node
+(~55 GB pruned or ~700 GB full archival) and optional blockchain indexer have
+separate storage requirements.
+
+Verify versioned downloads against `SHA256SUMS` from the same GitHub release
+before opening or executing them. If a matching asset or checksum is missing,
+explain the alternatives.
 
 Summarise the plan and wait for explicit approval before running commands,
-installing software, changing permissions or firewall rules, starting Docker
-services, or restarting the machine. Say which network will be used and where
-Nexus will store its files. Recommend testnet if the operator wants to try
-Nexus without real funds.
+installing software, changing permissions or firewall rules, or starting
+services. Say which network will be used and where Nexus will store its files.
+Recommend testnet if the operator wants to try Nexus without real funds.
 
 2. Run the approved setup with the operator
 
 After approval, use the installation method agreed with the operator. The
-operator handles system and vendor prompts, including whether to install
-Docker Desktop. The wizard is interactive: the operator chooses the network
-and features and sets up the password and authenticator app locally. Do not
-switch to unattended setup without the operator agreeing to that change.
-
-If a step requires a new permission, a restart, or a change to the agreed
-plan, stop and explain what is needed. On Windows, after any required restart,
-reopen Mintlayer Nexus Setup from Start on the target machine.
+operator handles OS installer prompts and sets up the password, authenticator
+app (TOTP 2FA), and optional local services (Indexer and Bitcoin Core) locally
+inside the Mintlayer Nexus setup flow. Do not switch to unattended setup
+without the operator agreeing to that change.
 
 3. Check the result
 
-Once setup says the services are running, use the address printed by the
-wizard. With the default local setup, open http://localhost:4321/setup on
-the target computer. From the installation directory, `docker compose ps`
-can confirm the node daemon, wallet daemon, and web interface are running.
-Check the sync status in the browser. The node may still be syncing even when
-all services are up. Do not create a wallet or send funds to test setup.
+- On Desktop (Windows, macOS, Linux Desktop): launch Mintlayer Nexus and verify
+  the window opens the local setup screen (default loopback port 14321) and the
+  system tray icon reports the local full node running.
+- On Linux Server (Docker): open the address printed by `linux.sh` (default
+  local setup: http://localhost:4321/setup) and run `docker compose ps` from
+  the installation directory to confirm the node daemon, wallet daemon, and web
+  interface are running.
+
+The node may still be syncing even when all services are up. Do not create a
+wallet or send funds to test setup.
 
 Report which steps succeeded, anything that needs the operator's attention,
 and how to open the interface. Do not expose the node or wallet RPC ports.

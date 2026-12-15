@@ -314,7 +314,11 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
               </div>
             ) : (
               <div className="rounded-lg border border-amber-800 bg-amber-900/20 px-4 py-3 text-amber-300 text-xs">
-                Set <code className="font-mono">IPFS_PROVIDER</code> in .env to enable automatic IPFS upload of logo and metadata.
+                Configure an IPFS provider in{' '}
+                <a href="/management/settings#ipfs" className="underline hover:text-amber-100">
+                  Settings &rarr; IPFS Storage
+                </a>{' '}
+                to enable automatic IPFS upload of logo and metadata (requires Advanced UI).
               </div>
             )
           ) : (
@@ -336,7 +340,9 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
                 )}
               </div>
               {!ipfsEnabled && (
-                <p className="text-xs text-gray-500 mt-1">Set IPFS_PROVIDER in .env to enable IPFS upload.</p>
+                <p className="text-xs text-gray-500 mt-1">
+                  Configure <a href="/management/settings#ipfs" className="underline hover:text-gray-300">Settings &rarr; IPFS Storage</a> to enable IPFS upload.
+                </p>
               )}
             </div>
           )}

@@ -9,6 +9,7 @@ import {
   SERVICE_ACTIONS,
 } from '@/lib/feature-requests';
 import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
+import { isDesktopRuntime } from '@/lib/paths';
 
 /**
  * POST /api/features/disable - queue an optional-service stop (bitcoin or
@@ -60,9 +61,11 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: 'A request for this service is already queued' }, 409);
   }
 
-  const stepUp = requireStepUp(totpFromBody(body), request, clientAddress as string | undefined);
-  if (!stepUp.ok) {
-    return json({ ok: false, error: stepUp.error }, stepUp.status);
+  if (!isDesktopRuntime()) {
+    const stepUp = requireStepUp(totpFromBody(body), request, clientAddress as string | undefined);
+    if (!stepUp.ok) {
+      return json({ ok: false, error: stepUp.error }, stepUp.status);
+    }
   }
 
   try {

@@ -18,6 +18,11 @@ const unlockPrivateKeys = vi.fn();
 const showSeedPhrase = vi.fn();
 const createFromSeed = vi.fn();
 const getBitcoinStatus = vi.fn();
+const getPrefMock = vi.fn();
+
+vi.mock('@/lib/prefs-db', () => ({
+  getPref: (...a: unknown[]) => getPrefMock(...(a as [])),
+}));
 
 vi.mock('@/lib/wallet-rpc', () => ({
   walletLockPrivateKeys: (...a: unknown[]) => lockPrivateKeys(...(a as [])),
@@ -48,6 +53,8 @@ const SEED = ['abandon', 'abandon', 'abandon', 'abandon', 'abandon', 'abandon', 
 describe('POST /api/bitcoin/link-seed', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    delete process.env.ML_RUNTIME;
+    getPrefMock.mockReturnValue(null);
     unlockPrivateKeys.mockResolvedValue(undefined);
     lockPrivateKeys.mockResolvedValue(undefined);
     showSeedPhrase.mockResolvedValue({ seed_phrase: SEED, passphrase: null });
@@ -69,6 +76,46 @@ describe('POST /api/bitcoin/link-seed', () => {
     expect(body.error).toMatch(/pruned/i);
     expect(unlockPrivateKeys).not.toHaveBeenCalled();
     expect(showSeedPhrase).not.toHaveBeenCalled();
+  });
+
+  it('omits Docker BITCOIN_PRUNE instructions on Desktop runtime when pruned', async () => {
+    process.env.ML_RUNTIME = 'desktop';
+    getBitcoinStatus.mockResolvedValue({
+      ok: true,
+      node: { reachable: true, pruned: true, pruneHeight: 840000, txIndex: null, blocks: 900000, headers: 900000, synced: true, initialBlockDownload: false },
+    });
+    const res = await POST(req({ password: 'hunter2', totp_code: '123456' }));
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toMatch(/pruned/i);
+    expect(body.error).not.toContain('BITCOIN_PRUNE');
+  });
+
+  it('allows pruned linking when scan_from_now is true (no prior Bitcoin history)', async () => {
+    getBitcoinStatus.mockResolvedValue({
+      ok: true,
+      node: { reachable: true, pruned: true, pruneHeight: 840000, txIndex: null, blocks: 900000, headers: 900000, synced: true, initialBlockDownload: false },
+    });
+    const res = await POST(req({ password: 'hunter2', totp_code: '123456', scan_from_now: true }));
+    expect(res.status).toBe(200);
+    const opts = createFromSeed.mock.calls[0]?.[1] as { scanFrom?: number } | undefined;
+    expect(opts?.scanFrom).toBeGreaterThan(1_700_000_000);
+  });
+
+  it('auto-narrows scanFrom on a pruned node when the Mintlayer seed was freshly created in setup', async () => {
+    const recentCreated = Math.floor(Date.now() / 1000) - 300;
+    getPrefMock.mockImplementation((key: string) => {
+      if (key === 'wallet.origin') return 'create';
+      if (key === 'wallet.created_at') return recentCreated;
+      return null;
+    });
+    getBitcoinStatus.mockResolvedValue({
+      ok: true,
+      node: { reachable: true, pruned: true, pruneHeight: 840000, txIndex: null, blocks: 900000, headers: 900000, synced: true, initialBlockDownload: false },
+    });
+    const res = await POST(req({ password: 'hunter2', totp_code: '123456' }));
+    expect(res.status).toBe(200);
+    expect(createFromSeed).toHaveBeenCalledWith(SEED.join(' '), { scanFrom: recentCreated });
   });
 
   it('proceeds when the node-status probe fails (sidecar still guards)', async () => {

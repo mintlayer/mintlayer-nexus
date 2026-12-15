@@ -46,7 +46,12 @@
     const samePlatform = platform === detected.platform;
     const architecture = samePlatform ? detected.architecture : '';
     if (architecture === 'x86' || architecture === 'arm') return '';
-    if (platform === 'windows') return architecture === 'arm64' ? '' : 'windows-zip';
+    if (platform === 'windows') return architecture === 'arm64' ? '' : 'windows-exe';
+    if (platform === 'macos') {
+      if (architecture === 'arm64') return 'macos-arm64';
+      if (architecture === 'x64') return 'macos-x64';
+      return '';
+    }
     if (platform === 'linux') return (samePlatform && detected.distro) || 'portable';
     return '';
   }
@@ -89,11 +94,10 @@
     }
     status.textContent = selected ? `${names[selected]} selected. Expand a method to see the instructions.`
       : 'Choose the operating system of the computer that will run Nexus.';
-    terminalCaption.textContent = 'Run the interactive installer from your terminal';
+    terminalCaption.textContent = 'Run the interactive Docker server setup from your Linux terminal';
 
     if (selected === 'windows') {
-      terminalCaption.textContent = 'Run the current installer in PowerShell';
-      if (!recommendation) status.textContent = 'Windows ARM and 32-bit PCs are not verified. The Windows options below are for an x64 host.';
+      if (!recommendation) status.textContent = 'Windows ARM and 32-bit PCs are not verified. The Windows desktop installer below is for an x64 host.';
     } else if (selected === 'linux') {
       packageTitle.textContent = 'Install a Linux package';
       const formats = 'Debian/Ubuntu · Fedora/RHEL · Arch/Omarchy · Portable Linux';
@@ -101,9 +105,9 @@
       if (!recommendation) status.textContent = 'This device reports a 32-bit CPU. Run Nexus on a Linux x64 or ARM64 host.';
     } else if (selected === 'macos') {
       const label = architecture === 'arm64' ? 'Apple silicon' : architecture === 'x64' ? 'Intel' : '';
-      packageTitle.textContent = 'Download the macOS installer';
-      packageCaption.textContent = 'Shell installer (.sh) · Apple silicon and Intel';
-      if (label) status.textContent = `macOS · ${label} reported by your browser. Expand a method to get started.`;
+      packageTitle.textContent = 'Install the native macOS app';
+      packageCaption.textContent = `Native macOS Desktop (.dmg) · Apple silicon and Intel${recommended ? ` · Suggested: ${recommended.dataset.format}` : ''}`;
+      if (label) status.textContent = `macOS · ${label} reported by your browser. Download the native .dmg below.`;
     }
   }
 

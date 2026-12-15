@@ -18,8 +18,21 @@ const env = (import.meta as unknown as { env?: Record<string, string | undefined
 export const getBridgeApiUrl = (): string =>
   env.PUBLIC_BRIDGE_API_URL ?? DEFAULT_BRIDGE_API_URL;
 
-export const getMintlayerApiUrl = (): string =>
-  env.PUBLIC_MINTLAYER_API_URL ?? DEFAULT_MINTLAYER_API_URL;
+export const getMintlayerApiUrl = (): string => {
+  if (env.PUBLIC_MINTLAYER_API_URL) return env.PUBLIC_MINTLAYER_API_URL;
+  // Sovereignty guard: in desktop full-node mode, never contact the public
+  // api-server.mintlayer.org endpoint - route browser calls through the
+  // same-origin local indexer proxy and SSR calls directly to INDEXER_URL.
+  if (typeof document !== 'undefined' && document.body?.dataset?.runtime === 'desktop') {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:4321';
+    return `${origin}/api/local-indexer/`;
+  }
+  if (typeof process !== 'undefined' && process.env?.ML_RUNTIME === 'desktop') {
+    const localBase = (process.env.INDEXER_URL?.trim() || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+    return `${localBase}/api/v2/`;
+  }
+  return DEFAULT_MINTLAYER_API_URL;
+};
 
 /**
  * Server-side bridge API URL. Astro API routes run in Node, where

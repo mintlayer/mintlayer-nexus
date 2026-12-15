@@ -26,6 +26,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify synchronized release manifests (versions.json / app / desktop / workflows)
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            node ../tools/bump-version.mjs --check --tag "$GITHUB_REF"
+          else
+            node ../tools/bump-version.mjs --check
+          fi
+
       - name: Typecheck (astro sync + tsc --noEmit)
         run: npm run typecheck
         env:
@@ -44,6 +52,11 @@ jobs:
       - name: Check download recommendations
         run: node --test ../packaging/test_downloads.cjs
 
+      - name: Verify relocatable Desktop Astro SSR bundle (zero build-host file:/// leaks or symlinks)
+        run: |
+          node ../desktop/scripts/stage-app.mjs
+          node ../desktop/scripts/smoke-test-bundle.mjs --bundle-only
+
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v7
@@ -54,6 +67,14 @@ jobs:
 
   native-packages:
     uses: ./.github/workflows/native-packages.yml
+    permissions:
+      contents: read
+
+  desktop-packages:
+    needs: [test]
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/desktop.yml
+    secrets: inherit
     permissions:
       contents: read
 
@@ -77,7 +98,7 @@ jobs:
       packages: write
 
   build:
-    needs: [test, native-packages, tagged-app-images, tagged-core-images]
+    needs: [test, native-packages, desktop-packages, tagged-app-images, tagged-core-images]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
@@ -86,15 +107,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Verify tag matches package.json version
+      - name: Verify tag matches all synchronized manifests
         if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          TAG="${GITHUB_REF_NAME#v}"
-          PKG=$(node -p "require('./app/package.json').version")
-          if [[ "$TAG" != "$PKG" ]]; then
-            echo "Tag v${TAG} does not match app/package.json version ${PKG}"
-            exit 1
-          fi
+        run: node tools/bump-version.mjs --check --tag "$GITHUB_REF"
 
       - name: Verify public Bitcoin wallet images
         run: bash packaging/verify_public_bitcoin_wallet.sh "${GITHUB_REF_NAME#v}"
@@ -155,8 +170,16 @@ jobs:
           name: native-packages
           path: native-packages
 
-      - name: Verify and name release files
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-release-*
+          path: desktop-packages
+          merge-multiple: true
+
+      - name: Assemble unified release assets and canonical SHA256SUMS
         run: |
+          set -euo pipefail
+          mkdir -p release-assets
           (
             cd native-packages
             sha256sum --strict --check SHA256SUMS
@@ -171,29 +194,44 @@ jobs:
               fi
               mv -- "$asset" "$published"
             done
-            assets=(mintlayer-nexus-* mintlayer-nexus_*)
-            test "${#assets[@]}" -gt 0
-            sha256sum -- "${assets[@]}" > SHA256SUMS
           )
-          sha256sum mintlayer-gui.tar.gz >> native-packages/SHA256SUMS
+          cp -v mintlayer-gui.tar.gz release-assets/
+          for f in native-packages/*; do
+            [[ "$(basename "$f")" == "SHA256SUMS" ]] && continue
+            cp -v "$f" release-assets/
+          done
+          for f in desktop-packages/*; do
+            base="$(basename "$f")"
+            if [[ -e "release-assets/$base" ]]; then
+              printf 'Release asset name collision: %s\n' "$base" >&2
+              exit 1
+            fi
+            cp -v "$f" release-assets/
+          done
+          (
+            cd release-assets
+            shopt -s nullglob
+            all_files=(*)
+            test "${#all_files[@]}" -gt 0
+            sha256sum -- "${all_files[@]}" > SHA256SUMS
+            cat SHA256SUMS
+          )
 
-      - name: Stage a draft prerelease for native Windows verification
+      - name: Stage a draft prerelease for native verification
         if: contains(github.ref_name, '-')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Publish this draft only after clean Windows 11 QA of the exact EXE.
-          # Create, rather than edit, so a rerun cannot replace a candidate.
+          # Publish this draft only after QA sign-off of the candidate installers.
+          # Create, rather than edit, so a rerun cannot silently replace a candidate.
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease --latest=false \
-            --generate-notes mintlayer-gui.tar.gz native-packages/*
+            --generate-notes release-assets/*
 
       - name: Create stable GitHub Release
         if: '!contains(github.ref_name, ''-'')'
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            mintlayer-gui.tar.gz
-            native-packages/*
+          files: release-assets/*
           fail_on_unmatched_files: true
           make_latest: true
           generate_release_notes: true

@@ -12,7 +12,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { METHOD_TIERS, checkMethodAccess } from './mcp-permissions.mjs';
@@ -34,7 +34,7 @@ function prefsDbPath() {
 export function readPref(key) {
   let db;
   try {
-    db = new Database(prefsDbPath(), { readonly: true, fileMustExist: true });
+    db = new DatabaseSync(prefsDbPath(), { readOnly: true });
     const row = db.prepare('SELECT value FROM prefs WHERE key = ?').get(key);
     return row ? JSON.parse(row.value) : null;
   } catch {

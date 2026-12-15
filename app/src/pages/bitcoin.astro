@@ -3,6 +3,7 @@ import Layout from '@/layouts/Layout.astro';
 import BitcoinWallet from '@/components/BitcoinWallet';
 import { isBitcoinEnabled, getBitcoinExplorerUrl } from '@/lib/bitcoin-wallet';
 import { getPref } from '@/lib/prefs-db';
+import { isDesktopRuntime } from '@/lib/paths';
 
 const enabled = isBitcoinEnabled();
 // Server-side hide switch (Settings → Bitcoin). Defaults to visible.
@@ -14,6 +15,7 @@ if (!enabled || hiddenByPref) {
   return Astro.redirect('/');
 }
 const explorerUrl = getBitcoinExplorerUrl();
+const isDesktop = isDesktopRuntime();
 ---
 
 <Layout title="Bitcoin" activeNav="bitcoin">
@@ -21,5 +23,5 @@ const explorerUrl = getBitcoinExplorerUrl();
   <p class="text-sm text-gray-500 mb-6">
     Send and receive BTC alongside your Mintlayer wallet. Backed by your own Bitcoin node.
   </p>
-  <BitcoinWallet client:only="react" explorerUrl={explorerUrl} advancedUi={advancedUi} />
+  <BitcoinWallet client:only="react" explorerUrl={explorerUrl} advancedUi={advancedUi} isDesktop={isDesktop} />
 </Layout>

@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
+import PostWalletServicesStep, { type PostWalletServicesStepProps } from './PostWalletServicesStep';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -15,6 +16,8 @@ export interface SeedBackupStepProps {
   recoverHint?: 'management-seed-reveal' | 'one-time-only';
   /** Fired once when the verification step succeeds. */
   onVerified?: () => void;
+  /** When provided (on /setup), renders the interactive 2-box Indexer + Bitcoin onboarding step once verified. */
+  postServices?: PostWalletServicesStepProps;
 }
 
 type BackupPhase =
@@ -313,7 +316,13 @@ function SeedSuccessPanel({
 
 // ── Root component ────────────────────────────────────────────────────────────
 
-export default function SeedBackupStep({ mnemonic, walletPath, recoverHint, onVerified }: SeedBackupStepProps) {
+export default function SeedBackupStep({
+  mnemonic,
+  walletPath,
+  recoverHint,
+  onVerified,
+  postServices,
+}: SeedBackupStepProps) {
   const words = mnemonic.trim().split(/\s+/);
   const [step, setStep] = useState<BackupPhase>({ phase: 'display' });
   const shakeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -385,6 +394,10 @@ export default function SeedBackupStep({ mnemonic, walletPath, recoverHint, onVe
         onBack={() => setStep({ phase: 'display' })}
       />
     );
+  }
+
+  if (postServices) {
+    return <PostWalletServicesStep {...postServices} />;
   }
 
   return <SeedSuccessPanel walletPath={walletPath} recoverHint={recoverHint} />;

@@ -371,6 +371,17 @@ describe('makeSessionCookieHeader / clearSessionCookieHeader', () => {
     const header = clearSessionCookieHeader();
     expect(header).toContain('session=;');
     expect(header).toContain('Max-Age=0');
+    expect(header).toContain('Secure');
+  });
+
+  it('omits Secure on loopback-only ML_RUNTIME=desktop so WebKit2GTK/WKWebView accept cookies', () => {
+    process.env.ML_RUNTIME = 'desktop';
+    try {
+      expect(makeSessionCookieHeader('tok')).not.toContain('Secure');
+      expect(clearSessionCookieHeader()).not.toContain('Secure');
+    } finally {
+      delete process.env.ML_RUNTIME;
+    }
   });
 });
 

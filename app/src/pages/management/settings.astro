@@ -13,6 +13,8 @@ import { resolvePasswordChange, applyPasswordChange } from '@/lib/password-chang
 import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
 import { isFeatureEnablerAvailable, isRequestPending, readFeatureResult } from '@/lib/feature-requests';
 import { kuboAvailable, validIpfsProvider } from '@/lib/kubo';
+import { isDesktopRuntime } from '@/lib/paths';
+import { join as pathJoin } from 'node:path';
 import pkg from '../../../package.json';
 import { ROOT_CA_PATH, DOWNLOAD_FILENAME } from '@/lib/https-ca';
 
@@ -283,11 +285,28 @@ const largeSendThreshold = getStringPref('telegram.notify.large_send_threshold')
 const stakingStatus      = getPref<boolean>('telegram.staking.status')   ?? true;
 const stakingControls    = Boolean(telegramStakingGrant(telegramBotToken, telegramChatId));
 
+const isDesktop = isDesktopRuntime();
+
 // MCP server prefs (default: everything off)
 const mcpEnabled      = getPref<boolean>('mcp.enabled')       ?? false;
 const mcpAllowActions = getPref<boolean>('mcp.allow_actions') ?? false;
 const mcpAllowSpend   = getPref<boolean>('mcp.allow_spend')   ?? false;
-const mcpConfigSnippet = `{
+const mcpConfigSnippet = isDesktop
+  ? JSON.stringify({
+      mcpServers: {
+        'mintlayer-wallet': {
+          command: process.execPath,
+          args: ['--disable-warning=ExperimentalWarning', pathJoin(process.cwd(), 'scripts', 'mcp-server.mjs')],
+          env: {
+            WALLET_RPC_URL: process.env.WALLET_RPC_URL ?? 'http://127.0.0.1:3034',
+            WALLET_RPC_USERNAME: process.env.WALLET_RPC_USERNAME ?? 'wallet_user',
+            WALLET_RPC_PASSWORD: '<WALLET_RPC_PASSWORD from desktop config.json>',
+            PREFS_DB_PATH: process.env.PREFS_DB_PATH ?? '',
+          },
+        },
+      },
+    }, null, 2)
+  : `{
   "mcpServers": {
     "mintlayer-wallet": {
       "command": "docker",
@@ -307,12 +326,14 @@ const enrolledPasskeys = getCredentials();
 const passkeyRpId = getRpId(Astro.request.url);
 const passkeysSupported = isValidRpId(passkeyRpId);
 
-// Bitcoin section (only when the optional profile is enabled)
+// Bitcoin section
 const bitcoinEnabled = isBitcoinEnabled();
+const defaultBitcoinNetwork = (process.env.NETWORK === 'testnet' || process.env.NETWORK === 'regtest') ? process.env.NETWORK : 'mainnet';
 const bitcoinShowUi = bitcoinEnabled && getPref<boolean>('bitcoin.show_ui') !== false;
 const featureEnablerAvailable = await isFeatureEnablerAvailable();
 const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
 const bitcoinServicePending = await isRequestPending('bitcoin');
+const bitcoinPruned = process.env.BITCOIN_PRUNE !== '0';
 const indexerServicePending = await isRequestPending('indexer');
 const bitcoinServiceResult = await readFeatureResult('bitcoin');
 const indexerServiceResult = await readFeatureResult('indexer');
@@ -497,7 +518,11 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             Passkeys let you sign in using your device biometrics or a hardware key - no password or authenticator code needed.
             {!passkeysSupported && (
               <span class="block mt-1 text-amber-400">
-                Passkeys require a DNS hostname. Configure <code class="font-mono">PASSKEY_RP_ID</code> and <code class="font-mono">PASSKEY_ORIGIN</code> in your <code class="font-mono">.env</code> to enable them.
+                {isDesktop ? (
+                  <>Passkeys require a hostname rather than a numeric IP. Open <code class="font-mono">http://localhost</code> instead of <code class="font-mono">127.0.0.1</code> to enroll passkeys.</>
+                ) : (
+                  <>Passkeys require a DNS hostname. Configure <code class="font-mono">PASSKEY_RP_ID</code> and <code class="font-mono">PASSKEY_ORIGIN</code> in your <code class="font-mono">.env</code> to enable them.</>
+                )}
               </span>
             )}
           </p>
@@ -569,7 +594,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
     </section>
 
     <!-- ── HTTPS (LAN access) ──────────────────────────────────────────────────── -->
-    {advancedUi && tlsEnabled && (
+    {advancedUi && tlsEnabled && !isDesktop && (
       <section class="bg-gray-900 border border-gray-800 rounded-xl p-6">
         <h2 id="https" class="text-lg font-semibold text-gray-100 mb-1">HTTPS (LAN access)</h2>
         <p class="text-sm text-gray-500 mb-4">
@@ -729,8 +754,9 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       <p class="text-sm text-gray-500 mb-5">
         Running Mintlayer Nexus <span class="font-mono text-gray-400">v{pkgVersion}</span>. Checks
         happen from this instance against public release metadata only - no wallet or usage data
-        leaves the host. An upgrade pulls every container image before changing any setting and
-        restarts the stack; the interface is briefly unreachable at the end.
+        leaves the host. {isDesktop
+          ? 'Desktop updates are delivered as signed native installers via the Tauri updater or GitHub Releases.'
+          : 'An upgrade pulls every container image before changing any setting and restarts the stack; the interface is briefly unreachable at the end.'}
       </p>
 
       <div class="space-y-4 max-w-2xl">
@@ -745,13 +771,26 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               <h3 class="text-sm font-medium text-gray-100">Latest release</h3>
               <p id="update-state" class="text-xs text-gray-500 mt-0.5" data-testid="update-state">Checking for updates…</p>
             </div>
-            <button
-              id="update-upgrade-toggle" type="button" disabled
-              class="shrink-0 py-1.5 px-3 rounded-lg bg-mint-600 hover:bg-mint-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors"
-              data-testid="upgrade-toggle"
-            >Upgrade…</button>
+            {isDesktop ? (
+              <a
+                id="desktop-release-download"
+                href="https://github.com/mintlayer/web-gui/releases"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="hidden shrink-0 py-1.5 px-3 rounded-lg bg-mint-600 hover:bg-mint-700 text-white text-xs font-medium transition-colors"
+              >
+                Download update &rarr;
+              </a>
+            ) : (
+              <button
+                id="update-upgrade-toggle" type="button" disabled
+                class="shrink-0 py-1.5 px-3 rounded-lg bg-mint-600 hover:bg-mint-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium transition-colors"
+                data-testid="upgrade-toggle"
+              >Upgrade…</button>
+            )}
           </div>
           <p id="update-note" class="text-xs text-gray-400 mb-1"></p>
+          {!isDesktop && (
           <form id="update-upgrade-form" class="hidden mt-3 space-y-3 max-w-md" novalidate>
             <div>
               <label class="block text-xs text-gray-400 mb-1" for="update-totp">2FA code</label>
@@ -766,8 +805,10 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               <button type="button" data-cancel class="py-1.5 px-3 rounded-lg border border-gray-700 hover:bg-gray-800 text-gray-300 text-xs font-medium transition-colors">Cancel</button>
             </div>
           </form>
+          )}
         </div>
 
+        {!isDesktop && (
         <div class="rounded-lg border border-gray-800 bg-gray-800/40 p-4">
           <div class="flex items-start justify-between gap-4 mb-2">
             <div>
@@ -803,8 +844,9 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             </div>
           </form>
         </div>
+        )}
 
-        {advancedUi && (
+        {advancedUi && !isDesktop && (
         <div class="rounded-lg border border-gray-800 bg-gray-800/40 p-4">
           <div class="flex items-start justify-between gap-4 mb-2">
             <div>
@@ -1032,13 +1074,18 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                   link.textContent = 'release notes';
                   stateEl!.appendChild(link);
                 }
-                if (latestBitcoind) {
+                if (latestBitcoind && upgradeToggle) {
                   const extra = document.createElement('span');
                   extra.className = 'ml-1';
                   extra.textContent = `· ships Bitcoin Core ${latestBitcoind}`;
                   stateEl!.appendChild(extra);
                 }
-                upgradeToggle!.disabled = false;
+                if (upgradeToggle) upgradeToggle.disabled = false;
+                const desktopDl = document.getElementById('desktop-release-download') as HTMLAnchorElement | null;
+                if (desktopDl) {
+                  if (u.latest.url) desktopDl.href = u.latest.url;
+                  desktopDl.classList.remove('hidden');
+                }
               } else if (u.current) {
                 stateEl!.textContent = checkFailed
                   ? `Running v${u.current} - could not reach the release feed.`
@@ -1058,46 +1105,115 @@ Astro.response.headers.set('Cache-Control', 'no-store');
     <section class="bg-gray-900 border border-gray-800 rounded-xl p-6">
       <h2 id="optional-services" class="text-lg font-semibold text-gray-100 mb-1">Optional services</h2>
       <p class="text-sm text-gray-500 mb-5">
-        {advancedUi
-          ? 'Start or stop the Bitcoin and Indexer services from this interface.'
-          : 'Start the Bitcoin and Indexer services from this interface. Stopping them is an advanced setting.'}
-        Service data is kept on the host and survives restarts; the interface itself restarts when
-        a change is applied.
+        {isDesktop
+          ? 'Toggle the built-in Local Bitcoin Node & Wallet and Local Indexer (running natively on 127.0.0.1 - zero external APIs). Blockchain and indexer data persist on disk across restarts.'
+          : (advancedUi
+              ? 'Start or stop the Bitcoin and Indexer services from this interface. Service data is kept on the host and survives restarts; the interface itself restarts when a change is applied.'
+              : 'Start the Bitcoin and Indexer services from this interface. Stopping them is an advanced setting. Service data is kept on the host and survives restarts; the interface itself restarts when a change is applied.')}
       </p>
 
       {!featureEnablerAvailable && (
         <div class="mb-1 px-3 py-2 rounded-lg border border-gray-700 bg-gray-800/40 text-gray-400 text-sm">
-          Service control is not available in this deployment. Manage services from the host with
-          <code class="font-mono text-xs">docker compose --profile bitcoin up -d</code> and
-          <code class="font-mono text-xs">docker compose --profile indexer up -d</code>.
+          {isDesktop ? (
+            <>Service control is unavailable because the desktop supervisor request directory was not configured.</>
+          ) : (
+            <>
+              Service control is not available in this deployment. Manage services from the host with
+              <code class="font-mono text-xs">docker compose --profile bitcoin up -d</code> and
+              <code class="font-mono text-xs">docker compose --profile indexer up -d</code>.
+            </>
+          )}
         </div>
       )}
 
       {featureEnablerAvailable && (
         <div class="space-y-4" data-testid="service-controls">
           <div class="rounded-lg border border-gray-800 bg-gray-800/40 p-4" data-service="bitcoin">
-            <div class="flex items-start justify-between gap-4 mb-3">
+            <div class="flex items-start justify-between gap-4">
               <div>
-                <h3 class="text-sm font-medium text-gray-100">Bitcoin</h3>
-                <p class="text-xs text-gray-500 mt-0.5">A Bitcoin node with a wallet derived from your Mintlayer seed.</p>
+                <h3 class="text-sm font-medium text-gray-100">{isDesktop ? 'Local Bitcoin Node & Wallet' : 'Bitcoin'}</h3>
+                <p class="text-xs text-gray-500 mt-0.5">A self-sovereign Bitcoin Core node with a BTC wallet derived from your Mintlayer seed.</p>
               </div>
-              <span
-                class={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-                  bitcoinEnabled ? 'border-emerald-800 bg-emerald-950/50 text-emerald-300' : 'border-gray-700 bg-gray-800 text-gray-400'
-                }`}
-              >
-                {bitcoinEnabled ? 'Enabled' : 'Disabled'}
-              </span>
+              {isDesktop ? (
+                <div class="flex items-center gap-3 shrink-0">
+                  <span class={`text-xs font-medium ${bitcoinEnabled ? 'text-emerald-300' : 'text-gray-400'}`}>
+                    {bitcoinEnabled ? 'ON' : 'OFF'}
+                  </span>
+                  <button
+                    id="svc-bitcoin-switch"
+                    type="button"
+                    role="switch"
+                    aria-checked={bitcoinEnabled ? 'true' : 'false'}
+                    data-enabled={bitcoinEnabled ? 'true' : 'false'}
+                    data-network={defaultBitcoinNetwork}
+                    disabled={bitcoinServicePending}
+                    data-testid="bitcoin-switch"
+                    class={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-mint-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:opacity-50 disabled:cursor-not-allowed ${
+                      bitcoinEnabled ? 'bg-mint-600' : 'bg-gray-700'
+                    }`}
+                  >
+                    <span class="sr-only">Toggle Local Bitcoin Node &amp; Wallet</span>
+                    <span
+                      aria-hidden="true"
+                      class={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                        bitcoinEnabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              ) : (
+                <span
+                  class={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                    bitcoinEnabled ? 'border-emerald-800 bg-emerald-950/50 text-emerald-300' : 'border-gray-700 bg-gray-800 text-gray-400'
+                  }`}
+                >
+                  {bitcoinEnabled ? 'Enabled' : 'Disabled'}
+                </span>
+              )}
             </div>
+            {isDesktop && bitcoinEnabled && (
+              <div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-gray-800 bg-gray-900/50 px-3 py-2 text-xs">
+                <div class="text-gray-300">
+                  Storage mode:{' '}
+                  <span id="svc-bitcoin-mode-label" class="font-medium text-gray-100">
+                    {bitcoinPruned ? 'Pruned (~55 GB — recent blocks)' : 'Full Archival (~700 GB — full history from 2009)'}
+                  </span>
+                </div>
+                <button
+                  id="svc-bitcoin-mode-btn"
+                  type="button"
+                  disabled={bitcoinServicePending}
+                  data-network={defaultBitcoinNetwork}
+                  data-target-pruned={bitcoinPruned ? 'false' : 'true'}
+                  class="rounded-md border border-gray-700 bg-gray-800 hover:bg-gray-700 px-2.5 py-1 text-xs font-medium text-mint-300 transition-colors disabled:opacity-50"
+                >
+                  {bitcoinPruned ? 'Switch to Full Archival (~700 GB)' : 'Switch to Pruned (~55 GB)'}
+                </button>
+              </div>
+            )}
+            {isDesktop && !bitcoinEnabled && (
+              <div class="mt-3">
+                <input type="hidden" id="svc-bitcoin-network" value={defaultBitcoinNetwork} />
+                <label class="flex items-center gap-2.5 cursor-pointer group">
+                  <input
+                    id="svc-bitcoin-pruned" type="checkbox" checked
+                    class="w-4 h-4 rounded border-gray-600 bg-gray-800 text-mint-600 focus:ring-mint-500 focus:ring-offset-gray-900"
+                  />
+                  <span class="text-xs text-gray-400 group-hover:text-gray-200 transition-colors">
+                    Pruned node (~55 GB instead of ~700 GB) - recommended for new wallets; uncheck for a full node to rescan old BTC history.
+                  </span>
+                </label>
+              </div>
+            )}
             <div
               id="svc-bitcoin-note"
-              class={`text-xs mb-3 ${!bitcoinServicePending && bitcoinServiceResult && !bitcoinServiceResult.ok ? 'text-red-400' : 'text-gray-400'}`}
+              class={`text-xs mt-2 ${!bitcoinServicePending && bitcoinServiceResult && !bitcoinServiceResult.ok ? 'text-red-400' : 'text-gray-400'}`}
             >
-              {bitcoinServicePending && 'A start/stop request is being applied - reload this page in a minute.'}
+              {bitcoinServicePending && (isDesktop ? 'Applying change to local Bitcoin node…' : 'A start/stop request is being applied - reload this page in a minute.')}
               {!bitcoinServicePending && bitcoinServiceResult && !bitcoinServiceResult.ok && bitcoinServiceResult.error}
             </div>
-            {!bitcoinEnabled && (
-              <div>
+            {!isDesktop && !bitcoinEnabled && (
+              <div class="mt-3">
                 <button id="svc-bitcoin-toggle" type="button" data-testid="enable-bitcoin"
                   class="py-1.5 px-3 rounded-lg border border-mint-600 text-mint-300 hover:bg-mint-950/50 text-sm font-medium transition-colors"
                 >
@@ -1156,8 +1272,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 </form>
               </div>
             )}
-            {bitcoinEnabled && advancedUi && (
-              <div>
+            {!isDesktop && bitcoinEnabled && advancedUi && (
+              <div class="mt-3">
                 <button id="svc-bitcoin-toggle" type="button" data-testid="disable-bitcoin"
                   class="py-1.5 px-3 rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800 hover:text-red-300 text-sm font-medium transition-colors"
                 >
@@ -1197,28 +1313,56 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           </div>
 
           <div class="rounded-lg border border-gray-800 bg-gray-800/40 p-4" data-service="indexer">
-            <div class="flex items-start justify-between gap-4 mb-3">
+            <div class="flex items-center justify-between gap-4">
               <div>
-                <h3 class="text-sm font-medium text-gray-100">Indexer</h3>
+                <h3 class="text-sm font-medium text-gray-100">{isDesktop ? 'Local Indexer' : 'Indexer'}</h3>
                 <p class="text-xs text-gray-500 mt-0.5">Fast lookups of addresses, tokens and pools for the Trading and Token pages.</p>
               </div>
-              <span
-                class={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-                  indexerEnabled ? 'border-emerald-800 bg-emerald-950/50 text-emerald-300' : 'border-gray-700 bg-gray-800 text-gray-400'
-                }`}
-              >
-                {indexerEnabled ? 'Enabled' : 'Disabled'}
-              </span>
+              {isDesktop ? (
+                <div class="flex items-center gap-3 shrink-0">
+                  <span class={`text-xs font-medium ${indexerEnabled ? 'text-emerald-300' : 'text-gray-400'}`}>
+                    {indexerEnabled ? 'ON' : 'OFF'}
+                  </span>
+                  <button
+                    id="svc-indexer-switch"
+                    type="button"
+                    role="switch"
+                    aria-checked={indexerEnabled ? 'true' : 'false'}
+                    data-enabled={indexerEnabled ? 'true' : 'false'}
+                    disabled={indexerServicePending}
+                    data-testid="indexer-switch"
+                    class={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-mint-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:opacity-50 disabled:cursor-not-allowed ${
+                      indexerEnabled ? 'bg-mint-600' : 'bg-gray-700'
+                    }`}
+                  >
+                    <span class="sr-only">Toggle Local Indexer</span>
+                    <span
+                      aria-hidden="true"
+                      class={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                        indexerEnabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              ) : (
+                <span
+                  class={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                    indexerEnabled ? 'border-emerald-800 bg-emerald-950/50 text-emerald-300' : 'border-gray-700 bg-gray-800 text-gray-400'
+                  }`}
+                >
+                  {indexerEnabled ? 'Enabled' : 'Disabled'}
+                </span>
+              )}
             </div>
             <div
               id="svc-indexer-note"
-              class={`text-xs mb-3 ${!indexerServicePending && indexerServiceResult && !indexerServiceResult.ok ? 'text-red-400' : 'text-gray-400'}`}
+              class={`text-xs mt-2 ${!indexerServicePending && indexerServiceResult && !indexerServiceResult.ok ? 'text-red-400' : 'text-gray-400'}`}
             >
-              {indexerServicePending && 'A start/stop request is being applied - reload this page in a minute.'}
+              {indexerServicePending && (isDesktop ? 'Applying change to local indexer…' : 'A start/stop request is being applied - reload this page in a minute.')}
               {!indexerServicePending && indexerServiceResult && !indexerServiceResult.ok && indexerServiceResult.error}
             </div>
-            {!indexerEnabled && (
-              <div>
+            {!isDesktop && !indexerEnabled && (
+              <div class="mt-3">
                 <button id="svc-indexer-toggle" type="button" data-testid="enable-indexer"
                   class="py-1.5 px-3 rounded-lg border border-mint-600 text-mint-300 hover:bg-mint-950/50 text-sm font-medium transition-colors"
                 >
@@ -1255,8 +1399,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 </form>
               </div>
             )}
-            {indexerEnabled && advancedUi && (
-              <div>
+            {!isDesktop && indexerEnabled && advancedUi && (
+              <div class="mt-3">
                 <button id="svc-indexer-toggle" type="button" data-testid="disable-indexer"
                   class="py-1.5 px-3 rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800 hover:text-red-300 text-sm font-medium transition-colors"
                 >
@@ -1307,27 +1451,29 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           >;
         };
 
-        const POLL_MS = 4000;
+        const isDesktopClient = document.body?.dataset?.runtime === 'desktop';
+        const POLL_MS = isDesktopClient ? 1500 : 4000;
         const POLL_MAX_MS = 12 * 60 * 1000;
 
         function setNote(svc: string, text: string, tone: 'info' | 'error') {
           const el = document.getElementById(`svc-${svc}-note`);
           if (!el) return;
           el.textContent = text;
-          el.className = `text-xs mb-3 ${tone === 'error' ? 'text-red-400' : 'text-gray-400'}`;
+          el.className = `text-xs mt-2 ${tone === 'error' ? 'text-red-400' : 'text-gray-400'}`;
         }
 
         async function postFeatureRequest(
           svc: string,
           action: 'enable' | 'disable',
-          totp: string
+          totp?: string
         ): Promise<{ ok: boolean; error?: string }> {
-          const body: Record<string, unknown> = { service: svc, totp_code: totp };
+          const body: Record<string, unknown> = { service: svc };
+          if (totp) body.totp_code = totp;
           if (svc === 'bitcoin' && action === 'enable') {
-            const network = document.getElementById('svc-bitcoin-network') as HTMLSelectElement | null;
+            const network = document.getElementById('svc-bitcoin-network') as (HTMLSelectElement | HTMLInputElement | null);
             const pruned = document.getElementById('svc-bitcoin-pruned') as HTMLInputElement | null;
             body.network = network?.value ?? 'mainnet';
-            body.pruned = pruned?.checked ?? true;
+            body.pruned = pruned ? pruned.checked : true;
           }
           try {
             const res = await fetch(`/api/features/${action}`, {
@@ -1365,31 +1511,112 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               const state = data.services?.[svc];
               if (!state) return;
               if (state.pending) {
-                setNote(svc, 'Applying - containers are starting. This can take several minutes.', 'info');
+                setNote(
+                  svc,
+                  isDesktopClient
+                    ? `Applying change to local ${svc}…`
+                    : 'Applying - containers are starting. This can take several minutes.',
+                  'info'
+                );
                 return;
               }
               // A result older than this request (minus clock-skew slack) means
               // the sidecar has not reported yet - keep waiting, do not reload.
               const fresh = state.lastResult && state.lastResult.at !== null && state.lastResult.at >= startedAt - 60_000;
               if (!fresh) {
-                setNote(svc, 'Applying - the interface restarts when it finishes. Reload this page in a minute if nothing happens.', 'info');
+                setNote(
+                  svc,
+                  isDesktopClient
+                    ? 'Applying - the local server restarts once ready…'
+                    : 'Applying - the interface restarts when it finishes. Reload this page in a minute if nothing happens.',
+                  'info'
+                );
                 return;
               }
               window.clearInterval(timer);
               if (!state.lastResult.ok) {
                 setNote(svc, state.lastResult.error ?? 'The last request failed.', 'error');
                 document.getElementById(`svc-${svc}-toggle`)?.removeAttribute('disabled');
+                document.getElementById(`svc-${svc}-switch`)?.removeAttribute('disabled');
                 return;
               }
               window.location.reload();
             } catch {
               failures += 1;
               if (failures >= 3) {
+                if (isDesktopClient) {
+                  // On desktop the Astro process restarts in ~1s; keep trying briefly until it responds
+                  setNote(svc, 'Reconnecting to restarted local server…', 'info');
+                  if (failures >= 10) window.clearInterval(timer);
+                  return;
+                }
                 window.clearInterval(timer);
                 setNote(svc, 'The interface is restarting with the new settings - reload this page in a minute.', 'info');
               }
             }
           }, POLL_MS);
+        }
+
+        for (const [svc, label] of [
+          ['bitcoin', 'local Bitcoin node'],
+          ['indexer', 'local indexer'],
+        ] as const) {
+          const sw = document.getElementById(`svc-${svc}-switch`) as HTMLButtonElement | null;
+          if (!sw) continue;
+          sw.addEventListener('click', async () => {
+            const currentlyEnabled = sw.dataset.enabled === 'true';
+            const action = currentlyEnabled ? 'disable' : 'enable';
+            sw.disabled = true;
+            setNote(svc, action === 'enable' ? `Starting ${label}…` : `Stopping ${label}…`, 'info');
+            const outcome = await postFeatureRequest(svc, action);
+            if (!outcome.ok) {
+              setNote(svc, outcome.error ?? 'Request failed.', 'error');
+              sw.disabled = false;
+              return;
+            }
+            watchRequest(svc);
+          });
+        }
+
+        const btcModeBtn = document.getElementById('svc-bitcoin-mode-btn') as HTMLButtonElement | null;
+        if (btcModeBtn) {
+          btcModeBtn.addEventListener('click', async () => {
+            const targetPruned = btcModeBtn.dataset.targetPruned === 'true';
+            const network = btcModeBtn.dataset.network || 'mainnet';
+            if (
+              targetPruned &&
+              !window.confirm(
+                'Switch local Bitcoin node to Pruned mode (~55 GB)? Old historical block files will be discarded on restart.',
+              )
+            ) {
+              return;
+            }
+            btcModeBtn.disabled = true;
+            setNote(
+              'bitcoin',
+              targetPruned
+                ? 'Switching local Bitcoin node to Pruned mode (~55 GB)…'
+                : 'Switching local Bitcoin node to Full Archival mode (~700 GB) and restarting bitcoind…',
+              'info',
+            );
+            try {
+              const res = await fetch('/api/features/enable', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ service: 'bitcoin', network, pruned: targetPruned }),
+              });
+              if (res.status !== 202) {
+                const data = (await res.json().catch(() => ({}))) as { error?: string };
+                setNote('bitcoin', data.error ?? `Request failed (${res.status})`, 'error');
+                btcModeBtn.disabled = false;
+                return;
+              }
+              watchRequest('bitcoin');
+            } catch {
+              setNote('bitcoin', 'Network error while switching Bitcoin mode.', 'error');
+              btcModeBtn.disabled = false;
+            }
+          });
         }
 
         for (const svc of ['bitcoin', 'indexer'] as const) {
@@ -1432,8 +1659,11 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       <section class="bg-gray-900 border border-gray-800 rounded-xl p-6">
         <h2 id="bitcoin" class="text-lg font-semibold text-gray-100 mb-1">Bitcoin</h2>
         <p class="text-sm text-gray-500 mb-5">
-          Optional BTC wallet backed by your own Bitcoin node. Node and wallet services are
-          managed from the host with <code class="font-mono text-xs">docker compose --profile bitcoin</code>.
+          {isDesktop ? (
+            <>Optional BTC wallet backed by your own local Bitcoin Core node. Toggle the service on or off in <a href="#optional-services" class="text-mint-400 underline hover:text-mint-300">Optional services</a> above.</>
+          ) : (
+            <>Optional BTC wallet backed by your own Bitcoin node. Node and wallet services are managed from the host with <code class="font-mono text-xs">docker compose --profile bitcoin</code>.</>
+          )}
         </p>
 
         {result.action === 'success' && result.section === 'bitcoin' && (
@@ -1485,7 +1715,10 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               };
 
               if (!data.status || !data.status.node.reachable) {
-                el.innerHTML = '<span class="text-red-400">● Node offline</span> - start it with <code class="font-mono text-xs">docker compose --profile bitcoin up -d</code>';
+                const isDesktopRuntimeClient = document.body?.dataset?.runtime === 'desktop';
+                el.innerHTML = isDesktopRuntimeClient
+                  ? '<span class="text-red-400">● Node offline</span> - check the Local Bitcoin Node switch in Optional services above'
+                  : '<span class="text-red-400">● Node offline</span> - start it with <code class="font-mono text-xs">docker compose --profile bitcoin up -d</code>';
                 return;
               }
 
@@ -1774,13 +2007,27 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           Client setup (Claude Desktop / Claude Code)
         </summary>
         <p class="text-xs text-gray-500 mt-3 mb-2">
-          Add this to your MCP client configuration on the machine where Docker runs,
-          replacing <code class="font-mono">/path/to/mintlayer-web-gui</code> with this project's directory:
+          {isDesktop ? (
+            <>
+              Add this to your MCP client configuration, filling in <code class="font-mono">WALLET_RPC_PASSWORD</code> from your desktop app data <code class="font-mono">config.json</code>:
+            </>
+          ) : (
+            <>
+              Add this to your MCP client configuration on the machine where Docker runs,
+              replacing <code class="font-mono">/path/to/mintlayer-web-gui</code> with this project's directory:
+            </>
+          )}
         </p>
         <pre class="bg-gray-800 rounded-lg p-3 text-xs text-gray-200 font-mono overflow-x-auto">{mcpConfigSnippet}</pre>
         <p class="text-xs text-gray-500 mt-2">
-          The server runs inside the existing web-gui image - no extra installation. It uses the
-          wallet RPC credentials from <code class="font-mono">.env</code> and the permissions above.
+          {isDesktop ? (
+            <>The MCP server uses the bundled Node runtime and connects directly to your local <code class="font-mono">wallet-rpc-daemon</code> on <code class="font-mono">127.0.0.1</code>.</>
+          ) : (
+            <>
+              The server runs inside the existing web-gui image - no extra installation. It uses the
+              wallet RPC credentials from <code class="font-mono">.env</code> and the permissions above.
+            </>
+          )}
         </p>
       </details>
     </section>

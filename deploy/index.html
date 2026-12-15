@@ -481,32 +481,20 @@
         <div class="methods" id="install-methods">
           <details class="install-method" id="method-exe" name="nexus-install" data-method-os="windows">
             <!-- BEGIN windows-download -->
-            <summary><span><span class="method-title">Install with the Windows EXE</span><span class="method-caption">Guided setup for Windows x64 · Not available yet</span></span></summary>
+            <summary><span><span class="method-title">Install on Windows</span><span class="method-caption">Native desktop installer for Windows 10/11 x64 · No Docker required</span></span></summary>
             <div class="method-body">
-              <aside>The guided EXE isn’t available yet. Use the one-line PowerShell command for current setup, including guided Tailscale.</aside>
-              <p>If you prefer a downloadable archive, the RC6 prerelease ZIP is available for Windows x64.</p>
-              <a class="primary" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus-1.0.0-rc6-windows.zip">Download Windows x64 ZIP</a>
-              <div class="download-meta"><span class="release-label">v1.0.0-rc6 · Prerelease</span><a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/SHA256SUMS">SHA-256 checksums</a></div>
-              <p>Verify and extract the ZIP, then run <code>mintlayer-nexus.cmd</code> with <a href="https://docs.docker.com/desktop/setup/install/windows-install/">Docker Desktop</a> running in Linux containers mode.</p>
+              <aside>The verified Windows x64 desktop installer link activates here automatically once QA approves the release SHA-256.</aside>
+              <p>Mintlayer Nexus on Windows runs as a self-contained native desktop application (local Mintlayer full node, wallet daemon, optional embedded PostgreSQL indexer, and optional Bitcoin Core node) with zero Docker or WSL requirement.</p>
+              <div class="download-meta"><span class="release-label">Windows x64 Desktop</span><a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/SHA256SUMS">SHA-256 checksums</a></div>
             </div>
             <!-- END windows-download -->
           </details>
 
-          <details class="install-method" id="method-terminal" name="nexus-install" data-method-os="windows linux macos" open>
-            <summary><span><span class="method-title">Install with one command</span><span class="method-caption" id="terminal-caption">Run the interactive installer from your terminal</span></span></summary>
+          <details class="install-method" id="method-terminal" name="nexus-install" data-method-os="linux" open>
+            <summary><span><span class="method-title">Install Linux Server with one command</span><span class="method-caption" id="terminal-caption">Run the interactive Docker server setup from your Linux terminal</span></span></summary>
             <div class="method-body">
-              <div data-os-panel="windows">
-                <h3>Windows PowerShell</h3>
-                <p>Start <a href="https://docs.docker.com/desktop/setup/install/windows-install/">Docker Desktop</a> with WSL 2 and Linux containers enabled. This command downloads and starts the current installer. <a href="/windows.ps1">Review it first</a>.</p>
-                <div class="command">
-                  <code id="windows-command">$file = Join-Path $env:TEMP ('nexus-setup-' + [guid]::NewGuid() + '.ps1'); Invoke-WebRequest -UseBasicParsing 'https://get.mintlayer.org/windows.ps1' -OutFile $file -ErrorAction Stop; if ($?) { powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File $file -Fresh }</code>
-                  <button type="button" data-copy="windows-command" data-status="windows-status" hidden aria-label="Copy Windows install command">Copy</button>
-                </div>
-                <p id="windows-status" class="command-status" role="status"></p>
-                <p>Prefer to save and review it? <a href="/windows.ps1" download>Download the PowerShell script</a>. If Windows blocks the reviewed file, unblock only that file in its Properties. Don’t change your system execution policy.</p>
-              </div>
               <div data-os-panel="linux">
-                <h3>Linux terminal</h3>
+                <h3>Linux terminal (Server / VPS / 24-7 Staking)</h3>
                 <p><a href="/linux.sh">Review the script</a>, then run this in Bash or Zsh. You’ll need Python 3. If Docker is missing, setup can install it on supported Linux distributions after asking you.</p>
                 <div class="command">
                   <code id="linux-command">bash &lt;(curl -fsSL https://get.mintlayer.org/linux.sh)</code>
@@ -515,15 +503,32 @@
                 <p id="linux-status" class="command-status" role="status"></p>
                 <p>Prefer to run it later? <a href="/linux.sh" download="mintlayer-install.sh">Download the script</a>, review it, then run <code>bash ./mintlayer-install.sh</code>.</p>
               </div>
-              <div data-os-panel="macos">
-                <h3>macOS Terminal</h3>
-                <p>Install Python 3 and start <a href="https://docs.docker.com/desktop/setup/install/mac-install/">Docker Desktop</a>. <a href="/mac.sh">Review the script</a>, then run this in Terminal:</p>
-                <div class="command">
-                  <code id="macos-command">bash &lt;(curl -fsSL https://get.mintlayer.org/mac.sh)</code>
-                  <button type="button" data-copy="macos-command" data-status="macos-status" hidden aria-label="Copy macOS install command">Copy</button>
+            </div>
+          </details>
+
+          <details class="install-method" id="method-package" name="nexus-install" data-method-os="linux macos">
+            <summary><span><span class="method-title" id="package-title">Download a package or installer</span><span class="method-caption" id="package-caption">Native macOS DMG · Debian/Ubuntu · Fedora/RHEL · Arch/Omarchy · Portable Linux</span></span></summary>
+            <div class="method-body">
+              <section id="linux-packages" data-os-panel="linux" aria-labelledby="linux-packages-title">
+                <h3 id="linux-packages-title">Linux packages</h3>
+                <div class="download-meta"><span class="release-label">v1.0.0-rc6 · Prerelease</span><a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/SHA256SUMS">SHA-256 checksums</a></div>
+                <div class="package-links">
+                  <a data-package="deb" data-format="Debian / Ubuntu (.deb)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus_1.0.0.rc6_all.deb"><strong>Debian / Ubuntu</strong><small>.deb</small><span data-recommended hidden>Suggested</span></a>
+                  <a data-package="rpm" data-format="Fedora / RHEL (.rpm)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus-1.0.0.rc6-1.noarch.rpm"><strong>Fedora / RHEL</strong><small>.rpm</small><span data-recommended hidden>Suggested</span></a>
+                  <a data-package="arch" data-format="Arch / Omarchy (.pkg.tar.zst)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus-1.0.0rc6-1-any.pkg.tar.zst"><strong>Arch / Omarchy</strong><small>.pkg.tar.zst</small><span data-recommended hidden>Suggested</span></a>
+                  <a data-package="portable" data-format="Portable Linux (.tar.gz)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus-1.0.0-rc6-linux.tar.gz"><strong>Portable Linux</strong><small>.tar.gz</small><span data-recommended hidden>Suggested</span></a>
                 </div>
-                <p id="macos-status" class="command-status" role="status"></p>
-              </div>
+                <p>Verify your download against <code>SHA256SUMS</code>. Native Desktop GUI packages (<code>Mintlayer-Nexus-Desktop-*.deb/.rpm/.AppImage</code>) run standalone without Docker; headless Linux Server packages run <code>mintlayer-nexus setup</code>.</p>
+              </section>
+              <section data-os-panel="macos" aria-labelledby="mac-package-title">
+                <h3 id="mac-package-title">Native macOS Desktop App (.dmg)</h3>
+                <p>Mintlayer Nexus runs natively on macOS 13+ (Apple silicon and Intel) with an embedded full node, wallet daemon, optional PostgreSQL indexer, and optional Bitcoin Core node — no Docker required.</p>
+                <div class="package-links">
+                  <a data-package="macos-arm64" data-format="macOS Apple silicon (.dmg)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc8/Mintlayer-Nexus-1.0.0-rc8-macos-arm64.dmg"><strong>Apple silicon (M1–M4)</strong><small>.dmg</small><span data-recommended hidden>Suggested</span></a>
+                  <a data-package="macos-x64" data-format="macOS Intel (.dmg)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc8/Mintlayer-Nexus-1.0.0-rc8-macos-x64.dmg"><strong>Intel Mac</strong><small>.dmg</small><span data-recommended hidden>Suggested</span></a>
+                </div>
+                <p>Verify the <code>.dmg</code> with <code>shasum -a 256</code> against the release <code>SHA256SUMS</code>, then open it and drag <strong>Mintlayer Nexus</strong> to Applications.</p>
+              </section>
             </div>
           </details>
 
@@ -537,29 +542,6 @@
                 <a href="/agent-prompt.txt">Read the agent guide</a>
               </div>
               <p class="command-status" id="agent-copy-status" role="status"></p>
-            </div>
-          </details>
-
-          <details class="install-method" id="method-package" name="nexus-install" data-method-os="linux macos">
-            <summary><span><span class="method-title" id="package-title">Download a package or installer</span><span class="method-caption" id="package-caption">Debian/Ubuntu · Fedora/RHEL · Arch/Omarchy · Portable Linux · macOS script</span></span></summary>
-            <div class="method-body">
-              <section id="linux-packages" data-os-panel="linux" aria-labelledby="linux-packages-title">
-                <h3 id="linux-packages-title">Linux packages</h3>
-                <div class="download-meta"><span class="release-label">v1.0.0-rc6 · Prerelease</span><a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/SHA256SUMS">SHA-256 checksums</a></div>
-                <div class="package-links">
-                  <a data-package="deb" data-format="Debian / Ubuntu (.deb)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus_1.0.0.rc6_all.deb"><strong>Debian / Ubuntu</strong><small>.deb</small><span data-recommended hidden>Suggested</span></a>
-                  <a data-package="rpm" data-format="Fedora / RHEL (.rpm)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus-1.0.0.rc6-1.noarch.rpm"><strong>Fedora / RHEL</strong><small>.rpm</small><span data-recommended hidden>Suggested</span></a>
-                  <a data-package="arch" data-format="Arch / Omarchy (.pkg.tar.zst)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus-1.0.0rc6-1-any.pkg.tar.zst"><strong>Arch / Omarchy</strong><small>.pkg.tar.zst</small><span data-recommended hidden>Suggested</span></a>
-                  <a data-package="portable" data-format="Portable Linux (.tar.gz)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus-1.0.0-rc6-linux.tar.gz"><strong>Portable Linux</strong><small>.tar.gz</small><span data-recommended hidden>Suggested</span></a>
-                </div>
-                <p>Verify your download. After installing a package, run <code>mintlayer-nexus setup</code> as your regular user. From the extracted portable archive, run <code>./mintlayer-nexus setup</code>. For Tailscale setup, use the one-line installer above.</p>
-              </section>
-              <section data-os-panel="macos" aria-labelledby="mac-package-title">
-                <h3 id="mac-package-title">macOS installer file</h3>
-                <p>There’s no native <code>.pkg</code> or <code>.dmg</code> yet. The same installer script works on Apple silicon and Intel Macs.</p>
-                <a class="primary" href="/mac.sh" download="mintlayer-install.sh">Download macOS installer (.sh)</a>
-                <p>Review the file. From its download folder, run <code>bash ./mintlayer-install.sh</code>.</p>
-              </section>
             </div>
           </details>
         </div>

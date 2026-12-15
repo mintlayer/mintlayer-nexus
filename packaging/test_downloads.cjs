@@ -22,32 +22,46 @@ test('avoids assuming unsupported platforms or matching the wrong target on over
   }
   assert.equal(device('Macintosh; Intel Mac OS X', 'MacIntel', { maxTouchPoints: 5 }).platform, '');
   assert.equal(recommendedPackage('linux', device('Windows NT 10.0; Win64; x64')), 'portable');
-  assert.equal(recommendedPackage('windows', device('X11; Linux aarch64')), 'windows-zip');
+  assert.equal(recommendedPackage('windows', device('X11; Linux aarch64')), 'windows-exe');
 });
 
 test('prefers native client hints to legacy architecture strings, when available', () => {
   const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
-  assert.equal(recommendedPackage('windows', device(ua)), 'windows-zip');
+  assert.equal(recommendedPackage('windows', device(ua)), 'windows-exe');
   assert.equal(recommendedPackage('windows', device(ua, '', {}, { architecture: 'arm', bitness: '64' })), '');
   assert.equal(device(ua, '', {}, { architecture: 'x86', bitness: '64', wow64: true }).architecture, 'x64');
   assert.equal(device('Macintosh; Intel Mac OS X', 'MacIntel').architecture, '');
-  assert.equal(device('Macintosh; Intel Mac OS X', 'MacIntel', {}, { architecture: 'arm', bitness: '64' }).architecture, 'arm64');
+  assert.equal(recommendedPackage('macos', device('Macintosh; Intel Mac OS X', 'MacIntel')), '');
+  const macArm = device('Macintosh; Intel Mac OS X', 'MacIntel', {}, { architecture: 'arm', bitness: '64' });
+  assert.equal(macArm.architecture, 'arm64');
+  assert.equal(recommendedPackage('macos', macArm), 'macos-arm64');
+  const macIntel = device('Macintosh; Intel Mac OS X', 'MacIntel', {}, { architecture: 'x86', bitness: '64' });
+  assert.equal(recommendedPackage('macos', macIntel), 'macos-x64');
 });
 
-test('the shipped HTML has direct downloads and expandable methods without JavaScript', () => {
+test('the shipped HTML offers native desktop installers on Windows/macOS and Docker server setup on Linux', () => {
   const html = readFileSync(require.resolve('../deploy/index.html'), 'utf8');
-  assert.match(html, /<details\b[^>]+\bid="method-terminal"[^>]*\sopen>/, 'terminal instructions are open even before detection loads');
+  assert.match(html, /<details\b[^>]+\bid="method-terminal"[^>]*\sopen>/, 'Linux server terminal instructions are open before detection loads');
   const methods = [...html.matchAll(/<details[^>]*id="method-([^" ]+)"[^>]*data-method-os="([^" ]+(?: [^" ]+)*)"/g)];
-  for (const [os, order] of [['windows', ['exe', 'terminal', 'agent']], ['linux', ['terminal', 'agent', 'package']], ['macos', ['terminal', 'agent', 'package']]]) {
-    assert.deepEqual(methods.filter(([, , platforms]) => platforms === 'any' || platforms.split(' ').includes(os)).map(([, id]) => id), order);
+  for (const [os, order] of [
+    ['windows', ['exe', 'agent']],
+    ['linux', ['terminal', 'package', 'agent']],
+    ['macos', ['package', 'agent']],
+  ]) {
+    assert.deepEqual(
+      methods.filter(([, , platforms]) => platforms === 'any' || platforms.split(' ').includes(os)).map(([, id]) => id),
+      order,
+    );
   }
   const packages = html.match(/<section[^>]*id="linux-packages"[^>]*>[\s\S]+?<\/section>/)?.[0];
   assert.ok(packages);
   assert.doesNotMatch(packages, /<details|<(?:section|a|div)\b[^>]*\shidden(?:\s|>)/);
   for (const ext of ['deb', 'rpm', 'pkg.tar.zst', 'linux.tar.gz']) {
-    assert.ok(packages.includes(`.${ext}\"`) || packages.includes(`-${ext}\"`), `missing package: ${ext}`);
+    assert.ok(packages.includes(`.${ext}"`) || packages.includes(`-${ext}"`), `missing package: ${ext}`);
   }
-  assert.match(html, /releases\/download\/v1\.0\.0-rc6\/mintlayer-nexus-1\.0\.0-rc6-windows\.zip/);
+  assert.doesNotMatch(html, /docs\.docker\.com\/desktop/, 'Windows and macOS must not instruct users to install Docker Desktop');
+  assert.match(html, /Mintlayer-Nexus-1\.0\.0-rc8-macos-arm64\.dmg/);
+  assert.match(html, /Mintlayer-Nexus-1\.0\.0-rc8-macos-x64\.dmg/);
   assert.match(html, /releases\/download\/v1\.0\.0-rc6\/SHA256SUMS/);
   assert.doesNotMatch(html, /href="https:\/\/github\.com\/[^\"]+\/releases\/(?:latest|tag)[/"]/);
 });

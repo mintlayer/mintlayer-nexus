@@ -7,6 +7,7 @@
  */
 
 import type { APIRoute } from 'astro';
+import { isDesktopRuntime } from '@/lib/paths';
 
 const TIP_URLS: Record<string, string> = {
   mainnet: 'https://api-server.mintlayer.org/api/v2/chain/tip',
@@ -14,6 +15,37 @@ const TIP_URLS: Record<string, string> = {
 };
 
 export const GET: APIRoute = async () => {
+  // Desktop sovereignty: a full node must never rely on external public APIs.
+  // Query only the local embedded indexer if enabled; otherwise return 404
+  // (consumers fall back cleanly to displaying local block height).
+  if (isDesktopRuntime()) {
+    if (process.env.INDEXER_ENABLED !== 'true' || !process.env.INDEXER_URL) {
+      return new Response(JSON.stringify({ error: 'local indexer not enabled' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    const localTipUrl = `${process.env.INDEXER_URL.replace(/\/+$/, '')}/api/v2/chain/tip`;
+    try {
+      const res = await fetch(localTipUrl, { signal: AbortSignal.timeout(3000) });
+      if (!res.ok) {
+        return new Response(JSON.stringify({ error: `Local indexer returned ${res.status}` }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const data = (await res.json()) as { block_height: number; block_id: string };
+      return new Response(JSON.stringify({ height: data.block_height, id: data.block_id }), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
+      });
+    } catch (err) {
+      return new Response(JSON.stringify({ error: String(err) }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+  }
+
   const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
   const url = TIP_URLS[network];
 

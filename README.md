@@ -1,6 +1,6 @@
 # Mintlayer Nexus
 
-A Docker Compose stack that runs a full Mintlayer node, a headless wallet, and an Astro-based web interface for wallet management.
+Runs a full Mintlayer node, a headless wallet, optional local blockchain indexer, and an Astro-based interface for wallet management — available either as a **Docker Compose stack** (servers, VPS, NAS, homelabs) or as a **native Tauri v2 Desktop App** for Linux, macOS, and Windows (no Docker required).
 
 ## Architecture
 
@@ -106,6 +106,18 @@ A `Makefile` wraps the most common Docker Compose commands:
 | `make wallet-cli` | Open an interactive wallet-cli session |
 | `make bitcoin` | Start the optional Bitcoin node + BTC wallet |
 | `make bitcoin-cli CMD='getblockchaininfo'` | Run bitcoin-cli inside the node |
+| `make desktop-dev` | Run the native Tauri v2 desktop app locally (no Docker) |
+| `make desktop-build` | Build native desktop installers (`.deb`/`.rpm`/`.AppImage`, `.dmg`, `.msi`/`.exe`) |
+
+---
+
+### Alternative: Native Desktop App (No Docker)
+
+For desktop users on **Linux**, **macOS**, and **Windows**, Mintlayer Nexus also ships as a self-contained **Tauri v2** desktop application (see [`desktop/README.md`](desktop/README.md)):
+
+- **100% Local & Sovereign:** Supervises `node-daemon`, `wallet-rpc-daemon`, the Astro interface, and an optional embedded PostgreSQL local indexer (`postgresql_embedded`) strictly on `127.0.0.1` — never relying on external Mintlayer APIs.
+- **System Tray Staking:** Closing the window minimizes to the system tray so chain sync and staking continue in the background (`Quit Node & Exit` performs a clean shutdown).
+- **Installers:** Built in CI (`.github/workflows/desktop.yml`) across `.deb`, `.rpm`, `.AppImage`, portable `.tar.gz` (Linux x64/arm64), `.dmg` / `.app` (macOS Apple Silicon & Intel), and `.msi` / NSIS `-setup.exe` / portable `.zip` (Windows x64).
 
 ---
 
@@ -510,47 +522,26 @@ Go to **Settings → Change password** (`/management/settings`) while logged in.
 
 ### Reset password (locked out)
 
-If you are locked out and cannot log in, generate a new PBKDF2 hash and write it directly to the prefs database:
+Run the password reset helper script (asks whether to reset the **Local** desktop app or **Docker** stack, writes a new PBKDF2-SHA512 hash, and signs out all existing sessions):
 
 ```bash
-# 1. Generate a hash for your new password
-NEW_HASH=$(docker run --rm node:22-alpine node -e "
-  const crypto = require('crypto');
-  const salt = crypto.randomBytes(16).toString('hex');
-  crypto.pbkdf2('YOUR_NEW_PASSWORD', salt, 100000, 64, 'sha512', (_, key) => {
-    process.stdout.write('pbkdf2:sha512:100000:' + salt + ':' + key.toString('hex'));
-  });
-")
-
-# 2. Write it to the database
-docker run --rm \
-  -v "$(pwd)/mintlayer-data/prefs:/prefs" \
-  alpine sh -c "apk add -q sqlite && sqlite3 /prefs/mintlayer_prefs.sqlite \
-  \"INSERT OR REPLACE INTO prefs VALUES ('auth.password_hash', '\\\"${NEW_HASH}\\\"');\""
+# Prompts for Local vs Docker (or pass --local / --docker / --db <path>)
+./tools/reset-password.sh
 ```
 
 ### Reset TOTP 2FA (lost authenticator)
 
-Use the bundled `update-totp` script - it generates a new secret, shows a scannable QR code, and only saves after you confirm with a valid code:
+Run the TOTP reset helper script (asks whether to reset the **Local** desktop app or **Docker** stack, generates a new secret, renders a scannable terminal QR code, verifies one 6-digit code before saving, and signs out all existing sessions):
 
 ```bash
-# Inside a running container
-docker compose exec web-gui node scripts/update-totp.mjs
-
-# One-shot (stack does not need to be running)
-docker run --rm -it \
-  -v "$(pwd)/mintlayer-data/prefs:/app/prefs" \
-  <web-gui-image> node scripts/update-totp.mjs
-
-# On the host (if Node is available)
-PREFS_DB_PATH=./mintlayer-data/prefs/mintlayer_prefs.sqlite \
-  node app/scripts/update-totp.mjs
+# Prompts for Local vs Docker (or pass --local / --docker / --db <path>)
+./tools/reset-totp.sh
 ```
 
-After saving, restart the web-gui container so the new secret takes effect:
+You can also invoke `update-totp.mjs` directly inside a running Docker container:
 
 ```bash
-docker compose restart web-gui
+docker compose exec web-gui node --disable-warning=ExperimentalWarning scripts/update-totp.mjs
 ```
 
 ---

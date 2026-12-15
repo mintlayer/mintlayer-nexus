@@ -10,6 +10,7 @@ import {
   queueFeatureRequest,
 } from '@/lib/feature-requests';
 import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
+import { isDesktopRuntime } from '@/lib/paths';
 
 /**
  * POST /api/features/enable - queue an optional-service start (bitcoin or
@@ -41,48 +42,83 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: 'Invalid request body' }, 400);
   }
 
-  if (!isFeatureService(body.service)) {
-    return json({ ok: false, error: 'Unknown service' }, 400);
-  }
-  const service = body.service;
+  const isBatch = Array.isArray(body.services);
+  const rawItems: Record<string, unknown>[] = isBatch
+    ? (body.services as unknown[]).filter(
+        (item): item is Record<string, unknown> => typeof item === 'object' && item !== null,
+      )
+    : [body];
 
-  // SERVICE_ACTIONS also covers 'web-gui' (upgrade/rollback) - that flow is
-  // managed elsewhere. Rejecting it here (before step-up) keeps a mismatched
-  // action/service pair from burning a TOTP and then failing in
-  // queueFeatureRequest as a misleading 503.
-  if (!(SERVICE_ACTIONS[service] as readonly string[]).includes('enable')) {
-    return json({ ok: false, error: 'Unknown service' }, 400);
+  if (isBatch && (rawItems.length === 0 || rawItems.length !== (body.services as unknown[]).length)) {
+    return json({ ok: false, error: 'Invalid services list' }, 400);
   }
 
-  // Current-state checks come before step-up: /api/features/status already
-  // exposes this state to any signed-in session, so burning a fresh TOTP for
-  // a redundant click would only hurt.
-  if (service === 'bitcoin' && isBitcoinEnabled()) {
-    return json({ ok: false, error: 'Bitcoin is already enabled' }, 409);
-  }
-  if (service === 'indexer' && process.env.INDEXER_ENABLED === 'true') {
-    return json({ ok: false, error: 'The indexer is already enabled' }, 409);
-  }
-  if (await isRequestPending(service)) {
-    return json({ ok: false, error: 'A request for this service is already queued' }, 409);
-  }
+  type ParsedEnableItem =
+    | { service: 'indexer' }
+    | { service: 'bitcoin'; network: 'mainnet' | 'testnet' | 'regtest'; pruned: boolean };
 
-  const stepUp = requireStepUp(totpFromBody(body), request, clientAddress as string | undefined);
-  if (!stepUp.ok) {
-    return json({ ok: false, error: stepUp.error }, stepUp.status);
-  }
+  const items: ParsedEnableItem[] = [];
+  const seen = new Set<string>();
 
-  try {
-    if (service === 'bitcoin') {
-      const network = body.network === undefined ? 'mainnet' : body.network;
+  for (const item of rawItems) {
+    if (!isFeatureService(item.service)) {
+      return json({ ok: false, error: 'Unknown service' }, 400);
+    }
+    const svc = item.service;
+    // SERVICE_ACTIONS also covers 'web-gui' (upgrade/rollback) - that flow is
+    // managed elsewhere. Rejecting it here (before step-up) keeps a mismatched
+    // action/service pair from burning a TOTP and then failing in
+    // queueFeatureRequest as a misleading 503.
+    if (!(SERVICE_ACTIONS[svc] as readonly string[]).includes('enable')) {
+      return json({ ok: false, error: 'Unknown service' }, 400);
+    }
+    if (seen.has(svc)) {
+      return json({ ok: false, error: `Duplicate service: ${svc}` }, 400);
+    }
+    seen.add(svc);
+
+    if (svc === 'bitcoin') {
+      const network = item.network === undefined ? 'mainnet' : item.network;
       if (!isBitcoinNetwork(network)) {
         return json({ ok: false, error: 'Network must be mainnet, testnet or regtest' }, 400);
       }
-      if (!(await queueFeatureRequest({ action: 'enable', service, network, pruned: body.pruned !== false }))) {
+      if (isBitcoinEnabled()) {
+        return json({ ok: false, error: 'Bitcoin is already enabled' }, 409);
+      }
+      if (await isRequestPending('bitcoin')) {
         return json({ ok: false, error: 'A request for this service is already queued' }, 409);
       }
-    } else {
-      if (!(await queueFeatureRequest({ action: 'enable', service }))) {
+      items.push({ service: 'bitcoin', network, pruned: item.pruned !== false });
+    } else if (svc === 'indexer') {
+      if (process.env.INDEXER_ENABLED === 'true') {
+        return json({ ok: false, error: 'The indexer is already enabled' }, 409);
+      }
+      if (await isRequestPending('indexer')) {
+        return json({ ok: false, error: 'A request for this service is already queued' }, 409);
+      }
+      items.push({ service: 'indexer' });
+    }
+  }
+
+  if (!isDesktopRuntime()) {
+    const stepUp = requireStepUp(totpFromBody(body), request, clientAddress as string | undefined);
+    if (!stepUp.ok) {
+      return json({ ok: false, error: stepUp.error }, stepUp.status);
+    }
+  }
+
+  try {
+    for (const item of items) {
+      const queued =
+        item.service === 'bitcoin'
+          ? await queueFeatureRequest({
+              action: 'enable',
+              service: 'bitcoin',
+              network: item.network,
+              pruned: item.pruned,
+            })
+          : await queueFeatureRequest({ action: 'enable', service: 'indexer' });
+      if (!queued) {
         return json({ ok: false, error: 'A request for this service is already queued' }, 409);
       }
     }
@@ -92,5 +128,8 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: 'Could not write the request - check the feature-enabler volume.' }, 503);
   }
 
-  return json({ ok: true, queued: true, service }, 202);
+  if (isBatch) {
+    return json({ ok: true, queued: true, services: items.map((i) => i.service) }, 202);
+  }
+  return json({ ok: true, queued: true, service: items[0].service }, 202);
 };

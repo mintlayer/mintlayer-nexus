@@ -1,13 +1,17 @@
-import Database from 'better-sqlite3';
-import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 const DB_PATH = process.env.PREFS_DB_PATH ?? join('/app/prefs', 'mintlayer_prefs.sqlite');
 
-let _db: Database.Database | null = null;
+let _db: DatabaseSync | null = null;
 
-function db(): Database.Database {
+function db(): DatabaseSync {
   if (!_db) {
-    _db = new Database(DB_PATH);
+    if (DB_PATH !== ':memory:') {
+      mkdirSync(dirname(DB_PATH), { recursive: true });
+    }
+    _db = new DatabaseSync(DB_PATH);
     _db.exec(`CREATE TABLE IF NOT EXISTS prefs (
       key   TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -37,8 +41,28 @@ export function setPref<T>(key: string, value: T): void {
   db().prepare('INSERT OR REPLACE INTO prefs (key, value) VALUES (?, ?)').run(key, JSON.stringify(value));
 }
 
+let _txDepth = 0;
+
 export function withPrefsTransaction<T>(fn: () => T): T {
-  return db().transaction(fn).immediate();
+  const database = db();
+  const depth = _txDepth++;
+  const sp = `sp_${depth}`;
+  database.exec(depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`);
+  try {
+    const result = fn();
+    database.exec(depth === 0 ? 'COMMIT' : `RELEASE SAVEPOINT ${sp}`);
+    return result;
+  } catch (err) {
+    try {
+      database.exec(depth === 0 ? 'ROLLBACK' : `ROLLBACK TO SAVEPOINT ${sp}`);
+      if (depth > 0) database.exec(`RELEASE SAVEPOINT ${sp}`);
+    } catch {
+      /* ignore rollback error */
+    }
+    throw err;
+  } finally {
+    _txDepth--;
+  }
 }
 
 export function getStringPref(key: string): string {

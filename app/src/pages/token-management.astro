@@ -5,8 +5,8 @@ import IssuedTokensPanel from '@/components/IssuedTokensPanel';
 import OwnedNFTsPanel from '@/components/OwnedNFTsPanel';
 import IssueTokenButton from '@/components/IssueTokenButton';
 import IssueNFTButton from '@/components/IssueNFTButton';
-import { INDEXER_START_CMD } from '@/lib/indexer';
 import { getStringPref } from '@/lib/prefs-db';
+import IndexerOfflineBanner from '@/components/IndexerOfflineBanner.astro';
 
 import { kuboAvailable } from '@/lib/kubo';
 
@@ -25,13 +25,7 @@ const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
     <h1 class="text-2xl font-bold text-gray-100">Token Management</h1>
   </div>
 
-  <div id="indexer-warning" style="display:none"
-       class="rounded-lg border border-amber-700 bg-amber-900/20 p-4 mb-6 text-amber-300 text-sm">
-    <strong class="block mb-1">Indexer not running</strong>
-    Some features (browsing all on-chain tokens, token search) require the indexer.
-    Start it with:
-    <code class="block mt-2 rounded bg-gray-900 px-3 py-1.5 text-xs text-gray-300 font-mono">{INDEXER_START_CMD}</code>
-  </div>
+  <IndexerOfflineBanner description="Some features (browsing all on-chain tokens, token search) require the indexer." />
 
   <div id="indexer-syncing" style="display:none"
        class="rounded-lg border border-yellow-700 bg-yellow-900/20 p-4 mb-6 text-yellow-300 text-sm">

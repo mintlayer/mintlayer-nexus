@@ -4,6 +4,7 @@ vi.mock('@/lib/wallet-rpc', () => ({
   walletInfo: vi.fn(),
   ensureWalletOpen: vi.fn(),
   isWalletNotOpenError: vi.fn(),
+  isWalletRpcTimeoutError: vi.fn(() => false),
   // Real class shape so browserSafeOpenError can read `.code` on thrown values.
   WalletRpcError: class WalletRpcError extends Error {
     constructor(message: string, public readonly code: number) {
@@ -14,7 +15,7 @@ vi.mock('@/lib/wallet-rpc', () => ({
 }));
 
 import { POST } from '@/pages/api/wallet-open';
-import { walletInfo, ensureWalletOpen, isWalletNotOpenError } from '@/lib/wallet-rpc';
+import { walletInfo, ensureWalletOpen, isWalletNotOpenError, isWalletRpcTimeoutError } from '@/lib/wallet-rpc';
 
 function makeCtx() {
   return {
@@ -26,6 +27,7 @@ beforeEach(() => {
   vi.mocked(walletInfo).mockReset();
   vi.mocked(ensureWalletOpen).mockReset();
   vi.mocked(isWalletNotOpenError).mockReset();
+  vi.mocked(isWalletRpcTimeoutError).mockReset().mockReturnValue(false);
 });
 
 describe('POST /api/wallet-open', () => {

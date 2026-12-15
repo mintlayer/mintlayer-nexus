@@ -5,31 +5,21 @@
 # TypeScript/Astro compilation is pure JS so this is safe.
 FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 
-RUN apk add --no-cache python3 make g++ sqlite-dev
-
 WORKDIR /app
 
 COPY package.json package-lock.json ./
 COPY wasm-wrappers/ ./wasm-wrappers/
-RUN npm ci && npm rebuild better-sqlite3
+RUN npm ci
 
 COPY . .
 RUN npm run build
 
-# ── Prod deps - still on the BUILD platform, but targeting the right arch ─────
-# npm_config_arch tells node-pre-gyp to download / compile the native addon
-# for the TARGET architecture instead of the host architecture.
+# ── Prod deps - pure JS/WASM (uses Node 22 built-in node:sqlite) ─────────────
 FROM --platform=$BUILDPLATFORM node:22-alpine AS prod-deps
-ARG TARGETARCH
-
-RUN apk add --no-cache python3 make g++ sqlite-dev
 
 WORKDIR /app
 COPY package.json package-lock.json ./
-
-# Map Docker arch names (amd64/arm64) to npm arch names (x64/arm64)
-RUN NPM_ARCH=$([ "$TARGETARCH" = "amd64" ] && echo "x64" || echo "$TARGETARCH") && \
-    npm_config_arch=$NPM_ARCH npm ci --omit=dev
+RUN npm ci --omit=dev
 
 # ── Production image ──────────────────────────────────────────────────────────
 FROM node:22-alpine AS runner
@@ -64,4 +54,4 @@ EXPOSE 4321
 
 USER app
 
-CMD ["node", "dist/server/entry.mjs"]
+CMD ["node", "--disable-warning=ExperimentalWarning", "dist/server/entry.mjs"]

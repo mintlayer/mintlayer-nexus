@@ -72,4 +72,12 @@ describe('getTokensInfoByIds', () => {
     expect(map.get('x')).toBeNull();
     expect(map.get('y')).toBeNull();
   });
+
+  it('matches bech32m mmltk1 ids against mintlayer-core 1.5 HexifiedTokenId{0x…} responses', async () => {
+    const bech32Id = 'mmltk1sektqhle6j5hvd5zslzfude5pw4fnan3pe7v9fydmvssxnl4xuus9kj3dx';
+    const hexifiedId = 'HexifiedTokenId{0x866cb05ff9d4a976368287c49e37340baa99f6710e7cc2a48ddb21034ff53739}';
+    rpcMock.mockResolvedValueOnce([fungible(hexifiedId)]);
+    const map = await getTokensInfoByIds([bech32Id]);
+    expect(map.get(bech32Id)?.type).toBe('FungibleToken');
+  });
 });

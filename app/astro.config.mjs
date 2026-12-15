@@ -8,6 +8,11 @@ export default defineConfig({
   adapter: node({
     mode: 'standalone',
   }),
+  // Avoid baking the build machine's filesystem path (`node_modules/.astro/sessions`)
+  // into the standalone server manifest (auth uses HMAC cookies + SQLite prefs-db).
+  session: {
+    driver: 'memory',
+  },
   integrations: [react()],
   // Astro 7 changed the compressHTML default from `true` to `'jsx'`, which strips
   // whitespace between inline elements differently. Pin the v6 behavior so the
