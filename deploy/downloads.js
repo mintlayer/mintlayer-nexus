@@ -1,6 +1,9 @@
 (() => {
   'use strict';
 
+  const RELEASE_VER = '1.0.0-rc9';
+  const RELEASE_BASE = `https://github.com/mintlayer/mintlayer-nexus/releases/download/v${RELEASE_VER}`;
+
   function detectDevice(browser, high = {}) {
     const ua = (browser.userAgent || '').toLowerCase();
     const hints = browser.userAgentData;
@@ -33,7 +36,7 @@
       for (const [pattern, name] of [
         [/\b(?:ubuntu|debian|linux mint|pop!_os|kubuntu|xubuntu|lubuntu)\b/, 'deb'],
         [/\b(?:fedora|red hat|rhel|rocky linux|almalinux|centos)\b/, 'rpm'],
-        [/\b(?:arch linux|omarchy|manjaro|endeavouros)\b/, 'arch'],
+        [/\b(?:arch linux|omarchy|manjaro|endeavouros)\b/, 'appimage'],
       ]) {
         if (pattern.test(ua)) { distro = name; break; }
       }
@@ -56,77 +59,134 @@
     return '';
   }
 
+  function heroCtaFor(platform, detected) {
+    const rec = recommendedPackage(platform, detected);
+    if (platform === 'macos') {
+      if (rec === 'macos-x64') {
+        return {
+          href: `${RELEASE_BASE}/Mintlayer-Nexus-${RELEASE_VER}-macos-x64.dmg`,
+          label: 'Download for macOS (Intel)',
+          sub: `v${RELEASE_VER} · Signed & Apple Notarized (.dmg)`,
+        };
+      }
+      return {
+        href: `${RELEASE_BASE}/Mintlayer-Nexus-${RELEASE_VER}-macos-arm64.dmg`,
+        label: 'Download for macOS',
+        sub: `v${RELEASE_VER} · Apple Silicon (.dmg) · Signed & Notarized`,
+      };
+    }
+    if (platform === 'linux') {
+      const map = {
+        deb: { file: `Mintlayer-Nexus-Desktop-${RELEASE_VER}-linux-x64.deb`, sub: `v${RELEASE_VER} · Debian / Ubuntu Desktop (.deb)` },
+        rpm: { file: `Mintlayer-Nexus-Desktop-${RELEASE_VER}-linux-x64.rpm`, sub: `v${RELEASE_VER} · Fedora / RHEL Desktop (.rpm)` },
+        appimage: { file: `Mintlayer-Nexus-Desktop-${RELEASE_VER}-linux-x64.AppImage`, sub: `v${RELEASE_VER} · Universal Linux Desktop (.AppImage)` },
+        portable: { file: `Mintlayer-Nexus-Desktop-${RELEASE_VER}-linux-x64-portable.tar.gz`, sub: `v${RELEASE_VER} · Linux Desktop (.tar.gz)` },
+      };
+      const pick = map[rec] || map.appimage;
+      return {
+        href: `${RELEASE_BASE}/${pick.file}`,
+        label: 'Download for Linux Desktop',
+        sub: pick.sub,
+      };
+    }
+    if (platform === 'linux-server') {
+      return {
+        href: '#panel-linux-server',
+        label: 'Install on Linux Server',
+        sub: `v${RELEASE_VER} · One-line Docker Compose setup`,
+      };
+    }
+    return {
+      href: `${RELEASE_BASE}/Mintlayer-Nexus-${RELEASE_VER}-windows-x64-setup.exe`,
+      label: 'Download for Windows x64',
+      sub: `v${RELEASE_VER} · Native Desktop Installer (.exe)`,
+    };
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { detectDevice, recommendedPackage };
+    module.exports = { detectDevice, recommendedPackage, heroCtaFor };
     return;
   }
 
   const picker = document.getElementById('platform-picker');
-  const buttons = [...picker.querySelectorAll('[data-platform]')];
-  const methods = [...document.querySelectorAll('[data-method-os]')];
+  const buttons = picker ? [...picker.querySelectorAll('[data-platform]')] : [];
   const panels = [...document.querySelectorAll('[data-os-panel]')];
   const packages = [...document.querySelectorAll('[data-package]')];
   const status = document.getElementById('platform-status');
-  const terminalCaption = document.getElementById('terminal-caption');
-  const packageTitle = document.getElementById('package-title');
-  const packageCaption = document.getElementById('package-caption');
-  const names = { windows: 'Windows', linux: 'Linux', macos: 'macOS' };
+  const heroBtn = document.getElementById('hero-primary-cta');
+  const heroLabel = document.getElementById('hero-cta-label');
+  const heroSub = document.getElementById('hero-cta-sub');
+  const names = {
+    windows: 'Windows Desktop',
+    macos: 'macOS Desktop',
+    linux: 'Linux Desktop',
+    'linux-server': 'Linux Server (Docker Compose)',
+  };
+
   let detected = detectDevice(navigator);
-  let selected = detected.platform;
+  let selected = detected.platform || 'windows';
 
   function render() {
     for (const button of buttons) {
       button.setAttribute('aria-pressed', String(button.dataset.platform === selected));
     }
-    for (const method of methods) {
-      method.hidden = method.dataset.methodOs !== 'any' && !method.dataset.methodOs.split(' ').includes(selected);
-      if (method.hidden) method.open = false;
+    for (const panel of panels) {
+      panel.hidden = panel.dataset.osPanel !== selected;
     }
-    for (const panel of panels) panel.hidden = panel.dataset.osPanel !== selected;
 
     const recommendation = recommendedPackage(selected, detected);
-    const recommended = packages.find(card => card.dataset.package === recommendation);
-    const architecture = selected === detected.platform ? detected.architecture : '';
+    const recommended = packages.find((card) => card.dataset.package === recommendation);
     for (const card of packages) {
       const suggested = card === recommended;
-      card.querySelector('[data-recommended]').hidden = !suggested;
+      const badge = card.querySelector('[data-recommended]');
+      if (badge) badge.hidden = !suggested;
       card.classList.toggle('recommended-package', suggested);
     }
-    status.textContent = selected ? `${names[selected]} selected. Expand a method to see the instructions.`
-      : 'Choose the operating system of the computer that will run Nexus.';
-    terminalCaption.textContent = 'Run the interactive Docker server setup from your Linux terminal';
 
-    if (selected === 'windows') {
-      if (!recommendation) status.textContent = 'Windows ARM and 32-bit PCs are not verified. The Windows desktop installer below is for an x64 host.';
-    } else if (selected === 'linux') {
-      packageTitle.textContent = 'Install a Linux package';
-      const formats = 'Debian/Ubuntu · Fedora/RHEL · Arch/Omarchy · Portable Linux';
-      packageCaption.textContent = `${formats}${recommended && recommendation !== 'portable' ? ` · Suggested: ${recommended.dataset.format}` : ''}`;
-      if (!recommendation) status.textContent = 'This device reports a 32-bit CPU. Run Nexus on a Linux x64 or ARM64 host.';
-    } else if (selected === 'macos') {
-      const label = architecture === 'arm64' ? 'Apple silicon' : architecture === 'x64' ? 'Intel' : '';
-      packageTitle.textContent = 'Install the native macOS app';
-      packageCaption.textContent = `Native macOS Desktop (.dmg) · Apple silicon and Intel${recommended ? ` · Suggested: ${recommended.dataset.format}` : ''}`;
-      if (label) status.textContent = `macOS · ${label} reported by your browser. Download the native .dmg below.`;
+    const cta = heroCtaFor(selected, detected);
+    if (heroBtn && heroLabel && heroSub) {
+      heroBtn.href = cta.href;
+      heroLabel.textContent = cta.label;
+      heroSub.textContent = cta.sub;
+    }
+
+    const architecture = selected === detected.platform ? detected.architecture : '';
+    if (status) {
+      if (selected === 'windows' && !recommendation) {
+        status.textContent = 'Windows ARM and 32-bit PCs are not verified. Showing x64 Windows desktop packages.';
+      } else if (selected === 'linux' && detected.platform === 'linux' && !recommendation) {
+        status.textContent = '32-bit Linux is unsupported. Run Mintlayer Nexus on an x86_64 or ARM64 host.';
+      } else if (selected === 'macos' && architecture) {
+        const chip = architecture === 'arm64' ? 'Apple Silicon' : 'Intel';
+        status.textContent = `macOS (${chip}) detected — signed & Apple-notarized v${RELEASE_VER} DMG highlighted below.`;
+      } else {
+        status.textContent = `Showing ${names[selected] || 'all'} downloads for v${RELEASE_VER}. Verify downloads against SHA256SUMS.`;
+      }
     }
   }
 
   function selectPlatform(platform) {
-    selected = platform;
+    selected = platform || 'windows';
     render();
-    const preferred = platform && methods.find(method => !method.hidden);
-    for (const method of methods) method.open = method === preferred;
   }
 
-  for (const button of buttons) button.addEventListener('click', () => {
-    if (selected !== button.dataset.platform) selectPlatform(button.dataset.platform);
-  });
-  picker.hidden = false;
-  selectPlatform(detected.platform);
+  for (const button of buttons) {
+    button.addEventListener('click', () => {
+      if (selected !== button.dataset.platform) selectPlatform(button.dataset.platform);
+    });
+  }
+
+  for (const jump of document.querySelectorAll('[data-jump-platform]')) {
+    jump.addEventListener('click', () => {
+      selectPlatform(jump.dataset.jumpPlatform);
+    });
+  }
+
+  if (picker) picker.hidden = false;
+  selectPlatform(selected);
 
   if (detected.platform && navigator.userAgentData?.getHighEntropyValues) {
-    // Read only hardware compatibility hints. Never send them or download anything automatically.
-    navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'wow64']).then(hints => {
+    navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'wow64']).then((hints) => {
       detected = detectDevice(navigator, hints);
       render();
     }).catch(() => {});

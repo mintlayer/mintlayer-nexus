@@ -30,6 +30,9 @@ const paths = {
   tauriConf: join(repoRoot, 'desktop', 'tauri.conf.json'),
   desktopCargo: join(repoRoot, 'desktop', 'Cargo.toml'),
   daemonsWorkflow: join(repoRoot, '.github', 'workflows', 'mintlayer-daemons.yml'),
+  deployDownloadsJs: join(repoRoot, 'deploy', 'downloads.js'),
+  deployIndexHtml: join(repoRoot, 'deploy', 'index.html'),
+  testDownloadsCjs: join(repoRoot, 'packaging', 'test_downloads.cjs'),
 };
 
 function readJson(p) {
@@ -112,6 +115,14 @@ if (isCheck) {
     }
   }
 
+  if (existsSync(paths.deployDownloadsJs)) {
+    const dlJs = readFileSync(paths.deployDownloadsJs, 'utf8');
+    const m = /const\s+RELEASE_VER\s*=\s*'([^']+)'/.exec(dlJs);
+    if (m && m[1] !== expected) {
+      mismatches.push(`deploy/downloads.js RELEASE_VER (${m[1]} != ${expected})`);
+    }
+  }
+
   if (mismatches.length > 0) {
     console.error('[version-check] Version mismatch detected:');
     for (const item of mismatches) {
@@ -145,6 +156,7 @@ if (coreArg && !CORE_TAG_RE.test(coreArg)) {
 }
 
 const manifest = readJson(paths.versions);
+const prevVersion = manifest.nexus;
 manifest.nexus = nextVersion;
 if (coreArg) manifest.mintlayerCore = coreArg;
 writeJson(paths.versions, manifest);
@@ -172,6 +184,36 @@ writeFileSync(paths.desktopCargo, replaceCargoVersion(cargoToml, nextVersion), '
 if (existsSync(paths.daemonsWorkflow)) {
   const wf = readFileSync(paths.daemonsWorkflow, 'utf8');
   writeFileSync(paths.daemonsWorkflow, replaceWorkflowCoreRef(wf, manifest.mintlayerCore), 'utf8');
+}
+
+function replaceDeployVersionTokens(text, fromVer, toVer) {
+  if (!fromVer || fromVer === toVer) return text;
+  const fromDebRpm = fromVer.replace('-', '.');
+  const toDebRpm = toVer.replace('-', '.');
+  const fromArch = fromVer.replace('-', '');
+  const toArch = toVer.replace('-', '');
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  let out = text
+    .replace(new RegExp(esc(fromVer), 'g'), toVer)
+    .replace(new RegExp(`mintlayer-nexus_${esc(fromDebRpm)}_all\\.deb`, 'g'), `mintlayer-nexus_${toDebRpm}_all.deb`)
+    .replace(new RegExp(`mintlayer-nexus-${esc(fromDebRpm)}-1\\.noarch\\.rpm`, 'g'), `mintlayer-nexus-${toDebRpm}-1.noarch.rpm`)
+    .replace(new RegExp(`mintlayer-nexus-${esc(fromArch)}-1-any\\.pkg\\.tar\\.zst`, 'g'), `mintlayer-nexus-${toArch}-1-any.pkg.tar.zst`)
+    .replace(new RegExp(esc(esc(fromVer)), 'g'), esc(toVer));
+
+  const isPrerelease = toVer.includes('-');
+  out = out.replace(
+    new RegExp(`v${esc(toVer)} · (?:Prerelease|Latest Stable)`, 'g'),
+    `v${toVer} · ${isPrerelease ? 'Prerelease' : 'Latest Stable'}`,
+  );
+  return out;
+}
+
+for (const webPath of [paths.deployDownloadsJs, paths.deployIndexHtml, paths.testDownloadsCjs]) {
+  if (existsSync(webPath)) {
+    const current = readFileSync(webPath, 'utf8');
+    writeFileSync(webPath, replaceDeployVersionTokens(current, prevVersion, nextVersion), 'utf8');
+  }
 }
 
 console.log(`[bump-version] Synchronized Nexus version -> ${nextVersion} (mintlayer-core ${manifest.mintlayerCore})`);

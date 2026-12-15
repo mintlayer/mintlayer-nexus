@@ -3,634 +3,1585 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Install Mintlayer Nexus | Windows, Linux and macOS</title>
-  <meta name="description" content="Run a self-hosted Mintlayer and Bitcoin node and wallet with passkeys, 2FA, staking, DEX, Ethereum bridge, Tailscale remote access, Telegram bot, and MCP server.">
-  <meta property="og:title" content="Install Mintlayer Nexus">
-  <meta property="og:description" content="Run your own Mintlayer and Bitcoin nodes with passkeys, 2FA, staking, DEX, Ethereum bridge, Tailscale access, Telegram alerts, and an MCP server.">
+  <title>Mintlayer Nexus — Sovereign Full Node &amp; Desktop Wallet</title>
+  <meta name="description" content="Download Mintlayer Nexus v1.0.0-rc9 for Windows, macOS, Linux Desktop, or Linux Server. Run your own validating Mintlayer and Bitcoin nodes with passkeys, 2FA, staking, DEX, and Ethereum bridge.">
+  <meta property="og:title" content="Mintlayer Nexus — Full Node &amp; Desktop Wallet">
+  <meta property="og:description" content="Native desktop app for Windows, macOS, and Linux — plus headless Docker Compose for 24/7 Linux servers. Your node, your keys, zero middlemen.">
 
   <link rel="shortcut icon" type="image/x-icon" href="favicon.ico">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="apple-touch-icon" href="apple-touch-icon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <script defer src="https://a.tux.it/script.js" data-website-id="b1f4acc3-ad42-4c81-8657-840e1e20179b"></script>
 
   <style>
     :root {
       color-scheme: dark;
+      --bg: #060a11;
+      --bg-subtle: #09101b;
+      --surface: #0d1523;
+      --surface-elevated: #111c2e;
+      --surface-hover: #152338;
+      --border: rgba(148, 175, 208, 0.14);
+      --border-strong: rgba(55, 219, 140, 0.38);
       --mint: #37db8c;
-      --mint-light: #69ee96;
-      --bg-deep: #0b1019;
-      --border: #303c4d;
-      --card: #131c2a;
-      --text: #f3f6fa;
-      --muted: #b5c2d2;
+      --mint-bright: #6ef2a8;
+      --mint-soft: rgba(55, 219, 140, 0.12);
+      --mint-glow: rgba(55, 219, 140, 0.24);
+      --text: #f4f7fb;
+      --text-secondary: #bcc9db;
+      --muted: #93a4bc;
+      --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas, monospace;
+      --sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
+
     *, *::before, *::after { box-sizing: border-box; }
     [hidden] { display: none !important; }
+    html { scroll-behavior: smooth; }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+    }
+
     body {
       margin: 0;
       min-height: 100vh;
-      background: var(--bg-deep) radial-gradient(ellipse at 84% -15%, #183249 0%, var(--bg-deep) 60%) no-repeat;
-      font: 1rem/1.6 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(880px 440px at 78% -4%, rgba(55, 219, 140, 0.12), transparent 65%),
+        radial-gradient(680px 400px at 14% 4%, rgba(22, 145, 132, 0.09), transparent 62%);
+      background-repeat: no-repeat;
+      font: 1rem/1.6 var(--sans);
       color: var(--text);
+      -webkit-font-smoothing: antialiased;
     }
-    h1, h2, h3, p, ol { margin: 0; }
-    a { color: var(--mint); text-underline-offset: 0.18em; }
-    a:hover { color: var(--mint-light); }
-    :focus-visible { outline: 2px solid var(--mint-light); outline-offset: 4px; }
-    .frame { width: min(1120px, calc(100% - clamp(32px, 8vw, 96px))); margin-inline: auto; }
-    header, footer { position: relative; z-index: 2; background: #0b1019; }
-    header { border-bottom: 1px solid var(--border); }
-    .page-stage { position: relative; overflow-x: clip; }
-    .genesis-backdrop {
-      position: absolute;
+
+    h1, h2, h3, h4, p, ul, ol { margin: 0; }
+    a { color: var(--mint); text-underline-offset: 0.2em; }
+    a:hover { color: var(--mint-bright); }
+    :focus-visible { outline: 2px solid var(--mint-bright); outline-offset: 3px; border-radius: 6px; }
+
+    .frame {
+      width: min(1160px, calc(100% - clamp(32px, 7vw, 88px)));
+      margin-inline: auto;
+    }
+
+    /* ── Header ───────────────────────────────────────────────────────────── */
+    header {
+      position: sticky;
       top: 0;
-      left: 0;
-      right: 0;
-      height: min(100%, 840px);
-      pointer-events: none;
-      z-index: 0;
-      overflow: hidden;
-      -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
-      mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
-    }
-    .genesis-backdrop canvas {
-      display: block;
-      width: 100%;
-      height: 100%;
+      z-index: 30;
+      border-bottom: 1px solid var(--border);
+      background: rgba(6, 10, 17, 0.82);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
     }
     .site-bar {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 4px 24px;
-      min-height: 72px;
+      gap: 12px 24px;
+      min-height: 68px;
       padding-block: 8px;
     }
-    footer { border-top: 1px solid var(--border); font-size: 0.875rem; }
-    header a, footer a { display: inline-flex; align-items: center; min-height: 44px; }
-    header .logo { gap: 9px; color: var(--text); font-size: 1.125rem; font-weight: 800; text-decoration: none; }
-    .logo img { width: 28px; height: 28px; }
-    footer nav { display: flex; flex-wrap: wrap; gap: 0 20px; }
-    footer p, .source-link { color: var(--muted); }
-    .source-link { gap: 8px; font-size: 0.875rem; text-decoration: none; }
-    .source-link:hover { text-decoration: underline; }
-    main { position: relative; z-index: 1; padding-bottom: 56px; }
-    .hero { position: relative; padding-block: clamp(25px, 4vw, 56px) 20px; text-align: center; }
-    .hero .eyebrow { justify-content: center; }
-    .eyebrow {
-      display: flex;
+    .brand {
+      display: inline-flex;
       align-items: center;
       gap: 10px;
-      color: var(--mint);
-      font-size: 0.75rem;
+      min-height: 44px;
+      color: var(--text);
+      text-decoration: none;
       font-weight: 800;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
+      font-size: 1.08rem;
+      letter-spacing: -0.02em;
     }
-    .eyebrow::before { content: ''; width: 16px; height: 1px; background: currentColor; }
-    h1 { margin: 14px 0; font-size: clamp(2.6rem, 5.8vw, 5.1rem); font-weight: 800; line-height: 1.02; letter-spacing: -0.048em; text-wrap: balance; }
-    h1 span { color: var(--mint); }
-    .hero .lede { max-width: 50rem; margin-inline: auto; color: var(--muted); font-size: clamp(1rem, 1.5vw, 1.125rem); text-wrap: balance; }
-    .topology-wrap { width: 100%; margin-top: clamp(16px, 3vw, 28px); }
-    .topology-stage {
-      position: relative;
-      border-radius: 16px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(130, 230, 190, 0.08);
+    .brand:hover { color: var(--text); }
+    .brand img { width: 28px; height: 28px; flex: 0 0 auto; }
+    .brand-sub { color: var(--mint); font-weight: 700; }
+    .version-chip {
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(55, 219, 140, 0.28);
+      background: var(--mint-soft);
+      color: var(--mint-bright);
+      font: 600 0.72rem/1.3 var(--mono);
     }
-    .topology { display: block; width: 100%; height: auto; position: relative; z-index: 1; }
-    .topology-fx {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      z-index: 2;
-      pointer-events: none;
-      mix-blend-mode: screen;
-      border-radius: 16px;
-    }
-    .topology-stage.is-interactive .core { cursor: pointer; }
-    .topology-stage.is-resetting *,
-    .topology-stage.is-resetting *::before,
-    .topology-stage.is-resetting *::after { animation: none !important; }
-    .topology-actions {
+    .top-nav {
       display: flex;
-      justify-content: flex-end;
-      margin-top: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 18px;
     }
-    .genesis-replay {
+    .top-nav a {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      min-height: 30px;
-      padding: 4px 11px;
-      border: 1px solid rgba(76, 101, 117, 0.55);
-      border-radius: 999px;
-      background: rgba(15, 24, 36, 0.72);
-      color: var(--muted);
-      font-size: 0.75rem;
+      min-height: 44px;
+      color: var(--text-secondary);
+      font-size: 0.875rem;
       font-weight: 600;
-      letter-spacing: 0.02em;
-      line-height: 1;
-      opacity: 0.78;
+      text-decoration: none;
     }
-    .genesis-replay:hover, .genesis-replay:focus-visible {
-      opacity: 1;
-      border-color: var(--mint);
-      color: var(--mint-light);
-      background: rgba(21, 46, 48, 0.78);
+    .top-nav a:hover { color: var(--text); }
+    .top-nav .gh-pill {
+      padding: 6px 13px;
+      min-height: 38px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: rgba(17, 28, 46, 0.72);
+      color: var(--text);
     }
-    .genesis-replay svg { flex: 0 0 auto; }
-    .topology .sweep, .topology .surge, .topology .ripple { opacity: 0; }
-    .topology .core { transform-origin: 230px 69px; }
-    .topology .endpoint { transform-origin: 74px 69px; }
-    .topology .endpoint:last-of-type { transform-origin: 386px 69px; }
-    @media (prefers-reduced-motion: no-preference) {
-      button, .primary, a {
-        transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease, opacity 160ms ease;
-      }
-      .genesis-replay svg { transition: transform 340ms cubic-bezier(.16, 1, .3, 1); }
-      .genesis-replay:hover svg { transform: rotate(-55deg); }
-      .genesis-replay.is-spinning svg { transform: rotate(-360deg); }
-      .eyebrow, h1, .hero .lede { animation: intro-in 760ms cubic-bezier(.16, 1, .3, 1) both; }
-      h1 { animation-delay: 80ms; }
-      .hero .lede { animation-delay: 160ms; }
-      .topology .sweep { animation: scan 880ms 910ms cubic-bezier(.16, 1, .3, 1) both; }
-      .topology .core { animation: core-in 760ms 880ms cubic-bezier(.16, 1, .3, 1) both; }
-      .topology .surge { stroke-dasharray: 24 100; animation: surge 640ms 1010ms cubic-bezier(.22, 1, .36, 1) both; }
-      .topology .endpoint { animation: endpoint-in 680ms 1280ms cubic-bezier(.16, 1, .3, 1) both; }
-      .topology .endpoint:last-of-type { animation-delay: 1320ms; }
-      .topology .ripple { transform-origin: 230px 69px; animation: ripple 1050ms 950ms cubic-bezier(.12, .85, .25, 1) both; }
-      .topology .ripple:nth-of-type(2) { animation-delay: 1060ms; }
+    .top-nav .gh-pill:hover { border-color: var(--border-strong); color: var(--mint-bright); }
+
+    /* ── Hero ─────────────────────────────────────────────────────────────── */
+    .hero {
+      position: relative;
+      padding-block: clamp(36px, 5.5vw, 72px) clamp(32px, 4.5vw, 56px);
+      overflow: hidden;
     }
-    @media (prefers-reduced-motion: reduce) {
-      .genesis-backdrop, .topology-fx, .topology-actions { display: none !important; }
+    .hero::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(rgba(148, 175, 208, 0.13) 1px, transparent 1px);
+      background-size: 24px 24px;
+      mask-image: radial-gradient(ellipse 75% 65% at 50% 35%, #000 15%, transparent 100%);
+      -webkit-mask-image: radial-gradient(ellipse 75% 65% at 50% 35%, #000 15%, transparent 100%);
+      pointer-events: none;
     }
-    @keyframes intro-in {
-      from { opacity: .64; transform: translateY(12px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    @keyframes scan {
-      0% { transform: translateX(-160px); opacity: 0; }
-      24% { opacity: .52; }
-      100% { transform: translateX(470px); opacity: 0; }
-    }
-    @keyframes surge {
-      0% { opacity: 0; stroke-dashoffset: 24; }
-      14% { opacity: 1; }
-      82% { opacity: 1; }
-      100% { opacity: 0; stroke-dashoffset: -100; }
-    }
-    @keyframes core-in {
-      0% { opacity: .28; transform: scale(.86); filter: brightness(2.15) drop-shadow(0 0 18px rgba(176, 255, 213, 0.85)); }
-      30% { opacity: 1; transform: scale(1.045); filter: brightness(1.45) drop-shadow(0 0 22px rgba(105, 238, 150, 0.75)); }
-      100% { opacity: 1; transform: scale(1); filter: brightness(1) drop-shadow(0 0 10px rgba(55, 219, 140, 0.25)); }
-    }
-    @keyframes endpoint-in {
-      0% { opacity: .48; transform: scale(.94); filter: brightness(1); }
-      45% { opacity: 1; transform: scale(1.045); filter: brightness(1.38) drop-shadow(0 0 12px rgba(55, 219, 140, 0.45)); }
-      100% { opacity: 1; transform: scale(1); filter: brightness(1); }
-    }
-    @keyframes ripple {
-      0% { opacity: .85; transform: scale(.38); }
-      100% { opacity: 0; transform: scale(2.55); }
-    }
-    .installation {
-      border-block: 1px solid var(--border);
-      background: rgba(15, 24, 36, 0.93);
-      padding-block: clamp(24px, 4vw, 46px);
-      scroll-margin-top: 1rem;
-    }
-    .install-header { display: flex; justify-content: space-between; align-items: end; gap: 16px 32px; margin-bottom: 18px; }
-    #install-title { margin-block: 7px; font-size: clamp(1.75rem, 3.6vw, 2.65rem); }
-    #platform-status, .platform-picker p { color: var(--muted); font-size: 0.875rem; }
-    .platform-picker p { margin-bottom: 6px; }
-    .platform-buttons { display: flex; gap: 6px; }
-    .platform-buttons button { flex: 1; padding-inline: 14px; font-size: 0.875rem; }
-    .methods { display: grid; gap: 10px; counter-reset: method; }
-    .install-method { counter-increment: method; border: 1px solid var(--border); border-radius: 13px; background: var(--card); min-width: 0; }
-    .install-method[open] { border-color: #437061; }
-    .install-method > summary {
-      list-style: none;
+    .hero-grid {
+      position: relative;
       display: grid;
-      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+      align-items: center;
+      gap: clamp(28px, 4.5vw, 56px);
+    }
+    .eyebrow-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(55, 219, 140, 0.25);
+      background: rgba(14, 31, 32, 0.75);
+      color: var(--mint-bright);
+      font: 600 0.73rem/1.3 var(--mono);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--mint);
+      box-shadow: 0 0 10px var(--mint);
+    }
+    h1 {
+      margin-top: 16px;
+      font-size: clamp(2.35rem, 4.5vw, 3.85rem);
+      font-weight: 800;
+      line-height: 1.06;
+      letter-spacing: -0.04em;
+      text-wrap: balance;
+    }
+    h1 span {
+      background: linear-gradient(135deg, #6ef2a8 0%, #37db8c 55%, #27c8b8 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-lede {
+      margin-top: 16px;
+      max-width: 36rem;
+      color: var(--text-secondary);
+      font-size: clamp(0.98rem, 1.25vw, 1.08rem);
+      line-height: 1.62;
+    }
+
+    .hero-cta-box {
+      margin-top: 26px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 12px;
-      min-height: 64px;
-      padding: 11px clamp(12px, 2.5vw, 22px);
-      border-radius: 13px;
     }
-    .install-method > summary::-webkit-details-marker { display: none; }
-    .install-method > summary::before {
-      content: counter(method, decimal-leading-zero);
-      padding: 7px 9px;
-      border: 1px solid #386054;
-      border-radius: 8px;
-      background: #162b2a;
-      color: var(--mint);
-      font: 700 0.8125rem/1.3 ui-monospace, monospace;
-    }
-    .install-method > summary::after { content: '+'; font-size: 1.25rem; color: var(--mint); }
-    .install-method[open] > summary::after { content: '−'; }
-    .method-title { display: block; font-size: 1rem; }
-    .method-caption { display: block; color: var(--muted); font-size: 0.8125rem; font-weight: 400; }
-    .method-body { border-top: 1px solid var(--border); padding: 14px clamp(14px, 3vw, 26px) 18px; }
-    .method-body > * + *, .method-body [data-os-panel] > * + * { margin-top: 10px; }
-    .method-body p, .method-body ol { color: var(--muted); font-size: 0.925rem; }
-    .method-body h3 { color: var(--text); }
-    .method-body .primary { width: fit-content; }
-    .method-body aside { border-left: 2px solid #6b947e; padding: 8px 12px; background: var(--bg-deep); color: var(--muted); font-size: 0.875rem; }
-    button, .primary {
-      min-height: 44px;
-      padding: 8px 16px;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      background: var(--card);
-      color: var(--text);
-      font: inherit;
-      font-weight: 700;
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      min-height: 54px;
+      padding: 10px 22px;
+      border-radius: 12px;
+      border: 1px solid var(--mint-bright);
+      background: linear-gradient(180deg, #54e89c 0%, #30cf82 100%);
+      color: #04130c;
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 0.98rem;
+      box-shadow: 0 12px 32px -8px var(--mint-glow), inset 0 1px 0 rgba(255, 255, 255, 0.45);
       cursor: pointer;
     }
-    button:hover { border-color: var(--mint); }
-    button[aria-pressed="true"] { border-color: var(--mint); color: var(--mint); background: #172d2e; }
-    h2 { font-size: 1.55rem; letter-spacing: -0.035em; line-height: 1.2; }
-    .primary {
+    .btn-primary:hover {
+      background: linear-gradient(180deg, #74f4b0 0%, #3de090 100%);
+      color: #04130c;
+      box-shadow: 0 16px 36px -6px rgba(55, 219, 140, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+    }
+    .btn-primary svg { flex: 0 0 auto; }
+    .btn-primary-text { display: flex; flex-direction: column; text-align: left; line-height: 1.2; }
+    .btn-primary-sub { font-size: 0.74rem; font-weight: 600; opacity: 0.82; margin-top: 2px; }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 54px;
+      padding: 10px 18px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: rgba(17, 28, 46, 0.75);
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 0.92rem;
+    }
+    .btn-secondary:hover {
+      border-color: var(--border-strong);
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .hero-meta-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 16px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .hero-meta-links a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 36px;
+      color: var(--text-secondary);
+      text-decoration: none;
+      border-bottom: 1px dashed rgba(148, 175, 208, 0.35);
+    }
+    .hero-meta-links a:hover { color: var(--mint-bright); border-bottom-color: var(--mint-bright); }
+
+    .trust-strip {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 18px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .trust-strip span {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .trust-strip svg { color: var(--mint); flex: 0 0 auto; }
+
+    /* ── Desktop App Preview Mockup ───────────────────────────────────────── */
+    .app-preview {
+      border-radius: 18px;
+      border: 1px solid rgba(148, 175, 208, 0.2);
+      background: linear-gradient(180deg, rgba(19, 30, 48, 0.94) 0%, rgba(10, 16, 28, 0.98) 100%);
+      box-shadow:
+        0 28px 64px -16px rgba(0, 0, 0, 0.72),
+        0 0 0 1px rgba(55, 219, 140, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .app-titlebar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      min-height: 54px;
-      text-decoration: none;
-      border-color: var(--mint);
-      background: var(--mint);
-      color: var(--bg-deep);
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(8, 13, 22, 0.75);
     }
-    .primary svg { flex: 0 0 20px; }
-    .primary:hover { border-color: var(--mint-light); background: var(--mint-light); color: var(--bg-deep); box-shadow: 0 8px 24px rgba(55, 219, 140, 0.22); }
-    .command-status { font-size: 0.875rem; }
-    .download-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 0 14px; font-size: 0.875rem; color: var(--muted); }
-    .download-meta a { display: inline-flex; align-items: center; min-height: 44px; }
-    .release-label { color: var(--mint); font-weight: 700; }
-    .package-links { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-    .package-links a {
-      min-height: 58px;
-      padding: 8px 10px;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      background: var(--card);
-      color: var(--text);
-      text-decoration: none;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      overflow-wrap: anywhere;
+    .window-dots { display: flex; gap: 7px; }
+    .window-dots i {
+      display: block;
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: rgba(148, 175, 208, 0.25);
     }
-    .package-links a:hover, .package-links .recommended-package { border-color: var(--mint); }
-    .package-links small { color: var(--muted); font-size: 0.8125rem; }
-    .package-links [data-recommended] { color: var(--mint); font-size: 0.75rem; }
-    .setup-fallback { padding-inline: 12px; border: 1px solid var(--border); border-radius: 8px; }
-    .setup-fallback[open] { padding-bottom: 12px; }
-    .method-body blockquote { margin: 12px 0; padding: 10px 12px; border-left: 2px solid var(--mint); background: var(--bg-deep); font-size: 0.875rem; }
-    .agent-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 0.875rem; }
-    summary { color: var(--text); font-size: 0.875rem; font-weight: 700; cursor: pointer; padding: 11px 0; min-height: 44px; }
-    summary:hover, summary::marker { color: var(--mint); }
-    ol { padding-left: 1.35rem; }
-    li + li { margin-top: 8px; }
-    code { font: 0.9rem/1.5 ui-monospace, 'Cascadia Code', Consolas, monospace; overflow-wrap: anywhere; }
-    .command {
-      display: flex;
+    .window-dots i:first-child { background: rgba(239, 68, 68, 0.55); }
+    .window-dots i:nth-child(2) { background: rgba(245, 158, 11, 0.55); }
+    .window-dots i:last-child { background: rgba(55, 219, 140, 0.65); }
+    .window-title {
+      font: 600 0.75rem/1 var(--mono);
+      color: var(--muted);
+    }
+    .loopback-badge {
+      display: inline-flex;
       align-items: center;
-      flex-wrap: wrap;
-      gap: 8px 12px;
-      margin-top: 6px;
-      padding: 8px 10px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--bg-deep);
-      color: var(--text);
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(55, 219, 140, 0.12);
+      border: 1px solid rgba(55, 219, 140, 0.28);
+      color: var(--mint-bright);
+      font: 600 0.68rem/1.2 var(--mono);
     }
-    .command code { flex: 1 1 14rem; min-width: 0; }
-    .command button { font-size: 0.875rem; }
-    .command-status:empty, .availability:empty { margin: 0; }
-    .features { margin-top: clamp(40px, 6.5vw, 80px); padding-top: 32px; border-top: 1px solid var(--border); }
-    .features-head { margin-bottom: 24px; }
-    .features-head h2 { margin-bottom: 6px; }
-    .features-lede { max-width: 44rem; color: var(--muted); font-size: 0.95rem; }
-    .setup-notes { margin-top: 36px; }
-    .setup-notes h2 { margin-bottom: 20px; }
-    .setup-notes details { margin-top: 16px; padding-inline: 18px; border-block: 1px solid var(--border); }
-    .setup-notes details p { margin-bottom: 12px; color: var(--muted); font-size: 0.875rem; }
-    .feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-    .feature-grid article {
+    .app-body {
+      padding: 18px;
       display: flex;
       flex-direction: column;
-      padding: 20px;
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      background: rgba(19, 28, 42, 0.78);
-      box-shadow: inset 0 1px 0 rgba(160, 225, 200, 0.05);
+      gap: 12px;
     }
-    .feature-meta {
+    .chain-card {
+      padding: 13px 15px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: rgba(9, 15, 25, 0.72);
+    }
+    .chain-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 10px;
+      font-size: 0.82rem;
     }
-    .feature-kicker {
+    .chain-name { font-weight: 700; color: var(--text); display: inline-flex; align-items: center; gap: 8px; }
+    .chain-stat { font: 500 0.74rem/1.2 var(--mono); color: var(--mint-bright); }
+    .progress-track {
+      margin-top: 9px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 175, 208, 0.12);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #199e85 0%, #37db8c 65%, #6ef2a8 100%);
+    }
+    .mini-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .mini-box {
+      padding: 12px 13px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: rgba(13, 21, 35, 0.72);
+    }
+    .mini-kicker {
+      font: 600 0.68rem/1.2 var(--mono);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .mini-val {
+      margin-top: 5px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .mini-sub {
+      margin-top: 2px;
+      font-size: 0.75rem;
       color: var(--mint);
-      font: 700 0.7rem/1.2 ui-monospace, 'Cascadia Code', Consolas, monospace;
-      letter-spacing: 0.1em;
+    }
+    .service-toggles {
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: rgba(9, 15, 25, 0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.79rem;
+      color: var(--text-secondary);
+    }
+    .toggle-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: rgba(55, 219, 140, 0.14);
+      border: 1px solid rgba(55, 219, 140, 0.34);
+      color: var(--mint-bright);
+      font: 600 0.68rem/1.3 var(--mono);
+    }
+
+    /* ── Download Center (#installation) ──────────────────────────────────── */
+    .installation {
+      padding-block: clamp(36px, 5vw, 64px);
+      border-block: 1px solid var(--border);
+      background: linear-gradient(180deg, rgba(12, 20, 33, 0.92) 0%, rgba(7, 12, 21, 0.95) 100%);
+      scroll-margin-top: 74px;
+    }
+    .section-eyebrow {
+      color: var(--mint);
+      font: 700 0.74rem/1.2 var(--mono);
+      letter-spacing: 0.12em;
       text-transform: uppercase;
     }
-    .feature-tag {
-      padding: 3px 8px;
-      border: 1px solid rgba(76, 101, 117, 0.7);
-      border-radius: 999px;
-      background: rgba(11, 16, 25, 0.72);
+    .install-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 18px 28px;
+      margin-bottom: 22px;
+    }
+    .install-header h2 {
+      margin-top: 6px;
+      font-size: clamp(1.65rem, 3vw, 2.25rem);
+      letter-spacing: -0.03em;
+    }
+    #platform-status {
+      margin-top: 4px;
       color: var(--muted);
-      font-size: 0.7rem;
-      font-weight: 600;
-      line-height: 1.2;
+      font-size: 0.88rem;
+    }
+
+    /* OS Tab Bar */
+    .platform-buttons {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 5px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: rgba(6, 10, 17, 0.8);
+    }
+    .platform-buttons button {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 8px 15px;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--text-secondary);
+      font: 700 0.86rem/1.2 var(--sans);
+      cursor: pointer;
+    }
+    .platform-buttons button:hover {
+      color: var(--text);
+      background: rgba(21, 35, 56, 0.6);
+    }
+    .platform-buttons button[aria-pressed="true"] {
+      border-color: var(--border-strong);
+      background: rgba(22, 47, 45, 0.85);
+      color: var(--mint-bright);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+    }
+
+    /* OS Download Panels */
+    .os-panels {
+      display: grid;
+      gap: 18px;
+    }
+    .os-card {
+      padding: clamp(20px, 3vw, 30px);
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    }
+    .os-card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 20px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 20px;
+    }
+    .os-card-head h3 {
+      font-size: 1.2rem;
+      letter-spacing: -0.02em;
+    }
+    .os-card-sub {
+      color: var(--muted);
+      font-size: 0.875rem;
+      margin-top: 2px;
+    }
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .trust-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(55, 219, 140, 0.3);
+      background: rgba(55, 219, 140, 0.1);
+      color: var(--mint-bright);
+      font: 600 0.75rem/1.2 var(--mono);
+    }
+    .neutral-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(6, 10, 17, 0.65);
+      color: var(--text-secondary);
+      font: 600 0.75rem/1.2 var(--mono);
+    }
+
+    .dl-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .dl-grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .dl-tile {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 18px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface-elevated);
+      color: var(--text);
+      text-decoration: none;
+    }
+    .dl-tile:hover {
+      border-color: var(--mint);
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+    .dl-tile.is-primary,
+    .dl-tile.recommended-package {
+      border-color: var(--border-strong);
+      background: linear-gradient(180deg, rgba(22, 48, 46, 0.52) 0%, rgba(17, 28, 46, 0.92) 100%);
+    }
+    .dl-tile-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .dl-tile strong {
+      display: block;
+      font-size: 0.98rem;
+      color: var(--text);
+    }
+    .dl-tile small {
+      display: block;
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 0.81rem;
+      line-height: 1.45;
+    }
+    .dl-ext {
+      padding: 3px 8px;
+      border-radius: 7px;
+      background: rgba(6, 10, 17, 0.72);
+      border: 1px solid var(--border);
+      color: var(--mint-bright);
+      font: 600 0.73rem/1.3 var(--mono);
       white-space: nowrap;
     }
-    .next-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 28px; }
-    h3 { font-size: 1rem; margin-bottom: 6px; line-height: 1.3; }
-    .feature-grid p, .next-steps p { color: var(--muted); font-size: 0.875rem; line-height: 1.55; }
-    .next-steps { margin-top: 20px; padding: 20px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); }
+    .dl-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(148, 175, 208, 0.1);
+      font-size: 0.83rem;
+      font-weight: 700;
+      color: var(--mint);
+    }
+    .suggested-tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--mint);
+      color: #04130c;
+      font: 800 0.68rem/1.3 var(--sans);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .arch-alt-links {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 16px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .arch-alt-links a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 36px;
+    }
+
+    /* Checksum & CLI Command Bars */
+    .verify-bar {
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 16px;
+    }
+    .verify-bar-code {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1 1 18rem;
+    }
+    .verify-label {
+      font: 600 0.72rem/1.2 var(--mono);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    code {
+      font: 0.85rem/1.5 var(--mono);
+      color: var(--text-secondary);
+      overflow-wrap: anywhere;
+    }
+    .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 38px;
+      padding: 6px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-elevated);
+      color: var(--text);
+      font: 700 0.8rem/1 var(--sans);
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--mint); color: var(--mint-bright); }
+    .checksum-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 38px;
+      font: 600 0.8rem/1 var(--mono);
+      white-space: nowrap;
+    }
+    .command-status {
+      font-size: 0.8rem;
+      color: var(--mint-bright);
+    }
+    .command-status:empty { display: none; }
+
+    /* Server Terminal Box */
+    .terminal-box {
+      padding: 14px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: #05080f;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+    }
+    .terminal-box code {
+      font-size: 0.92rem;
+      color: var(--mint-bright);
+      flex: 1 1 18rem;
+    }
+    .server-subhead {
+      margin-top: 20px;
+      margin-bottom: 10px;
+      font-size: 0.88rem;
+      font-weight: 700;
+      color: var(--text-secondary);
+    }
+
+    /* AI Agent Collapsible Drawer */
+    .agent-drawer {
+      margin-top: 16px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: rgba(13, 21, 35, 0.65);
+    }
+    .agent-drawer > summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 54px;
+      padding: 12px 20px;
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 0.92rem;
+    }
+    .agent-drawer > summary::-webkit-details-marker { display: none; }
+    .agent-drawer > summary::after {
+      content: '+';
+      color: var(--mint);
+      font: 700 1.2rem/1 var(--mono);
+    }
+    .agent-drawer[open] > summary::after { content: '−'; }
+    .agent-drawer-body {
+      padding: 0 20px 18px;
+      border-top: 1px solid var(--border);
+    }
+    .agent-drawer-body p {
+      margin-top: 12px;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    .agent-drawer-body blockquote {
+      margin: 12px 0;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border-left: 3px solid var(--mint);
+      background: var(--bg);
+      font: 0.85rem/1.55 var(--mono);
+      color: var(--text-secondary);
+    }
+    .agent-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 16px;
+      font-size: 0.85rem;
+    }
+
+    /* ── Bento Feature Section ────────────────────────────────────────────── */
+    .features {
+      padding-block: clamp(48px, 7vw, 88px);
+      scroll-margin-top: 74px;
+    }
+    .section-head {
+      max-width: 44rem;
+      margin-bottom: 32px;
+    }
+    .section-head h2 {
+      margin-top: 8px;
+      font-size: clamp(1.75rem, 3.2vw, 2.4rem);
+      letter-spacing: -0.03em;
+    }
+    .section-head p {
+      margin-top: 10px;
+      color: var(--text-secondary);
+      font-size: 0.98rem;
+    }
+
+    .pillars-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .pillar-card {
+      padding: 24px;
+      border-radius: 18px;
+      border: 1px solid rgba(55, 219, 140, 0.22);
+      background: linear-gradient(180deg, rgba(18, 34, 46, 0.72) 0%, rgba(12, 20, 34, 0.92) 100%);
+      box-shadow: inset 0 1px 0 rgba(110, 242, 168, 0.12);
+    }
+    .icon-box {
+      width: 42px;
+      height: 42px;
+      border-radius: 11px;
+      border: 1px solid rgba(55, 219, 140, 0.32);
+      background: rgba(55, 219, 140, 0.11);
+      color: var(--mint-bright);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 16px;
+    }
+    .pillar-card h3 {
+      font-size: 1.12rem;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+    .pillar-card p {
+      color: var(--text-secondary);
+      font-size: 0.9rem;
+      line-height: 1.58;
+    }
+
+    .capabilities-grid {
+      margin-top: 18px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .cap-card {
+      padding: 20px;
+      border-radius: 15px;
+      border: 1px solid var(--border);
+      background: rgba(13, 21, 35, 0.72);
+    }
+    .cap-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .cap-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .cap-title svg { color: var(--mint); flex: 0 0 auto; }
+    .cap-tag {
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(6, 10, 17, 0.65);
+      color: var(--muted);
+      font: 600 0.68rem/1.3 var(--mono);
+      white-space: nowrap;
+    }
+    .cap-card p {
+      color: var(--muted);
+      font-size: 0.855rem;
+      line-height: 1.55;
+    }
+
+    /* ── Requirements & Privacy Strip ─────────────────────────────────────── */
+    .specs-section {
+      padding-bottom: clamp(48px, 6vw, 80px);
+      scroll-margin-top: 74px;
+    }
+    .specs-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .spec-card {
+      padding: 22px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .spec-card h3 {
+      font-size: 1rem;
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .spec-card h3 svg { color: var(--mint); flex: 0 0 auto; }
+    .spec-card p {
+      color: var(--muted);
+      font-size: 0.865rem;
+      line-height: 1.58;
+    }
+
+    /* ── Footer ───────────────────────────────────────────────────────────── */
+    footer {
+      border-top: 1px solid var(--border);
+      background: #05080e;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }
+    .footer-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 24px;
+      padding-block: 20px;
+    }
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 20px;
+    }
+    .footer-links a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      color: var(--text-secondary);
+      text-decoration: none;
+    }
+    .footer-links a:hover { color: var(--mint-bright); }
+
     @media (prefers-reduced-motion: no-preference) {
-      .feature-grid article { transition: border-color 180ms ease; }
-      .feature-grid article:hover { border-color: #3e5b68; }
+      .btn-primary, .btn-secondary, .dl-tile, .platform-buttons button, .copy-btn, .cap-card {
+        transition: border-color 160ms ease, background-color 160ms ease, color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+      }
+      .dl-tile:hover { transform: translateY(-1px); }
     }
-    @media (max-width: 960px) {
-      .feature-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+    @media (max-width: 980px) {
+      .hero-grid { grid-template-columns: 1fr; }
+      .pillars-grid, .capabilities-grid, .specs-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .dl-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
-    @media (max-width: 760px) {
-      .install-header { flex-direction: column; align-items: stretch; }
-      .platform-buttons button { padding-inline: 8px; }
-      .package-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    }
-    @media (max-width: 600px) {
-      .feature-grid, .next-steps { grid-template-columns: 1fr; }
+    @media (max-width: 680px) {
+      .dl-grid-2, .dl-grid-4, .pillars-grid, .capabilities-grid, .specs-grid, .mini-grid {
+        grid-template-columns: 1fr;
+      }
+      .platform-buttons { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .platform-buttons button { justify-content: center; }
+      .top-nav a:not(.gh-pill) { display: none; }
     }
   </style>
 </head>
 <body>
   <header>
     <div class="site-bar frame">
-      <a href="https://www.mintlayer.org" class="logo"><img src="/favicon.svg" alt="" width="28" height="28">Mintlayer</a>
-      <a class="source-link" href="https://github.com/mintlayer/mintlayer-nexus">Nexus on GitHub <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M4 12l8-8m-6 0h6v6"/></svg></a>
+      <div style="display:flex;align-items:center;gap:12px;">
+        <a href="https://www.mintlayer.org" class="brand">
+          <img src="/favicon.svg" alt="" width="28" height="28">
+          <span>Mintlayer <span class="brand-sub">Nexus</span></span>
+        </a>
+        <span class="version-chip">v1.0.0-rc9</span>
+      </div>
+      <nav class="top-nav" aria-label="Primary">
+        <a href="#installation">Downloads</a>
+        <a href="#features">Features</a>
+        <a href="#requirements">Requirements</a>
+        <a href="#privacy">Privacy</a>
+        <a class="gh-pill" href="https://github.com/mintlayer/mintlayer-nexus">
+          <span>GitHub</span>
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 12L12 4M6 4h6v6"/></svg>
+        </a>
+      </nav>
     </div>
   </header>
 
-  <div class="page-stage" id="page-stage">
-  <div class="genesis-backdrop" id="genesis-backdrop" aria-hidden="true">
-    <canvas id="genesis-backdrop-canvas"></canvas>
-  </div>
   <main>
-    <section class="hero" id="hero" aria-label="Mintlayer Nexus">
-      <div class="frame">
-        <p class="eyebrow">Your node. Your wallet.</p>
-        <h1>Install <span>Mintlayer Nexus</span></h1>
-        <p class="lede">Run your own Mintlayer and Bitcoin nodes. Keep your wallet and keys on your machine.</p>
-        <div class="topology-wrap">
-          <div class="topology-stage" id="topology-stage">
-            <svg class="topology" aria-hidden="true" width="460" height="172" viewBox="0 0 460 172" fill="none">
-              <defs>
-                <pattern id="node-grid" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#5c7987" opacity=".42"/></pattern>
-                <radialGradient id="core-light" cx="50%" cy="40%" r="58%"><stop stop-color="#37db8c" stop-opacity=".2"/><stop offset=".55" stop-color="#199e85" stop-opacity=".07"/><stop offset="1" stop-color="#37db8c" stop-opacity="0"/></radialGradient>
-                <radialGradient id="core-medallion-bg" cx="50%" cy="35%" r="65%"><stop stop-color="#1e4444"/><stop offset="1" stop-color="#11242b"/></radialGradient>
-                <linearGradient id="frame-stroke" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#3a5266"/><stop offset=".5" stop-color="#2c4452"/><stop offset="1" stop-color="#283847"/></linearGradient>
-                <linearGradient id="scan-light"><stop stop-color="#37db8c" stop-opacity="0"/><stop offset=".68" stop-color="#37db8c" stop-opacity=".16"/><stop offset=".84" stop-color="#b8ffe0" stop-opacity=".42"/><stop offset=".92" stop-color="#37db8c" stop-opacity=".16"/><stop offset="1" stop-color="#37db8c" stop-opacity="0"/></linearGradient>
-                <clipPath id="topology-frame"><rect x="2" y="2" width="456" height="168" rx="15"/></clipPath>
-                <filter id="trace-glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.8"/></filter>
-              </defs>
-              <rect x="1" y="1" width="458" height="170" rx="16" fill="#0b131e" stroke="url(#frame-stroke)"/>
-              <g clip-path="url(#topology-frame)">
-                <rect x="2" y="2" width="456" height="168" fill="url(#node-grid)"/>
-                <rect x="2" y="2" width="456" height="168" fill="url(#core-light)"/>
-                <rect class="sweep" x="0" y="2" width="160" height="168" fill="url(#scan-light)"/>
-                <path d="M101 69h95m68 0h95" stroke="#4f7080" stroke-dasharray="3 5"/>
-                <g fill="#5b8896">
-                  <circle cx="101" cy="69" r="2"/>
-                  <circle cx="196" cy="69" r="2" fill="#37db8c"/>
-                  <circle cx="264" cy="69" r="2" fill="#37db8c"/>
-                  <circle cx="359" cy="69" r="2"/>
-                </g>
-                <g stroke="#37db8c" stroke-linecap="round">
-                  <path class="surge" pathLength="100" d="M196 69H101" stroke-width="7" filter="url(#trace-glow)"/>
-                  <path class="surge" pathLength="100" d="M264 69h95" stroke-width="7" filter="url(#trace-glow)"/>
-                  <path class="surge" pathLength="100" d="M196 69H101" stroke="#dcfff0" stroke-width="2"/>
-                  <path class="surge" pathLength="100" d="M264 69h95" stroke="#dcfff0" stroke-width="2"/>
-                </g>
-                <g stroke="#69ee96" stroke-width="1.25"><circle class="ripple" cx="230" cy="69" r="42"/><circle class="ripple" cx="230" cy="69" r="42" stroke="#2ee8d5"/></g>
-                <g fill="#b5c2d2" font-size="10" letter-spacing="1.7" text-anchor="middle" font-family="monospace">
-                  <g class="endpoint">
-                    <rect x="47" y="43" width="54" height="52" rx="12" fill="#132130" stroke="#4c6575"/>
-                    <path d="M65 63l9-5 9 5v12l-9 6-9-6V63zm0 0l9 6 9-6m-9 6v12" fill="none" stroke="#c6d6e0" stroke-width="1.5" stroke-linejoin="round"/>
-                    <text x="74" y="132">NODE</text>
-                  </g>
-                  <g class="core" id="topology-core">
-                    <circle cx="230" cy="69" r="46" fill="url(#core-light)" opacity=".9"/>
-                    <rect x="196" y="35" width="68" height="68" rx="15" fill="url(#core-medallion-bg)" stroke="#37db8c" stroke-width="1.25"/>
-                    <image href="/favicon.svg" x="206" y="45" width="48" height="48"/>
-                    <text x="230" y="132" fill="#d9e7ee">WALLET</text>
-                  </g>
-                  <g class="endpoint">
-                    <rect x="359" y="43" width="54" height="52" rx="12" fill="#132130" stroke="#4c6575"/>
-                    <path d="M377 60h18v17h-18zm0 5h18" fill="none" stroke="#c6d6e0" stroke-width="1.5" stroke-linejoin="round"/>
-                    <text x="386" y="132">BROWSER</text>
-                  </g>
-                </g>
-              </g>
-            </svg>
-            <canvas class="topology-fx" id="genesis-fx-canvas" aria-hidden="true"></canvas>
+    <!-- ── Split Hero ─────────────────────────────────────────────────────── -->
+    <section class="hero" aria-label="Mintlayer Nexus overview">
+      <div class="frame hero-grid">
+        <div>
+          <span class="eyebrow-pill">
+            <i class="pulse-dot" aria-hidden="true"></i>
+            Full Node &amp; Self-Custodial Wallet · v1.0.0-rc9
+          </span>
+          <h1>Your Mintlayer &amp; Bitcoin node. <span>Zero middlemen.</span></h1>
+          <p class="hero-lede">
+            Run a validating Mintlayer full node, wallet, optional embedded PostgreSQL indexer, and optional Bitcoin Core node natively on your desktop — or headlessly via Docker Compose on a 24/7 Linux server.
+          </p>
+
+          <div class="hero-cta-box">
+            <div class="cta-row">
+              <a class="btn-primary" id="hero-primary-cta" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-1.0.0-rc9-windows-x64-setup.exe">
+                <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+                <span class="btn-primary-text">
+                  <span id="hero-cta-label">Download Mintlayer Nexus</span>
+                  <span class="btn-primary-sub" id="hero-cta-sub">v1.0.0-rc9 · Windows, macOS &amp; Linux</span>
+                </span>
+              </a>
+              <a class="btn-secondary" href="#installation">
+                <span>All platforms &amp; Server Docker</span>
+              </a>
+            </div>
+
+            <div class="hero-meta-links">
+              <a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/SHA256SUMS">SHA-256 Checksums</a>
+              <span aria-hidden="true">·</span>
+              <a href="https://github.com/mintlayer/mintlayer-nexus/releases">Release Notes</a>
+              <span aria-hidden="true">·</span>
+              <a href="#panel-linux-server" data-jump-platform="linux-server">Linux Server CLI</a>
+            </div>
+
+            <div class="trust-strip">
+              <span>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 2l6 2.5v5c0 4.2-2.6 7.4-6 8.5-3.4-1.1-6-4.3-6-8.5v-5L10 2z"/><path d="M7.5 10l1.8 1.8 3.4-3.6"/></svg>
+                Keys &amp; RPC on 127.0.0.1
+              </span>
+              <span>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7.5"/><path d="M7 10.2l2 2 4-4.2"/></svg>
+                macOS Signed &amp; Notarized
+              </span>
+              <span>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7l6-4 6 4v6l-6 4-6-4V7z"/><path d="M10 11v6M4 7l6 4 6-4"/></svg>
+                Zero External Node APIs
+              </span>
+            </div>
           </div>
-          <div class="topology-actions">
-            <button type="button" class="genesis-replay" id="genesis-replay" hidden aria-label="Replay Genesis animation">
-              <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 8a5.5 5.5 0 1 1 1.4 3.65"/><path d="M2.5 4.2V8h3.8"/></svg>
-              <span>Replay</span>
-            </button>
+        </div>
+
+        <!-- Right column: Native Desktop App Preview Card -->
+        <div class="app-preview" aria-hidden="true">
+          <div class="app-titlebar">
+            <div class="window-dots"><i></i><i></i><i></i></div>
+            <span class="window-title">Mintlayer Nexus — Desktop</span>
+            <span class="loopback-badge">● 127.0.0.1:14321</span>
+          </div>
+          <div class="app-body">
+            <div class="chain-card">
+              <div class="chain-row">
+                <span class="chain-name">
+                  <img src="/favicon.svg" alt="" width="18" height="18">
+                  Mintlayer Mainnet
+                </span>
+                <span class="chain-stat">Synced · Block #747,864</span>
+              </div>
+              <div class="progress-track"><div class="progress-fill"></div></div>
+            </div>
+
+            <div class="chain-card">
+              <div class="chain-row">
+                <span class="chain-name">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.5 8h4a2 2 0 0 1 0 4h-4h4.5a2 2 0 0 1 0 4H9.5M11 6v2m2-2v2m-2 8v2m2-2v2"/></svg>
+                  Bitcoin Core 25.2 + BDK
+                </span>
+                <span class="chain-stat">Pruned · 55 GB</span>
+              </div>
+              <div class="progress-track"><div class="progress-fill"></div></div>
+            </div>
+
+            <div class="mini-grid">
+              <div class="mini-box">
+                <div class="mini-kicker">PoS Staking</div>
+                <div class="mini-val">Active in Tray</div>
+                <div class="mini-sub">Pool &amp; Delegations Ready</div>
+              </div>
+              <div class="mini-box">
+                <div class="mini-kicker">Vault Auth</div>
+                <div class="mini-val">Passkey + TOTP</div>
+                <div class="mini-sub">Step-Up Signing On</div>
+              </div>
+            </div>
+
+            <div class="service-toggles">
+              <div class="toggle-row">
+                <span>Local Mintlayer Core v1.5.1 Daemons</span>
+                <span class="toggle-pill">● RUNNING</span>
+              </div>
+              <div class="toggle-row">
+                <span>Embedded PostgreSQL 19 DEX Indexer</span>
+                <span class="toggle-pill">● ON</span>
+              </div>
+              <div class="toggle-row">
+                <span>Local Bitcoin Node (Pruned / Full 1-Click)</span>
+                <span class="toggle-pill">● ON</span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
-
     </section>
 
+    <!-- ── 4-Tab Download Matrix (#installation) ──────────────────────────── -->
     <section class="installation" id="installation" aria-labelledby="install-title">
       <div class="frame">
         <div class="install-header">
           <div>
-            <p class="eyebrow">Get started</p>
-            <h2 id="install-title">Choose how to install</h2>
-            <p id="platform-status" role="status">Expand a method to see the instructions.</p>
+            <p class="section-eyebrow">Downloads · v1.0.0-rc9</p>
+            <h2 id="install-title">Choose your platform</h2>
+            <p id="platform-status" role="status">Select an operating system to view native installers and verification commands.</p>
           </div>
+
           <div class="platform-picker" id="platform-picker" hidden>
-            <p id="platform-label">Which computer will run Nexus?</p>
-            <div class="platform-buttons" role="group" aria-labelledby="platform-label">
-              <button type="button" data-platform="windows" aria-pressed="false" aria-controls="install-methods">Windows</button>
-              <button type="button" data-platform="linux" aria-pressed="false" aria-controls="install-methods">Linux</button>
-              <button type="button" data-platform="macos" aria-pressed="false" aria-controls="install-methods">macOS</button>
+            <div class="platform-buttons" role="group" aria-label="Operating system">
+              <button type="button" data-platform="windows" aria-pressed="false" aria-controls="os-panels">
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><path d="M1 2.4L7.2 1.5v5.8H1V2.4zm7.1-1L15 0.5v6.8H8.1V1.4zM1 8.4h6.2v5.8L1 13.3V8.4zm7.1 0H15v6.9l-6.9-1V8.4z"/></svg>
+                <span>Windows</span>
+              </button>
+              <button type="button" data-platform="macos" aria-pressed="false" aria-controls="os-panels">
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="currentColor"><path d="M11.6 8.5c0-1.7 1.4-2.5 1.5-2.6-.8-1.2-2.1-1.3-2.5-1.4-1.1-.1-2.1.6-2.6.6-.6 0-1.4-.6-2.3-.6-1.2 0-2.3.7-2.9 1.7-1.2 2.1-.3 5.3.9 7 .6.8 1.3 1.8 2.2 1.7.9 0 1.2-.6 2.3-.6s1.4.6 2.3.6c1 0 1.6-.8 2.2-1.7.7-1 1-2 1-2-.1 0-2.1-.8-2.1-2.7zM9.9 3.4c.5-.6.8-1.4.7-2.2-.7 0-1.6.5-2.1 1.1-.4.5-.8 1.4-.7 2.2.8.1 1.6-.4 2.1-1.1z"/></svg>
+                <span>macOS</span>
+              </button>
+              <button type="button" data-platform="linux" aria-pressed="false" aria-controls="os-panels">
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2.5" width="12" height="8.5" rx="1.8"/><path d="M5.5 13.5h5M8 11v2.5"/></svg>
+                <span>Linux Desktop</span>
+              </button>
+              <button type="button" data-platform="linux-server" aria-pressed="false" aria-controls="os-panels">
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2.5" width="12" height="4.5" rx="1.2"/><rect x="2" y="9" width="12" height="4.5" rx="1.2"/><circle cx="4.5" cy="4.75" r=".7" fill="currentColor"/><circle cx="4.5" cy="11.25" r=".7" fill="currentColor"/></svg>
+                <span>Linux Server</span>
+              </button>
             </div>
           </div>
         </div>
 
-        <div class="methods" id="install-methods">
-          <details class="install-method" id="method-exe" name="nexus-install" data-method-os="windows">
+        <div class="os-panels" id="os-panels">
+          <!-- 1. Windows Native Desktop -->
+          <section class="os-card" id="panel-windows" data-os-panel="windows" aria-labelledby="win-panel-title">
             <!-- BEGIN windows-download -->
-            <summary><span><span class="method-title">Install on Windows</span><span class="method-caption">Native desktop installer for Windows 10/11 x64 · No Docker required</span></span></summary>
-            <div class="method-body">
-              <aside>The verified Windows x64 desktop installer link activates here automatically once QA approves the release SHA-256.</aside>
-              <p>Mintlayer Nexus on Windows runs as a self-contained native desktop application (local Mintlayer full node, wallet daemon, optional embedded PostgreSQL indexer, and optional Bitcoin Core node) with zero Docker or WSL requirement.</p>
-              <div class="download-meta"><span class="release-label">Windows x64 Desktop</span><a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/SHA256SUMS">SHA-256 checksums</a></div>
+            <div class="os-card-head">
+              <div>
+                <h3 id="win-panel-title">Mintlayer Nexus for Windows</h3>
+                <p class="os-card-sub">Self-contained native Windows 10/11 (x64) desktop app. No Docker or WSL required.</p>
+              </div>
+              <div class="badge-row">
+                <span class="trust-pill">v1.0.0-rc9 · Prerelease</span>
+                <span class="neutral-pill">Windows 10 / 11 x64</span>
+              </div>
+            </div>
+
+            <div class="dl-grid-2">
+              <a class="dl-tile is-primary" data-package="windows-exe" data-format="Windows x64 Installer (.exe)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-1.0.0-rc9-windows-x64-setup.exe">
+                <div class="dl-tile-top">
+                  <div>
+                    <strong>Windows Installer (Recommended)</strong>
+                    <small>NSIS setup wizard with Start Menu shortcut, system tray node, and in-place upgrades.</small>
+                  </div>
+                  <span class="dl-ext">.exe</span>
+                </div>
+                <div class="dl-action">
+                  <span>Download x64 Setup</span>
+                  <span class="suggested-tag" data-recommended hidden>Suggested</span>
+                </div>
+              </a>
+
+              <a class="dl-tile" data-package="windows-portable" data-format="Windows x64 Portable (.zip)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-1.0.0-rc9-windows-x64-portable.zip">
+                <div class="dl-tile-top">
+                  <div>
+                    <strong>Windows Portable Archive</strong>
+                    <small>No installation needed — extract anywhere and launch <code>Mintlayer Nexus.exe</code>.</small>
+                  </div>
+                  <span class="dl-ext">.zip</span>
+                </div>
+                <div class="dl-action">
+                  <span>Download Portable ZIP</span>
+                  <span class="suggested-tag" data-recommended hidden>Suggested</span>
+                </div>
+              </a>
+            </div>
+
+            <div class="verify-bar">
+              <div class="verify-bar-code">
+                <span class="verify-label">Verify SHA-256</span>
+                <code id="win-hash-cmd">Get-FileHash .\Mintlayer-Nexus-1.0.0-rc9-windows-x64-setup.exe -Algorithm SHA256</code>
+              </div>
+              <div style="display:flex;align-items:center;gap:12px;">
+                <button type="button" class="copy-btn" data-copy="win-hash-cmd" data-status="win-hash-status" hidden>Copy</button>
+                <span id="win-hash-status" class="command-status" role="status"></span>
+                <a class="checksum-link" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/SHA256SUMS">SHA256SUMS ↗</a>
+              </div>
             </div>
             <!-- END windows-download -->
-          </details>
+          </section>
 
-          <details class="install-method" id="method-terminal" name="nexus-install" data-method-os="linux" open>
-            <summary><span><span class="method-title">Install Linux Server with one command</span><span class="method-caption" id="terminal-caption">Run the interactive Docker server setup from your Linux terminal</span></span></summary>
-            <div class="method-body">
-              <div data-os-panel="linux">
-                <h3>Linux terminal (Server / VPS / 24-7 Staking)</h3>
-                <p><a href="/linux.sh">Review the script</a>, then run this in Bash or Zsh. You’ll need Python 3. If Docker is missing, setup can install it on supported Linux distributions after asking you.</p>
-                <div class="command">
-                  <code id="linux-command">bash &lt;(curl -fsSL https://get.mintlayer.org/linux.sh)</code>
-                  <button type="button" data-copy="linux-command" data-status="linux-status" hidden aria-label="Copy Linux install command">Copy</button>
-                </div>
-                <p id="linux-status" class="command-status" role="status"></p>
-                <p>Prefer to run it later? <a href="/linux.sh" download="mintlayer-install.sh">Download the script</a>, review it, then run <code>bash ./mintlayer-install.sh</code>.</p>
+          <!-- 2. macOS Native Desktop -->
+          <section class="os-card" id="panel-macos" data-os-panel="macos" aria-labelledby="mac-panel-title">
+            <div class="os-card-head">
+              <div>
+                <h3 id="mac-panel-title">Mintlayer Nexus for macOS</h3>
+                <p class="os-card-sub">Native macOS 13+ application bundling Mintlayer Core, embedded PostgreSQL, and Bitcoin Core. No Docker required.</p>
+              </div>
+              <div class="badge-row">
+                <span class="trust-pill">✓ Developer ID Signed &amp; Apple Notarized</span>
+                <span class="neutral-pill">v1.0.0-rc9</span>
               </div>
             </div>
-          </details>
 
-          <details class="install-method" id="method-package" name="nexus-install" data-method-os="linux macos">
-            <summary><span><span class="method-title" id="package-title">Download a package or installer</span><span class="method-caption" id="package-caption">Native macOS DMG · Debian/Ubuntu · Fedora/RHEL · Arch/Omarchy · Portable Linux</span></span></summary>
-            <div class="method-body">
-              <section id="linux-packages" data-os-panel="linux" aria-labelledby="linux-packages-title">
-                <h3 id="linux-packages-title">Linux packages</h3>
-                <div class="download-meta"><span class="release-label">v1.0.0-rc6 · Prerelease</span><a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/SHA256SUMS">SHA-256 checksums</a></div>
-                <div class="package-links">
-                  <a data-package="deb" data-format="Debian / Ubuntu (.deb)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus_1.0.0.rc6_all.deb"><strong>Debian / Ubuntu</strong><small>.deb</small><span data-recommended hidden>Suggested</span></a>
-                  <a data-package="rpm" data-format="Fedora / RHEL (.rpm)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus-1.0.0.rc6-1.noarch.rpm"><strong>Fedora / RHEL</strong><small>.rpm</small><span data-recommended hidden>Suggested</span></a>
-                  <a data-package="arch" data-format="Arch / Omarchy (.pkg.tar.zst)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus-1.0.0rc6-1-any.pkg.tar.zst"><strong>Arch / Omarchy</strong><small>.pkg.tar.zst</small><span data-recommended hidden>Suggested</span></a>
-                  <a data-package="portable" data-format="Portable Linux (.tar.gz)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc6/mintlayer-nexus-1.0.0-rc6-linux.tar.gz"><strong>Portable Linux</strong><small>.tar.gz</small><span data-recommended hidden>Suggested</span></a>
+            <div class="dl-grid-2">
+              <a class="dl-tile is-primary" data-package="macos-arm64" data-format="macOS Apple Silicon (.dmg)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-1.0.0-rc9-macos-arm64.dmg">
+                <div class="dl-tile-top">
+                  <div>
+                    <strong>macOS — Apple Silicon (M1–M4)</strong>
+                    <small>Native ARM64 build signed by RBB SRL and notarized by Apple Gatekeeper.</small>
+                  </div>
+                  <span class="dl-ext">.dmg</span>
                 </div>
-                <p>Verify your download against <code>SHA256SUMS</code>. Native Desktop GUI packages (<code>Mintlayer-Nexus-Desktop-*.deb/.rpm/.AppImage</code>) run standalone without Docker; headless Linux Server packages run <code>mintlayer-nexus setup</code>.</p>
-              </section>
-              <section data-os-panel="macos" aria-labelledby="mac-package-title">
-                <h3 id="mac-package-title">Native macOS Desktop App (.dmg)</h3>
-                <p>Mintlayer Nexus runs natively on macOS 13+ (Apple silicon and Intel) with an embedded full node, wallet daemon, optional PostgreSQL indexer, and optional Bitcoin Core node — no Docker required.</p>
-                <div class="package-links">
-                  <a data-package="macos-arm64" data-format="macOS Apple silicon (.dmg)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc8/Mintlayer-Nexus-1.0.0-rc8-macos-arm64.dmg"><strong>Apple silicon (M1–M4)</strong><small>.dmg</small><span data-recommended hidden>Suggested</span></a>
-                  <a data-package="macos-x64" data-format="macOS Intel (.dmg)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc8/Mintlayer-Nexus-1.0.0-rc8-macos-x64.dmg"><strong>Intel Mac</strong><small>.dmg</small><span data-recommended hidden>Suggested</span></a>
+                <div class="dl-action">
+                  <span>Download Apple Silicon DMG</span>
+                  <span class="suggested-tag" data-recommended hidden>Suggested</span>
                 </div>
-                <p>Verify the <code>.dmg</code> with <code>shasum -a 256</code> against the release <code>SHA256SUMS</code>, then open it and drag <strong>Mintlayer Nexus</strong> to Applications.</p>
-              </section>
+              </a>
+
+              <a class="dl-tile" data-package="macos-x64" data-format="macOS Intel (.dmg)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-1.0.0-rc9-macos-x64.dmg">
+                <div class="dl-tile-top">
+                  <div>
+                    <strong>macOS — Intel (x86_64)</strong>
+                    <small>For Intel-based MacBook Pro, iMac, and Mac mini models running macOS 13+.</small>
+                  </div>
+                  <span class="dl-ext">.dmg</span>
+                </div>
+                <div class="dl-action">
+                  <span>Download Intel DMG</span>
+                  <span class="suggested-tag" data-recommended hidden>Suggested</span>
+                </div>
+              </a>
             </div>
-          </details>
 
-          <details class="install-method" id="method-agent" name="nexus-install" data-method-os="any">
-            <summary><span><span class="method-title">Install with an agent</span><span class="method-caption">Have your coding agent check prerequisites and propose the setup</span></span></summary>
-            <div class="method-body">
-              <p>Paste this into your coding agent. It should explain the steps and wait for your approval. Enter passwords and authenticator details yourself.</p>
-              <blockquote id="agent-request">Help me install Mintlayer Nexus. Read https://get.mintlayer.org/agent-prompt.txt, explain the prerequisites and proposed steps for my target machine, and wait for my approval before running commands.</blockquote>
-              <div class="agent-actions">
-                <button type="button" data-copy="agent-request" data-status="agent-copy-status" hidden>Copy agent request</button>
-                <a href="/agent-prompt.txt">Read the agent guide</a>
+            <div class="verify-bar">
+              <div class="verify-bar-code">
+                <span class="verify-label">Verify SHA-256</span>
+                <code id="mac-hash-cmd">shasum -a 256 ~/Downloads/Mintlayer-Nexus-1.0.0-rc9-macos-*.dmg</code>
               </div>
-              <p class="command-status" id="agent-copy-status" role="status"></p>
+              <div style="display:flex;align-items:center;gap:12px;">
+                <button type="button" class="copy-btn" data-copy="mac-hash-cmd" data-status="mac-hash-status" hidden>Copy</button>
+                <span id="mac-hash-status" class="command-status" role="status"></span>
+                <a class="checksum-link" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/SHA256SUMS">SHA256SUMS ↗</a>
+              </div>
             </div>
-          </details>
+          </section>
+
+          <!-- 3. Linux Desktop (Native Tauri GUI) -->
+          <section class="os-card" id="linux-packages" data-os-panel="linux" aria-labelledby="linux-desktop-title">
+            <div class="os-card-head">
+              <div>
+                <h3 id="linux-desktop-title">Mintlayer Nexus for Linux Desktop</h3>
+                <p class="os-card-sub">Standalone native Linux GUI app with system-tray node supervisor and embedded PostgreSQL. No Docker required.</p>
+              </div>
+              <div class="badge-row">
+                <span class="trust-pill">v1.0.0-rc9 · Native Desktop</span>
+                <span class="neutral-pill">x86_64 &amp; ARM64</span>
+              </div>
+            </div>
+
+            <div class="dl-grid-4">
+              <a class="dl-tile" data-package="deb" data-format="Debian / Ubuntu (.deb)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-Desktop-1.0.0-rc9-linux-x64.deb">
+                <div class="dl-tile-top">
+                  <div>
+                    <strong>Debian / Ubuntu</strong>
+                    <small>Ubuntu 22.04+, Debian 12+, Mint, Pop!_OS (x64)</small>
+                  </div>
+                  <span class="dl-ext">.deb</span>
+                </div>
+                <div class="dl-action">
+                  <span>Download .deb</span>
+                  <span class="suggested-tag" data-recommended hidden>Suggested</span>
+                </div>
+              </a>
+
+              <a class="dl-tile" data-package="rpm" data-format="Fedora / RHEL (.rpm)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-Desktop-1.0.0-rc9-linux-x64.rpm">
+                <div class="dl-tile-top">
+                  <div>
+                    <strong>Fedora / RHEL</strong>
+                    <small>Fedora, Rocky, AlmaLinux, openSUSE (x64)</small>
+                  </div>
+                  <span class="dl-ext">.rpm</span>
+                </div>
+                <div class="dl-action">
+                  <span>Download .rpm</span>
+                  <span class="suggested-tag" data-recommended hidden>Suggested</span>
+                </div>
+              </a>
+
+              <a class="dl-tile" data-package="appimage" data-format="Universal Linux (.AppImage)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-Desktop-1.0.0-rc9-linux-x64.AppImage">
+                <div class="dl-tile-top">
+                  <div>
+                    <strong>AppImage / Arch</strong>
+                    <small>Single-file executable for Arch, Omarchy &amp; any distro</small>
+                  </div>
+                  <span class="dl-ext">.AppImage</span>
+                </div>
+                <div class="dl-action">
+                  <span>Download AppImage</span>
+                  <span class="suggested-tag" data-recommended hidden>Suggested</span>
+                </div>
+              </a>
+
+              <a class="dl-tile" data-package="portable" data-format="Portable Linux (.tar.gz)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-Desktop-1.0.0-rc9-linux-x64-portable.tar.gz">
+                <div class="dl-tile-top">
+                  <div>
+                    <strong>Portable Linux</strong>
+                    <small>Self-contained x64 tarball with all sidecars</small>
+                  </div>
+                  <span class="dl-ext">.tar.gz</span>
+                </div>
+                <div class="dl-action">
+                  <span>Download .tar.gz</span>
+                  <span class="suggested-tag" data-recommended hidden>Suggested</span>
+                </div>
+              </a>
+            </div>
+
+            <div class="arch-alt-links">
+              <span>Linux ARM64 Desktop builds:</span>
+              <a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-Desktop-1.0.0-rc9-linux-arm64.deb">ARM64 .deb</a>
+              <span aria-hidden="true">·</span>
+              <a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-Desktop-1.0.0-rc9-linux-arm64.rpm">ARM64 .rpm</a>
+              <span aria-hidden="true">·</span>
+              <a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/Mintlayer-Nexus-Desktop-1.0.0-rc9-linux-arm64-portable.tar.gz">ARM64 Portable .tar.gz</a>
+              <span aria-hidden="true">·</span>
+              <a href="#panel-linux-server" data-jump-platform="linux-server">Running a headless VPS or 24/7 staker? Switch to Linux Server →</a>
+            </div>
+
+            <div class="verify-bar">
+              <div class="verify-bar-code">
+                <span class="verify-label">Verify SHA-256</span>
+                <code id="lin-hash-cmd">sha256sum Mintlayer-Nexus-Desktop-1.0.0-rc9-*</code>
+              </div>
+              <div style="display:flex;align-items:center;gap:12px;">
+                <button type="button" class="copy-btn" data-copy="lin-hash-cmd" data-status="lin-hash-status" hidden>Copy</button>
+                <span id="lin-hash-status" class="command-status" role="status"></span>
+                <a class="checksum-link" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/SHA256SUMS">SHA256SUMS ↗</a>
+              </div>
+            </div>
+          </section>
+
+          <!-- 4. Linux Server (Headless Docker Compose Stack) -->
+          <section class="os-card" id="panel-linux-server" data-os-panel="linux-server" aria-labelledby="linux-server-title">
+            <div class="os-card-head">
+              <div>
+                <h3 id="linux-server-title">Linux Server, VPS &amp; 24/7 Homelab (Docker Compose)</h3>
+                <p class="os-card-sub">Interactive headless setup for dedicated staking servers (x86_64 &amp; ARM64), with guided Tailscale, Caddy LAN HTTPS, and Watchtower updates.</p>
+              </div>
+              <div class="badge-row">
+                <span class="trust-pill">Multi-Arch amd64 + arm64</span>
+                <span class="neutral-pill">v1.0.0-rc9</span>
+              </div>
+            </div>
+
+            <div class="terminal-box">
+              <code id="linux-command">bash &lt;(curl -fsSL https://get.mintlayer.org/linux.sh)</code>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <button type="button" class="copy-btn" data-copy="linux-command" data-status="linux-status" hidden aria-label="Copy Linux server install command">Copy command</button>
+                <span id="linux-status" class="command-status" role="status"></span>
+              </div>
+            </div>
+            <div class="arch-alt-links">
+              <span>Requires Linux Docker Engine &amp; Python 3.</span>
+              <a href="/linux.sh">Review linux.sh source</a>
+              <span aria-hidden="true">·</span>
+              <a href="/linux.sh" download="mintlayer-install.sh">Download script</a>
+              <span aria-hidden="true">·</span>
+              <a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/mintlayer-gui.tar.gz">Compose bundle (mintlayer-gui.tar.gz)</a>
+            </div>
+
+            <p class="server-subhead">Or install the headless <code>mintlayer-nexus</code> server CLI package:</p>
+            <div class="dl-grid-4">
+              <a class="dl-tile" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/mintlayer-nexus_1.0.0.rc9_all.deb">
+                <div class="dl-tile-top">
+                  <div><strong>Server CLI — Debian / Ubuntu</strong><small>Runs <code>mintlayer-nexus setup</code></small></div>
+                  <span class="dl-ext">.deb</span>
+                </div>
+                <div class="dl-action"><span>Server .deb</span></div>
+              </a>
+              <a class="dl-tile" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/mintlayer-nexus-1.0.0.rc9-1.noarch.rpm">
+                <div class="dl-tile-top">
+                  <div><strong>Server CLI — Fedora / RHEL</strong><small>Runs <code>mintlayer-nexus setup</code></small></div>
+                  <span class="dl-ext">.rpm</span>
+                </div>
+                <div class="dl-action"><span>Server .rpm</span></div>
+              </a>
+              <a class="dl-tile" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/mintlayer-nexus-1.0.0rc9-1-any.pkg.tar.zst">
+                <div class="dl-tile-top">
+                  <div><strong>Server CLI — Arch Linux</strong><small>Pacman package</small></div>
+                  <span class="dl-ext">.pkg.tar.zst</span>
+                </div>
+                <div class="dl-action"><span>Server Arch pkg</span></div>
+              </a>
+              <a class="dl-tile" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc9/mintlayer-nexus-1.0.0-rc9-linux.tar.gz">
+                <div class="dl-tile-top">
+                  <div><strong>Server CLI — Portable</strong><small>Tarball for any Linux host</small></div>
+                  <span class="dl-ext">-linux.tar.gz</span>
+                </div>
+                <div class="dl-action"><span>Server .tar.gz</span></div>
+              </a>
+            </div>
+          </section>
+        </div>
+
+        <!-- AI Coding Agent Drawer -->
+        <details class="agent-drawer" id="method-agent">
+          <summary>
+            <span>Install with an AI coding agent (Claude Code, Cursor, Codex, Antigravity)</span>
+          </summary>
+          <div class="agent-drawer-body">
+            <p>Paste this prompt into your agent. It inspects your OS and disk space, proposes the native Desktop installer or Linux Docker Server stack, and waits for your approval before running commands.</p>
+            <blockquote id="agent-request">Help me install Mintlayer Nexus. Read https://get.mintlayer.org/agent-prompt.txt, explain the prerequisites and proposed steps for my target machine, and wait for my approval before running commands.</blockquote>
+            <div class="agent-actions">
+              <button type="button" class="copy-btn" data-copy="agent-request" data-status="agent-copy-status" hidden>Copy agent prompt</button>
+              <a href="/agent-prompt.txt">Read agent-prompt.txt</a>
+              <span class="command-status" id="agent-copy-status" role="status"></span>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- ── Bento Feature Section (#features) ──────────────────────────────── -->
+    <section class="features" id="features" aria-labelledby="features-title">
+      <div class="frame">
+        <div class="section-head">
+          <p class="section-eyebrow">Architecture &amp; Capabilities</p>
+          <h2 id="features-title">Everything runs on your own hardware</h2>
+          <p>Whether you run the native Tauri desktop app on your laptop or the Docker Compose stack on a Linux server, every key, RPC call, and database stays under your control.</p>
+        </div>
+
+        <!-- Top 3 Hero Pillars -->
+        <div class="pillars-grid">
+          <article class="pillar-card">
+            <div class="icon-box" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L3 7v10l9 5 9-5V7l-9-5z"/><path d="M12 22V12M3 7l9 5 9-5"/></svg>
+            </div>
+            <h3>Dual-Chain Validating Node</h3>
+            <p>Validates Mintlayer mainnet or testnet locally via <code>mintlayer-core</code> v1.5.1, plus an optional local Bitcoin Core 25.2 node &amp; BDK wallet derived from the same recovery seed — 1-click switchable between ~55 GB pruned and full archival.</p>
+          </article>
+
+          <article class="pillar-card">
+            <div class="icon-box" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+            </div>
+            <h3>Passkeys &amp; Step-Up 2FA</h3>
+            <p>Sign in with a PBKDF2-SHA512 password + mandatory TOTP 2FA or WebAuthn hardware security keys. Every sensitive action — sends, staking, bridge intents, token controls, and seed reveal — requires a fresh single-use authenticator code.</p>
+          </article>
+
+          <article class="pillar-card">
+            <div class="icon-box" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+            </div>
+            <h3>Native PoS Staking &amp; Pools</h3>
+            <p>Create or decommission staking pools, set custom margin and pledge parameters, manage delegations, consolidate UTXOs, and produce blocks quietly from your desktop system tray or a 24/7 headless Linux server.</p>
+          </article>
+        </div>
+
+        <!-- Secondary 6 Capabilities -->
+        <div class="capabilities-grid">
+          <article class="cap-card">
+            <div class="cap-top">
+              <span class="cap-title">
+                <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/></svg>
+                Order-Book DEX &amp; NFTs
+              </span>
+              <span class="cap-tag">Embedded Indexer</span>
+            </div>
+            <p>Turn on the embedded offline PostgreSQL 19 indexer with one switch to trade on Mintlayer’s native order-book DEX and built-in NFT marketplace.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="cap-top">
+              <span class="cap-title">
+                <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 10l5-5 5 5M17 14l-5 5-5-5"/></svg>
+                Ethereum Bridge
+              </span>
+              <span class="cap-tag">Mainnet</span>
+            </div>
+            <p>Sign 2FA-gated Mintlayer-to-Ethereum bridge intents natively, or hand off Ethereum-to-Mintlayer deposits to your browser’s MetaMask extension in one click.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="cap-top">
+              <span class="cap-title">
+                <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M7 12h10"/></svg>
+                MLS-01 Tokens &amp; IPFS
+              </span>
+              <span class="cap-tag">Asset Studio</span>
+            </div>
+            <p>Issue fixed, lockable, or unlimited tokens and NFTs with Pinata, Filebase, or local Kubo IPFS pinning, plus mint, burn, freeze, and authority controls.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="cap-top">
+              <span class="cap-title">
+                <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                Tailscale &amp; LAN HTTPS
+              </span>
+              <span class="cap-tag">Linux Server</span>
+            </div>
+            <p>Access your Linux server node from any phone or laptop over private Tailscale HTTPS or local-network TLS without opening public ports or SSH tunnels.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="cap-top">
+              <span class="cap-title">
+                <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                Private Telegram Bot
+              </span>
+              <span class="cap-tag">Optional</span>
+            </div>
+            <p>Bind your own bot to a single authorized chat ID for block-found alerts, incoming tx notifications, QR receive addresses, and 2FA-gated staking toggles.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="cap-top">
+              <span class="cap-title">
+                <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/></svg>
+                MCP Server &amp; Plugins
+              </span>
+              <span class="cap-tag">AI Ready</span>
+            </div>
+            <p>Connect desktop AI assistants through the built-in stdio MCP server with read/actions/spend tiers, ML send caps, and hard blocks on private key access.</p>
+          </article>
         </div>
       </div>
     </section>
 
-    <div class="frame">
-    <section class="features" aria-labelledby="features-title">
-      <div class="features-head">
-        <h2 id="features-title">Everything on your own machine</h2>
-        <p class="features-lede">One Docker Compose stack with local keys, server-side RPC proxying, and optional services you can toggle on from Settings.</p>
-      </div>
-      <div class="feature-grid">
-        <article>
-          <div class="feature-meta"><span class="feature-kicker">Core</span></div>
-          <h3>Mintlayer and Bitcoin wallets</h3>
-          <p>Run a full Mintlayer node and headless wallet on mainnet or testnet with live sync, UTXO consolidation, and Bech32m typo checks. Enable the optional Bitcoin profile for your own Bitcoin Core node (pruned or full) and a local BDK wallet that can derive from the same seed across both chains.</p>
-        </article>
-        <article>
-          <div class="feature-meta"><span class="feature-kicker">Security</span></div>
-          <h3>Passkeys, 2FA and step-up signing</h3>
-          <p>Sign in with a PBKDF2-SHA512 password and mandatory TOTP 2FA, or register WebAuthn passkeys and hardware security keys. Every sensitive action (sends, bridge intents, staking, token controls, seed reveal, and plugin installs) requires a fresh single-use authenticator code. Wallet RPC credentials never reach the browser.</p>
-        </article>
-        <article>
-          <div class="feature-meta"><span class="feature-kicker">Remote access</span><span class="feature-tag">Optional profile</span></div>
-          <h3>Tailscale and LAN HTTPS</h3>
-          <p>Open Nexus on this computer, on your local network, or over Tailscale. LAN setup gives you an HTTPS link at the server’s local IP and a certificate to trust once on your device. Tailscale setup walks you through browser approval and gives you a private HTTPS link. Neither needs an SSH tunnel.</p>
-        </article>
-        <article>
-          <div class="feature-meta"><span class="feature-kicker">Staking</span></div>
-          <h3>Pools and delegation</h3>
-          <p>Start and stop staking from the dashboard, create or decommission staking pools with custom pledge, margin, and cost per block, track blocks produced by your pools, and manage delegations without touching the CLI.</p>
-        </article>
-        <article>
-          <div class="feature-meta"><span class="feature-kicker">DEX &amp; NFTs</span><span class="feature-tag">Optional indexer</span></div>
-          <h3>On-chain order-book trading</h3>
-          <p>Enable the optional PostgreSQL indexer to trade on Mintlayer’s native order-book DEX with aggregated depth, favourite pairs, and order management, or list, buy, and cancel NFTs in the built-in marketplace.</p>
-        </article>
-        <article>
-          <div class="feature-meta"><span class="feature-kicker">Bridge</span><span class="feature-tag">Mainnet</span></div>
-          <h3>Mintlayer and Ethereum</h3>
-          <p>Move supported tokens both ways between Ethereum and Mintlayer. Connect MetaMask for Ethereum-to-Mintlayer deposits, or sign 2FA-gated intent transactions back to Ethereum with live fee estimates, step-by-step confirmation tracking, and transfer history.</p>
-        </article>
-        <article>
-          <div class="feature-meta"><span class="feature-kicker">Assets</span><span class="feature-tag">Optional indexer</span></div>
-          <h3>Tokens, NFTs and IPFS</h3>
-          <p>Issue fungible tokens (fixed, lockable, or unlimited supply) and mint NFTs with direct Filebase or Pinata IPFS uploads. Mint, burn, lock supply, freeze, transfer authority, inspect holder statistics, and verify token IDs behind 2FA.</p>
-        </article>
-        <article>
-          <div class="feature-meta"><span class="feature-kicker">Telegram</span></div>
-          <h3>Bot alerts and remote control</h3>
-          <p>Bind a private Telegram bot to a single authorised chat ID. Get alerts for incoming funds, confirmed transactions, staking blocks found, sync lag, node downtime, and large sends. Run <code>/balance</code>, <code>/sync</code>, or <code>/address</code> with QR codes, and toggle staking with single-use 2FA codes that auto-delete from chat.</p>
-        </article>
-        <article>
-          <div class="feature-meta"><span class="feature-kicker">AI &amp; Plugins</span></div>
-          <h3>MCP server and extensions</h3>
-          <p>Connect Claude Desktop or Cursor through the built-in stdio MCP server with three live permission tiers (read, actions, spend), optional per-transaction ML send caps, and hard blocks on seed or key access. Extend the UI with server-side <code>.tgz</code> plugins and in-UI updates with rollback.</p>
-        </article>
+    <!-- ── Storage Requirements & Software Privacy (#requirements / #privacy) ─ -->
+    <section class="specs-section" id="requirements" aria-labelledby="specs-title">
+      <div class="frame">
+        <h2 id="specs-title" style="font-size:1.45rem;letter-spacing:-0.025em;margin-bottom:16px;">System requirements &amp; privacy</h2>
+        <div class="specs-grid">
+          <div class="spec-card">
+            <h3>
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+              Disk &amp; Network Storage
+            </h3>
+            <p>Allow <strong>~50 GB</strong> free SSD space for Mintlayer Mainnet (or <strong>~5 GB</strong> for Testnet). The optional Bitcoin Core node uses <strong>~55 GB</strong> in default pruned mode or <strong>~700 GB</strong> in full archival mode.</p>
+          </div>
+
+          <div class="spec-card">
+            <h3>
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+              Supported Platforms
+            </h3>
+            <p><strong>Desktop:</strong> Windows 10/11 (x64), macOS 13 Ventura or newer (Apple Silicon &amp; Intel), and Linux x64 / ARM64.<br><strong>Server:</strong> Linux x64 or ARM64 with Docker Engine &amp; Compose v2.</p>
+          </div>
+
+          <div class="spec-card" id="privacy">
+            <h3>
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l7 3v6c0 5-3.2 9.2-7 11-3.8-1.8-7-6-7-11V5l7-3z"/></svg>
+              Zero-Telemetry Privacy
+            </h3>
+            <p>Mintlayer Nexus collects zero telemetry or analytics. Keys, passwords, and RPC stay on <code>127.0.0.1</code>; daemons connect directly to P2P blockchain peers, and external lookups (GitHub release checks, explorer icons, bridge, Telegram/IPFS) run only when used. <a href="https://www.mintlayer.org/privacy">Privacy Policy ↗</a></p>
+          </div>
+        </div>
       </div>
     </section>
-    <section class="setup-notes" aria-labelledby="setup-notes-title">
-      <h2 id="setup-notes-title">Before you start</h2>
-      <div class="next-steps">
-        <div><h3>Allow room for the node</h3><p>Plan for roughly 50 GB free for Mintlayer mainnet or 5 GB for testnet, plus room for growth. The optional Bitcoin node takes 15–25 GB in pruned mode or roughly 700 GB for a full node.</p></div>
-        <div><h3>Follow the local wizard</h3><p>Choose testnet to try Nexus without real funds. Set a password and enrol your authenticator app, then open the address printed by setup (normally <code>http://localhost:4321/setup</code> on that machine).</p></div>
-        <div><h3>Already running Nexus?</h3><p>Back up your deployment and follow the <a href="https://github.com/mintlayer/mintlayer-nexus/releases">release notes</a>. Don’t run new setup over an existing instance.</p></div>
-      </div>
-      <details>
-        <summary>Docker services and network ports</summary>
-        <p>In the default local setup, the web interface listens only on <code>127.0.0.1:4321</code>. The node RPC port (<code>3030</code>) and wallet RPC port (<code>3034</code>) are internal to Docker. Do not publish them.</p>
-        <p>From the installation directory, <code>docker compose ps</code> shows the node daemon, wallet daemon, and web interface. Optional profiles add the PostgreSQL indexer, Bitcoin Core with BDK wallet, Caddy LAN HTTPS, Tailscale private access, and Watchtower updates. Source-checkout deployments can also manage Bitcoin and the indexer from Settings. See the <a href="https://github.com/mintlayer/mintlayer-nexus#readme">Nexus README</a> for networking and upgrade options.</p>
-      </details>
-    </section>
-    </div>
   </main>
-  </div>
 
   <footer>
-    <div class="site-bar frame">
-      <p>Mintlayer Nexus</p>
-      <nav aria-label="More about Mintlayer">
-        <a href="https://www.mintlayer.org">Mintlayer</a>
+    <div class="footer-bar frame">
+      <p>Mintlayer Nexus · Open-Source Full Node &amp; Wallet</p>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://www.mintlayer.org">Mintlayer.org</a>
         <a href="https://docs.mintlayer.org">Documentation</a>
-        <a href="https://github.com/mintlayer/mintlayer-nexus">Source code</a>
+        <a href="https://explorer.mintlayer.org">Block Explorer</a>
+        <a href="https://www.mintlayer.org/privacy">Privacy Policy</a>
+        <a href="https://github.com/mintlayer/mintlayer-nexus/releases">Releases</a>
       </nav>
     </div>
   </footer>
 
-  <script src="/downloads.js?v=2" defer></script>
+  <script src="/downloads.js?v=3" defer></script>
   <script>
     if (navigator.clipboard?.writeText) {
       for (const button of document.querySelectorAll('[data-copy]')) {
@@ -640,881 +1591,16 @@
           const status = document.getElementById(button.dataset.status);
           try {
             await navigator.clipboard.writeText(source.textContent.trim());
-            status.textContent = 'Copied.';
+            if (status) {
+              status.textContent = 'Copied';
+              setTimeout(() => { if (status.textContent === 'Copied') status.textContent = ''; }, 2200);
+            }
           } catch {
-            status.textContent = 'Clipboard unavailable. Select and copy the text instead.';
+            if (status) status.textContent = 'Select and copy text manually.';
           }
         });
       }
     }
-
-    (function initGenesisSingularity() {
-      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-      const finePointer = window.matchMedia('(pointer: fine)');
-      const stage = document.getElementById('page-stage');
-      const hero = document.getElementById('hero');
-      const backdrop = document.getElementById('genesis-backdrop');
-      const bgCanvas = document.getElementById('genesis-backdrop-canvas');
-      const topologyStage = document.getElementById('topology-stage');
-      const fxCanvas = document.getElementById('genesis-fx-canvas');
-      const coreEl = document.getElementById('topology-core');
-      const replayBtn = document.getElementById('genesis-replay');
-      if (!stage || !hero || !backdrop || !bgCanvas || !topologyStage || !fxCanvas || !coreEl) return;
-
-      const bgCtx = bgCanvas.getContext('2d', { alpha: true });
-      const fxCtx = fxCanvas.getContext('2d', { alpha: true });
-      if (!bgCtx || !fxCtx) return;
-
-      const SVG_W = 460;
-      const SVG_H = 172;
-      const CORE_X = 230;
-      const CORE_Y = 69;
-      const NODE_X = 74;
-      const BROWSER_X = 386;
-      const LEFT_START = 196;
-      const LEFT_END = 101;
-      const RIGHT_START = 264;
-      const RIGHT_END = 359;
-      const IGNITION_T = 0.95;
-
-      const PALETTE = [
-        [55, 219, 140],   // mint
-        [105, 238, 150],  // mint-light
-        [46, 232, 213],   // electric cyan-teal
-        [16, 185, 129],   // emerald
-      ];
-
-      let rafId = 0;
-      let running = false;
-      let heroVisible = true;
-      let seqStart = 0;
-      let pausedAt = 0;
-      let lastNow = 0;
-      let bgW = 1;
-      let bgH = 1;
-      let fxW = 1;
-      let fxH = 1;
-      let dpr = 1;
-      let bgCenter = { x: 260, y: 360 };
-      let pointer = { x: 0, y: 0, tx: 0, ty: 0, active: false, alpha: 0 };
-      let nextPulseAt = 2.6;
-      let pulseIndex = 0;
-
-      const state = {
-        bgFilaments: [],
-        fxFilaments: [],
-        bgInward: [],
-        fxInward: [],
-        sparks: [],
-        endpointSparks: [],
-        bgEmbers: [],
-        fxEmbers: [],
-        ambientPulses: [],
-      };
-
-      const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-      const smoothstep = (e0, e1, x) => {
-        const t = clamp((x - e0) / (e1 - e0), 0, 1);
-        return t * t * (3 - 2 * t);
-      };
-      const easeOutCubic = t => 1 - Math.pow(1 - t, 3);
-      const rgba = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a.toFixed(4)})`;
-
-      function buildScene() {
-        const span = Math.max(240, Math.min(540, bgW * 0.42));
-        state.bgFilaments = Array.from({ length: 22 }, (_, i) => {
-          const baseAngle = (i / 22) * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
-          return {
-            angle: baseAngle,
-            radius: span * (0.58 + Math.random() * 0.52),
-            eccX: 1.05 + Math.random() * 0.3,
-            eccY: 0.78 + Math.random() * 0.24,
-            twist: 1.15 + Math.random() * 0.75,
-            delay: (i % 5) * 0.026 + Math.random() * 0.04,
-            tail: 0.22 + Math.random() * 0.16,
-            width: 1.2 + Math.random() * 1.6,
-            color: PALETTE[i % PALETTE.length],
-            wobble: (Math.random() - 0.5) * 0.22,
-          };
-        });
-
-        state.fxFilaments = Array.from({ length: 14 }, (_, i) => ({
-          angle: (i / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.2,
-          radius: 105 + Math.random() * 125,
-          eccX: 1.25 + Math.random() * 0.25,
-          eccY: 0.65 + Math.random() * 0.2,
-          twist: 1.3 + Math.random() * 0.7,
-          delay: (i % 4) * 0.03 + Math.random() * 0.04,
-          tail: 0.26 + Math.random() * 0.15,
-          width: 1.0 + Math.random() * 1.1,
-          color: PALETTE[i % PALETTE.length],
-        }));
-
-        state.bgInward = Array.from({ length: 84 }, (_, i) => ({
-          angle: Math.random() * Math.PI * 2,
-          radius: span * (0.28 + Math.random() * 0.9),
-          eccX: 1.18,
-          eccY: 0.86,
-          twist: 0.9 + Math.random() * 1.4,
-          delay: Math.random() * 0.14,
-          size: 0.9 + Math.random() * 1.8,
-          color: PALETTE[i % PALETTE.length],
-        }));
-
-        state.fxInward = Array.from({ length: 34 }, (_, i) => ({
-          angle: Math.random() * Math.PI * 2,
-          radius: 56 + Math.random() * 165,
-          eccX: 1.35,
-          eccY: 0.72,
-          twist: 1.1 + Math.random() * 1.2,
-          delay: Math.random() * 0.12,
-          size: 0.8 + Math.random() * 1.4,
-          color: PALETTE[i % PALETTE.length],
-        }));
-
-        state.sparks = Array.from({ length: 30 }, (_, i) => {
-          const angle = (i / 30) * Math.PI * 2 + (Math.random() - 0.5) * 0.18;
-          return {
-            angle,
-            speed: 55 + Math.random() * 120,
-            size: 1.0 + Math.random() * 1.6,
-            life: 0.45 + Math.random() * 0.42,
-            color: i % 3 === 0 ? [224, 255, 242] : PALETTE[i % PALETTE.length],
-          };
-        });
-
-        state.endpointSparks = [];
-        for (const cx of [NODE_X, BROWSER_X]) {
-          for (let i = 0; i < 10; i++) {
-            const angle = (i / 10) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
-            state.endpointSparks.push({
-              cx,
-              cy: CORE_Y,
-              angle,
-              speed: 26 + Math.random() * 44,
-              size: 0.9 + Math.random() * 1.1,
-              life: 0.34 + Math.random() * 0.26,
-              color: i % 2 === 0 ? [216, 255, 238] : [55, 219, 140],
-            });
-          }
-        }
-
-        state.bgEmbers = Array.from({ length: 36 }, (_, i) => ({
-          x: Math.random() * bgW,
-          y: Math.random() * bgH,
-          vx: (Math.random() - 0.5) * 6,
-          vy: -(4 + Math.random() * 10),
-          size: 0.8 + Math.random() * 1.6,
-          phase: Math.random() * Math.PI * 2,
-          twinkle: 1.2 + Math.random() * 1.8,
-          color: PALETTE[i % PALETTE.length],
-        }));
-
-        state.fxEmbers = Array.from({ length: 16 }, (_, i) => ({
-          x: 16 + Math.random() * (SVG_W - 32),
-          y: 12 + Math.random() * (SVG_H - 24),
-          vx: (Math.random() - 0.5) * 5,
-          vy: -(3 + Math.random() * 6),
-          size: 0.7 + Math.random() * 1.1,
-          phase: Math.random() * Math.PI * 2,
-          twinkle: 1.4 + Math.random() * 1.8,
-          color: PALETTE[i % PALETTE.length],
-        }));
-
-        state.ambientPulses = [];
-        nextPulseAt = 2.55;
-        pulseIndex = 0;
-      }
-
-      function measure() {
-        dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const bdRect = backdrop.getBoundingClientRect();
-        const fxRect = topologyStage.getBoundingClientRect();
-
-        bgW = Math.max(1, Math.round(bdRect.width));
-        bgH = Math.max(1, Math.round(bdRect.height));
-        fxW = Math.max(1, Math.round(fxRect.width));
-        fxH = Math.max(1, Math.round(fxRect.height));
-
-        if (bgCanvas.width !== Math.round(bgW * dpr) || bgCanvas.height !== Math.round(bgH * dpr)) {
-          bgCanvas.width = Math.round(bgW * dpr);
-          bgCanvas.height = Math.round(bgH * dpr);
-        }
-        if (fxCanvas.width !== Math.round(fxW * dpr) || fxCanvas.height !== Math.round(fxH * dpr)) {
-          fxCanvas.width = Math.round(fxW * dpr);
-          fxCanvas.height = Math.round(fxH * dpr);
-        }
-
-        if (fxRect.width > 0 && fxRect.height > 0) {
-          bgCenter.x = (fxRect.left - bdRect.left) + fxRect.width * (CORE_X / SVG_W);
-          bgCenter.y = (fxRect.top - bdRect.top) + fxRect.height * (CORE_Y / SVG_H);
-        }
-      }
-
-      function drawSpiralFilament(ctx, cx, cy, f, elapsed, maxT) {
-        const localT = (elapsed - f.delay) / (maxT - f.delay);
-        if (localT <= 0 || localT >= 1.06) return;
-        const headU = clamp(localT, 0, 1);
-        const tailU = clamp(headU - f.tail, 0, 1);
-        const steps = 12;
-        const pts = [];
-        for (let s = 0; s <= steps; s++) {
-          const u = tailU + ((headU - tailU) * s) / steps;
-          const accel = Math.pow(u, 2.25);
-          const r = f.radius * (1 - accel);
-          const theta = f.angle + f.twist * accel + (f.wobble || 0) * Math.sin(u * Math.PI);
-          pts.push([cx + Math.cos(theta) * r * f.eccX, cy + Math.sin(theta) * r * f.eccY, u]);
-        }
-        if (pts.length < 2) return;
-
-        const fadeIn = smoothstep(0, 0.16, headU);
-        const collapseFade = localT > 1 ? 1 - (localT - 1) / 0.06 : 1;
-        const alpha = fadeIn * collapseFade * (0.28 + 0.65 * Math.pow(headU, 1.4));
-
-        const tailPt = pts[0];
-        const headPt = pts[pts.length - 1];
-        const grad = ctx.createLinearGradient(tailPt[0], tailPt[1], headPt[0], headPt[1]);
-        grad.addColorStop(0, rgba(f.color, 0));
-        grad.addColorStop(0.55, rgba(f.color, alpha * 0.55));
-        grad.addColorStop(0.9, rgba([186, 255, 226], alpha * 0.92));
-        grad.addColorStop(1, rgba([240, 255, 248], alpha));
-
-        ctx.beginPath();
-        ctx.moveTo(pts[0][0], pts[0][1]);
-        for (let s = 1; s < pts.length; s++) ctx.lineTo(pts[s][0], pts[s][1]);
-        ctx.strokeStyle = grad;
-        ctx.lineCap = 'round';
-        ctx.lineWidth = f.width * 2.6;
-        ctx.globalAlpha = 0.42;
-        ctx.stroke();
-
-        ctx.lineWidth = f.width * 0.9;
-        ctx.globalAlpha = 1;
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(headPt[0], headPt[1], f.width * 1.1, 0, Math.PI * 2);
-        ctx.fillStyle = rgba([232, 255, 245], alpha * 0.95);
-        ctx.fill();
-      }
-
-      function drawInwardParticles(ctx, cx, cy, list, elapsed, maxT) {
-        for (let i = 0; i < list.length; i++) {
-          const p = list[i];
-          const u = (elapsed - p.delay) / (maxT - p.delay);
-          if (u <= 0 || u >= 1) continue;
-          const accel = Math.pow(u, 2.35);
-          const prevU = Math.max(0, u - 0.045);
-          const prevAccel = Math.pow(prevU, 2.35);
-
-          const r = p.radius * (1 - accel);
-          const th = p.angle + p.twist * accel;
-          const x = cx + Math.cos(th) * r * p.eccX;
-          const y = cy + Math.sin(th) * r * p.eccY;
-
-          const pr = p.radius * (1 - prevAccel);
-          const pth = p.angle + p.twist * prevAccel;
-          const px = cx + Math.cos(pth) * pr * p.eccX;
-          const py = cy + Math.sin(pth) * pr * p.eccY;
-
-          const alpha = smoothstep(0, 0.2, u) * (0.25 + 0.75 * u) * (1 - smoothstep(0.95, 1, u) * 0.35);
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(x, y);
-          ctx.strokeStyle = rgba(p.color, alpha * 0.75);
-          ctx.lineWidth = p.size;
-          ctx.lineCap = 'round';
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.arc(x, y, p.size * 0.65, 0, Math.PI * 2);
-          ctx.fillStyle = rgba([224, 255, 242], alpha);
-          ctx.fill();
-        }
-      }
-
-      function drawShockwave(ctx, cx, cy, u, maxR, primary) {
-        if (u <= 0 || u >= 1) return;
-        const ease = 1 - Math.pow(1 - u, primary ? 3.1 : 2.6);
-        const r = 14 + (maxR - 14) * ease;
-        const env = smoothstep(0, 0.06, u) * Math.pow(1 - u, primary ? 1.55 : 1.75);
-
-        const trailW = (primary ? 24 : 18) * (1 - 0.45 * u);
-        const g = ctx.createRadialGradient(cx, cy, Math.max(0, r - trailW), cx, cy, r + 4);
-        if (primary) {
-          g.addColorStop(0, 'rgba(55,219,140,0)');
-          g.addColorStop(0.62, `rgba(46,232,213,${(env * 0.22).toFixed(4)})`);
-          g.addColorStop(0.9, `rgba(105,238,150,${(env * 0.52).toFixed(4)})`);
-          g.addColorStop(0.97, `rgba(232,255,244,${(env * 0.85).toFixed(4)})`);
-          g.addColorStop(1, 'rgba(232,255,244,0)');
-        } else {
-          g.addColorStop(0, 'rgba(46,232,213,0)');
-          g.addColorStop(0.65, `rgba(46,232,213,${(env * 0.16).toFixed(4)})`);
-          g.addColorStop(0.92, `rgba(105,238,150,${(env * 0.34).toFixed(4)})`);
-          g.addColorStop(1, 'rgba(105,238,150,0)');
-        }
-        ctx.beginPath();
-        ctx.arc(cx, cy, r + 4, 0, Math.PI * 2);
-        ctx.fillStyle = g;
-        ctx.fill();
-
-        if (primary) {
-          ctx.beginPath();
-          ctx.arc(cx, cy, r, 0, Math.PI * 2);
-          ctx.strokeStyle = `rgba(236,255,246,${(env * 0.92).toFixed(4)})`;
-          ctx.lineWidth = Math.max(0.8, 2.1 * (1 - 0.55 * u));
-          ctx.stroke();
-        }
-      }
-
-      function drawAnamorphicFlare(ctx, cx, cy, e, maxHalfW, intensity, withGhosts) {
-        if (e < 0 || e > 0.95) return;
-        const flare = e < 0.04 ? e / 0.04 : Math.exp(-(e - 0.04) * 3.9);
-        const alpha = flare * intensity;
-        if (alpha < 0.004) return;
-        const halfW = maxHalfW * (0.22 + 0.78 * easeOutCubic(clamp(e / 0.22, 0, 1)));
-
-        // Broad atmospheric emerald-cyan wing
-        const g1 = ctx.createLinearGradient(cx - halfW, cy, cx + halfW, cy);
-        g1.addColorStop(0, 'rgba(46,232,213,0)');
-        g1.addColorStop(0.28, `rgba(46,232,213,${(alpha * 0.22).toFixed(4)})`);
-        g1.addColorStop(0.46, `rgba(105,238,150,${(alpha * 0.55).toFixed(4)})`);
-        g1.addColorStop(0.5, `rgba(240,255,248,${(alpha * 0.85).toFixed(4)})`);
-        g1.addColorStop(0.54, `rgba(105,238,150,${(alpha * 0.55).toFixed(4)})`);
-        g1.addColorStop(0.72, `rgba(46,232,213,${(alpha * 0.22).toFixed(4)})`);
-        g1.addColorStop(1, 'rgba(46,232,213,0)');
-        ctx.fillStyle = g1;
-        ctx.fillRect(cx - halfW, cy - 11, halfW * 2, 22);
-
-        // Crisp mid-core beam
-        const midW = halfW * 0.86;
-        const g2 = ctx.createLinearGradient(cx - midW, cy, cx + midW, cy);
-        g2.addColorStop(0, 'rgba(105,238,150,0)');
-        g2.addColorStop(0.35, `rgba(105,238,150,${(alpha * 0.45).toFixed(4)})`);
-        g2.addColorStop(0.5, `rgba(255,255,255,${(alpha * 0.98).toFixed(4)})`);
-        g2.addColorStop(0.65, `rgba(105,238,150,${(alpha * 0.45).toFixed(4)})`);
-        g2.addColorStop(1, 'rgba(105,238,150,0)');
-        ctx.fillStyle = g2;
-        ctx.fillRect(cx - midW, cy - 2.6, midW * 2, 5.2);
-
-        // Razor-sharp optical filament
-        const g3 = ctx.createLinearGradient(cx - halfW * 0.95, cy, cx + halfW * 0.95, cy);
-        g3.addColorStop(0, 'rgba(255,255,255,0)');
-        g3.addColorStop(0.42, `rgba(216,255,238,${(alpha * 0.72).toFixed(4)})`);
-        g3.addColorStop(0.5, `rgba(255,255,255,${alpha.toFixed(4)})`);
-        g3.addColorStop(0.58, `rgba(216,255,238,${(alpha * 0.72).toFixed(4)})`);
-        g3.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = g3;
-        ctx.fillRect(cx - halfW * 0.95, cy - 0.85, halfW * 1.9, 1.7);
-
-        if (withGhosts) {
-          // Subtle vertical cross-glint
-          const vh = 48 * (0.4 + 0.6 * flare);
-          const gv = ctx.createLinearGradient(cx, cy - vh, cx, cy + vh);
-          gv.addColorStop(0, 'rgba(105,238,150,0)');
-          gv.addColorStop(0.5, `rgba(235,255,246,${(alpha * 0.55).toFixed(4)})`);
-          gv.addColorStop(1, 'rgba(105,238,150,0)');
-          ctx.fillStyle = gv;
-          ctx.fillRect(cx - 1.1, cy - vh, 2.2, vh * 2);
-
-          // Symmetrical optical lens ghosts
-          for (const [ratio, gr, ga] of [[0.34, 14, 0.24], [0.62, 9, 0.16]]) {
-            for (const dir of [-1, 1]) {
-              const gx = cx + dir * halfW * ratio;
-              const gg = ctx.createRadialGradient(gx, cy, 0, gx, cy, gr);
-              gg.addColorStop(0, `rgba(180,255,235,${(alpha * ga).toFixed(4)})`);
-              gg.addColorStop(0.5, `rgba(46,232,213,${(alpha * ga * 0.45).toFixed(4)})`);
-              gg.addColorStop(1, 'rgba(46,232,213,0)');
-              ctx.beginPath();
-              ctx.arc(gx, cy, gr, 0, Math.PI * 2);
-              ctx.fillStyle = gg;
-              ctx.fill();
-            }
-          }
-        }
-      }
-
-      function drawConduitPulse(ctx, x0, x1, y, u, power) {
-        if (u <= 0 || u >= 1) return;
-        const x = x0 + (x1 - x0) * u;
-        const dir = x1 > x0 ? 1 : -1;
-        const tailLen = 42 * power;
-        const tx = x - dir * Math.min(Math.abs(x - x0), tailLen);
-        const env = smoothstep(0, 0.08, u) * (1 - smoothstep(0.88, 1, u) * 0.35);
-
-        const g = ctx.createLinearGradient(tx, y, x, y);
-        g.addColorStop(0, 'rgba(55,219,140,0)');
-        g.addColorStop(0.6, `rgba(55,219,140,${(0.55 * env * power).toFixed(4)})`);
-        g.addColorStop(0.92, `rgba(180,255,224,${(0.9 * env * power).toFixed(4)})`);
-        g.addColorStop(1, `rgba(255,255,255,${(env * power).toFixed(4)})`);
-
-        ctx.beginPath();
-        ctx.moveTo(tx, y);
-        ctx.lineTo(x, y);
-        ctx.strokeStyle = g;
-        ctx.lineCap = 'round';
-        ctx.lineWidth = 5.5 * power;
-        ctx.globalAlpha = 0.45;
-        ctx.stroke();
-
-        ctx.lineWidth = 2.0 * power;
-        ctx.globalAlpha = 1;
-        ctx.stroke();
-
-        const halo = ctx.createRadialGradient(x, y, 0, x, y, 13 * power);
-        halo.addColorStop(0, `rgba(255,255,255,${(0.95 * env * power).toFixed(4)})`);
-        halo.addColorStop(0.38, `rgba(105,238,150,${(0.55 * env * power).toFixed(4)})`);
-        halo.addColorStop(1, 'rgba(55,219,140,0)');
-        ctx.beginPath();
-        ctx.arc(x, y, 13 * power, 0, Math.PI * 2);
-        ctx.fillStyle = halo;
-        ctx.fill();
-      }
-
-      function drawArrivalBurst(ctx, x, y, e, power) {
-        if (e < 0 || e > 0.55) return;
-        const u = e / 0.55;
-        const ease = easeOutCubic(u);
-        const env = Math.pow(1 - u, 1.6) * power;
-        const r = 10 + 34 * ease;
-
-        // Crisp radial ring
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(195,255,228,${(env * 0.85).toFixed(4)})`;
-        ctx.lineWidth = Math.max(0.7, 1.8 * (1 - 0.5 * u));
-        ctx.stroke();
-
-        // Soft impact flash
-        const fg = ctx.createRadialGradient(x, y, 0, x, y, 28 * power);
-        fg.addColorStop(0, `rgba(240,255,248,${(env * 0.72).toFixed(4)})`);
-        fg.addColorStop(0.45, `rgba(55,219,140,${(env * 0.32).toFixed(4)})`);
-        fg.addColorStop(1, 'rgba(55,219,140,0)');
-        ctx.beginPath();
-        ctx.arc(x, y, 28 * power, 0, Math.PI * 2);
-        ctx.fillStyle = fg;
-        ctx.fill();
-
-        // Subtle horizontal micro-glint
-        const hw = 30 * power * (0.4 + 0.6 * ease);
-        const hg = ctx.createLinearGradient(x - hw, y, x + hw, y);
-        hg.addColorStop(0, 'rgba(105,238,150,0)');
-        hg.addColorStop(0.5, `rgba(235,255,245,${(env * 0.65).toFixed(4)})`);
-        hg.addColorStop(1, 'rgba(105,238,150,0)');
-        ctx.fillStyle = hg;
-        ctx.fillRect(x - hw, y - 0.8, hw * 2, 1.6);
-      }
-
-      function stepEmbers(list, dt, w, h) {
-        for (let i = 0; i < list.length; i++) {
-          const m = list[i];
-          m.x += (m.vx + Math.sin(m.phase + lastNow * 0.0007) * 3) * dt;
-          m.y += m.vy * dt;
-          if (m.y < -12) { m.y = h + 12; m.x = Math.random() * w; }
-          if (m.x < -12) m.x = w + 12;
-          if (m.x > w + 12) m.x = -12;
-        }
-      }
-
-      function renderBackdrop(t, dt) {
-        bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        bgCtx.clearRect(0, 0, bgW, bgH);
-        bgCtx.globalCompositeOperation = 'lighter';
-
-        const px = pointer.x * 8 * pointer.alpha;
-        const py = pointer.y * 6 * pointer.alpha;
-        const cx = bgCenter.x + px;
-        const cy = bgCenter.y + py;
-
-        // Act 1: Wide-field gravitational convergence (0.0s -> 0.95s)
-        if (t < IGNITION_T + 0.08) {
-          const p1 = clamp(t / IGNITION_T, 0, 1);
-          const pullR = 165 * (1 - Math.pow(p1, 1.7) * 0.82);
-          const pullA = 0.05 + 0.24 * Math.pow(p1, 1.8);
-          const pg = bgCtx.createRadialGradient(cx, cy, 0, cx, cy, pullR);
-          pg.addColorStop(0, `rgba(190,255,230,${(pullA * 0.85).toFixed(4)})`);
-          pg.addColorStop(0.4, `rgba(55,219,140,${(pullA * 0.5).toFixed(4)})`);
-          pg.addColorStop(1, 'rgba(16,185,129,0)');
-          bgCtx.beginPath();
-          bgCtx.arc(cx, cy, pullR, 0, Math.PI * 2);
-          bgCtx.fillStyle = pg;
-          bgCtx.fill();
-
-          for (let i = 0; i < state.bgFilaments.length; i++) {
-            drawSpiralFilament(bgCtx, cx, cy, state.bgFilaments[i], t, IGNITION_T);
-          }
-          drawInwardParticles(bgCtx, cx, cy, state.bgInward, t, IGNITION_T);
-        }
-
-        // Act 2: Volumetric birth bloom, wide anamorphic streak & dual shockwaves
-        const e = t - IGNITION_T;
-        if (e >= 0) {
-          if (e < 1.15) {
-            const flash = e < 0.045 ? e / 0.045 : Math.exp(-(e - 0.045) * 4.4);
-            const bloomR = 120 + 310 * (1 - Math.exp(-e * 4.8));
-            const bg = bgCtx.createRadialGradient(cx, cy, 0, cx, cy, bloomR);
-            bg.addColorStop(0, `rgba(238,255,248,${(flash * 0.48).toFixed(4)})`);
-            bg.addColorStop(0.24, `rgba(105,238,150,${(flash * 0.3).toFixed(4)})`);
-            bg.addColorStop(0.55, `rgba(46,232,213,${(flash * 0.12).toFixed(4)})`);
-            bg.addColorStop(1, 'rgba(16,185,129,0)');
-            bgCtx.beginPath();
-            bgCtx.arc(cx, cy, bloomR, 0, Math.PI * 2);
-            bgCtx.fillStyle = bg;
-            bgCtx.fill();
-          }
-
-          drawAnamorphicFlare(bgCtx, cx, cy, e, Math.min(580, bgW * 0.48), 0.52, false);
-
-          const maxShock = Math.min(540, Math.max(bgW * 0.42, 300));
-          drawShockwave(bgCtx, cx, cy, e / 0.98, maxShock, true);
-          drawShockwave(bgCtx, cx, cy, (e - 0.11) / 1.08, maxShock * 0.84, false);
-        }
-
-        // Act 3: Living ambient nebula halo + drifting micro-embers + subtle pointer glow
-        const idle = smoothstep(1.25, 2.05, t);
-        if (idle > 0.001) {
-          const breath = 0.5 + 0.5 * Math.sin((t - 1.5) * 1.4);
-          const nebR = 175 + breath * 36;
-          const nebA = idle * (0.085 + breath * 0.045);
-          const ng = bgCtx.createRadialGradient(cx, cy, 0, cx, cy, nebR);
-          ng.addColorStop(0, `rgba(55,219,140,${nebA.toFixed(4)})`);
-          ng.addColorStop(0.48, `rgba(25,158,133,${(nebA * 0.46).toFixed(4)})`);
-          ng.addColorStop(1, 'rgba(16,185,129,0)');
-          bgCtx.beginPath();
-          bgCtx.arc(cx, cy, nebR, 0, Math.PI * 2);
-          bgCtx.fillStyle = ng;
-          bgCtx.fill();
-
-          stepEmbers(state.bgEmbers, dt, bgW, bgH);
-          for (let i = 0; i < state.bgEmbers.length; i++) {
-            const m = state.bgEmbers[i];
-            const tw = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * m.twinkle + m.phase));
-            const a = idle * tw * 0.48;
-            bgCtx.beginPath();
-            bgCtx.arc(m.x, m.y, m.size, 0, Math.PI * 2);
-            bgCtx.fillStyle = rgba(m.color, a);
-            bgCtx.fill();
-          }
-
-          if (pointer.alpha > 0.01) {
-            const mx = pointer.tx;
-            const my = pointer.ty;
-            const pg = bgCtx.createRadialGradient(mx, my, 0, mx, my, 165);
-            pg.addColorStop(0, `rgba(55,219,140,${(0.065 * idle * pointer.alpha).toFixed(4)})`);
-            pg.addColorStop(0.55, `rgba(46,232,213,${(0.025 * idle * pointer.alpha).toFixed(4)})`);
-            pg.addColorStop(1, 'rgba(46,232,213,0)');
-            bgCtx.beginPath();
-            bgCtx.arc(mx, my, 165, 0, Math.PI * 2);
-            bgCtx.fillStyle = pg;
-            bgCtx.fill();
-          }
-        }
-      }
-
-      function renderTopologyFx(t, dt) {
-        fxCtx.setTransform((fxW / SVG_W) * dpr, 0, 0, (fxH / SVG_H) * dpr, 0, 0);
-        fxCtx.clearRect(0, 0, SVG_W, SVG_H);
-        fxCtx.globalCompositeOperation = 'lighter';
-
-        // Act 1: Singularity compression inside the topology card
-        if (t < IGNITION_T + 0.08) {
-          const p1 = clamp(t / IGNITION_T, 0, 1);
-          for (let i = 0; i < state.fxFilaments.length; i++) {
-            drawSpiralFilament(fxCtx, CORE_X, CORE_Y, state.fxFilaments[i], t, IGNITION_T);
-          }
-          drawInwardParticles(fxCtx, CORE_X, CORE_Y, state.fxInward, t, IGNITION_T);
-
-          // Contracting gravitational ring & intensifying singularity pinpoint
-          const collapse = Math.pow(p1, 2.0);
-          const ringR = 46 * (1 - collapse * 0.88);
-          fxCtx.beginPath();
-          fxCtx.arc(CORE_X, CORE_Y, Math.max(3, ringR), 0, Math.PI * 2);
-          fxCtx.strokeStyle = `rgba(180,255,226,${(0.18 + 0.65 * collapse).toFixed(4)})`;
-          fxCtx.lineWidth = 1.2 + collapse * 1.1;
-          fxCtx.stroke();
-
-          const coreR = 10 + 26 * (1 - collapse * 0.55);
-          const cg = fxCtx.createRadialGradient(CORE_X, CORE_Y, 0, CORE_X, CORE_Y, coreR);
-          cg.addColorStop(0, `rgba(255,255,255,${(0.2 + 0.8 * collapse).toFixed(4)})`);
-          cg.addColorStop(0.4, `rgba(105,238,150,${(0.15 + 0.55 * collapse).toFixed(4)})`);
-          cg.addColorStop(1, 'rgba(55,219,140,0)');
-          fxCtx.beginPath();
-          fxCtx.arc(CORE_X, CORE_Y, coreR, 0, Math.PI * 2);
-          fxCtx.fillStyle = cg;
-          fxCtx.fill();
-
-          if (p1 > 0.55) {
-            const glint = (p1 - 0.55) / 0.45;
-            const gw = 10 + glint * 34;
-            const gh = 6 + glint * 18;
-            const gH = fxCtx.createLinearGradient(CORE_X - gw, CORE_Y, CORE_X + gw, CORE_Y);
-            gH.addColorStop(0, 'rgba(255,255,255,0)');
-            gH.addColorStop(0.5, `rgba(245,255,250,${(glint * 0.9).toFixed(4)})`);
-            gH.addColorStop(1, 'rgba(255,255,255,0)');
-            fxCtx.fillStyle = gH;
-            fxCtx.fillRect(CORE_X - gw, CORE_Y - 0.8, gw * 2, 1.6);
-
-            const gV = fxCtx.createLinearGradient(CORE_X, CORE_Y - gh, CORE_X, CORE_Y + gh);
-            gV.addColorStop(0, 'rgba(255,255,255,0)');
-            gV.addColorStop(0.5, `rgba(210,255,235,${(glint * 0.65).toFixed(4)})`);
-            gV.addColorStop(1, 'rgba(255,255,255,0)');
-            fxCtx.fillStyle = gV;
-            fxCtx.fillRect(CORE_X - 0.8, CORE_Y - gh, 1.6, gh * 2);
-          }
-        }
-
-        // Act 2: Ignition Flash, Anamorphic Flare, Shockwaves, Crystallization Sparks, Conduit Bolts & Endpoint Bursts
-        const e = t - IGNITION_T;
-        if (e >= 0) {
-          if (e < 0.82) {
-            const flash = e < 0.035 ? e / 0.035 : Math.exp(-(e - 0.035) * 5.6);
-            const r = 18 + 115 * (1 - Math.exp(-e * 6.5));
-            const fg = fxCtx.createRadialGradient(CORE_X, CORE_Y, 0, CORE_X, CORE_Y, r);
-            fg.addColorStop(0, `rgba(255,255,255,${(flash * 0.98).toFixed(4)})`);
-            fg.addColorStop(0.28, `rgba(182,255,224,${(flash * 0.72).toFixed(4)})`);
-            fg.addColorStop(0.62, `rgba(55,219,140,${(flash * 0.3).toFixed(4)})`);
-            fg.addColorStop(1, 'rgba(55,219,140,0)');
-            fxCtx.beginPath();
-            fxCtx.arc(CORE_X, CORE_Y, r, 0, Math.PI * 2);
-            fxCtx.fillStyle = fg;
-            fxCtx.fill();
-          }
-
-          drawAnamorphicFlare(fxCtx, CORE_X, CORE_Y, e, 232, 1.0, true);
-          drawShockwave(fxCtx, CORE_X, CORE_Y, e / 0.85, 270, true);
-          drawShockwave(fxCtx, CORE_X, CORE_Y, (e - 0.1) / 0.95, 225, false);
-
-          // Crystallization sparks scattering from the Mintlayer mark
-          if (e < 0.95) {
-            for (let i = 0; i < state.sparks.length; i++) {
-              const s = state.sparks[i];
-              if (e > s.life) continue;
-              const u = e / s.life;
-              const dist = s.speed * (1 - Math.exp(-e * 4.4)) * 0.45;
-              const x = CORE_X + Math.cos(s.angle) * dist;
-              const y = CORE_Y + Math.sin(s.angle) * dist * 0.78;
-              const a = Math.pow(1 - u, 1.5);
-              fxCtx.beginPath();
-              fxCtx.arc(x, y, s.size * (1 - 0.45 * u), 0, Math.PI * 2);
-              fxCtx.fillStyle = rgba(s.color, a * 0.95);
-              fxCtx.fill();
-            }
-          }
-
-          // Twin high-energy conduit pulses firing outward to Node & Browser
-          const boltU = clamp((e - 0.07) / 0.34, 0, 1);
-          if (boltU > 0 && boltU < 1) {
-            const eased = 1 - Math.pow(1 - boltU, 2.2);
-            drawConduitPulse(fxCtx, LEFT_START, LEFT_END, CORE_Y, eased, 1.05);
-            drawConduitPulse(fxCtx, RIGHT_START, RIGHT_END, CORE_Y, eased, 1.05);
-          }
-
-          // Crisp arrival bursts at Node & Browser endpoints
-          const arriveE = e - 0.38;
-          if (arriveE >= 0 && arriveE < 0.65) {
-            drawArrivalBurst(fxCtx, NODE_X, CORE_Y, arriveE, 1.0);
-            drawArrivalBurst(fxCtx, BROWSER_X, CORE_Y, arriveE - 0.03, 1.0);
-            for (let i = 0; i < state.endpointSparks.length; i++) {
-              const s = state.endpointSparks[i];
-              const se = arriveE - (s.cx === BROWSER_X ? 0.03 : 0);
-              if (se <= 0 || se > s.life) continue;
-              const u = se / s.life;
-              const dist = s.speed * (1 - Math.exp(-se * 5.2)) * 0.55;
-              const x = s.cx + Math.cos(s.angle) * dist;
-              const y = s.cy + Math.sin(s.angle) * dist;
-              fxCtx.beginPath();
-              fxCtx.arc(x, y, s.size * (1 - 0.4 * u), 0, Math.PI * 2);
-              fxCtx.fillStyle = rgba(s.color, Math.pow(1 - u, 1.4));
-              fxCtx.fill();
-            }
-          }
-        }
-
-        // Act 3: Living ambient core breathing halo, micro-embers & periodic conduit pulses
-        const idle = smoothstep(1.35, 2.05, t);
-        if (idle > 0.001) {
-          const breath = 0.5 + 0.5 * Math.sin((t - 1.55) * 1.45);
-          const haloR = 54 + breath * 14;
-          const haloA = idle * (0.16 + breath * 0.11);
-          const hg = fxCtx.createRadialGradient(CORE_X, CORE_Y, 8, CORE_X, CORE_Y, haloR);
-          hg.addColorStop(0, `rgba(105,238,150,${(haloA * 0.85).toFixed(4)})`);
-          hg.addColorStop(0.55, `rgba(55,219,140,${(haloA * 0.35).toFixed(4)})`);
-          hg.addColorStop(1, 'rgba(55,219,140,0)');
-          fxCtx.beginPath();
-          fxCtx.arc(CORE_X, CORE_Y, haloR, 0, Math.PI * 2);
-          fxCtx.fillStyle = hg;
-          fxCtx.fill();
-
-          stepEmbers(state.fxEmbers, dt, SVG_W, SVG_H);
-          for (let i = 0; i < state.fxEmbers.length; i++) {
-            const m = state.fxEmbers[i];
-            const tw = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(t * m.twinkle + m.phase));
-            fxCtx.beginPath();
-            fxCtx.arc(m.x, m.y, m.size, 0, Math.PI * 2);
-            fxCtx.fillStyle = rgba(m.color, idle * tw * 0.44);
-            fxCtx.fill();
-          }
-
-          if (t >= nextPulseAt) {
-            const pattern = pulseIndex++ % 4;
-            if (pattern === 0) {
-              state.ambientPulses.push({ x0: LEFT_START, x1: LEFT_END, arrivalX: NODE_X, born: t, dur: 0.72 });
-            } else if (pattern === 1) {
-              state.ambientPulses.push({ x0: RIGHT_START, x1: RIGHT_END, arrivalX: BROWSER_X, born: t, dur: 0.72 });
-            } else if (pattern === 2) {
-              state.ambientPulses.push({ x0: LEFT_END, x1: LEFT_START, arrivalX: CORE_X, born: t, dur: 0.78 });
-            } else {
-              state.ambientPulses.push(
-                { x0: LEFT_START, x1: LEFT_END, arrivalX: NODE_X, born: t, dur: 0.68 },
-                { x0: RIGHT_START, x1: RIGHT_END, arrivalX: BROWSER_X, born: t, dur: 0.68 },
-              );
-            }
-            nextPulseAt = t + 2.4 + Math.random() * 1.4;
-          }
-
-          for (let i = state.ambientPulses.length - 1; i >= 0; i--) {
-            const p = state.ambientPulses[i];
-            const age = t - p.born;
-            if (age < p.dur) {
-              const u = 1 - Math.pow(1 - age / p.dur, 2);
-              drawConduitPulse(fxCtx, p.x0, p.x1, CORE_Y, u, 0.58 * idle);
-            } else if (age < p.dur + 0.42) {
-              drawArrivalBurst(fxCtx, p.arrivalX, CORE_Y, age - p.dur, 0.42 * idle);
-            } else {
-              state.ambientPulses.splice(i, 1);
-            }
-          }
-        }
-      }
-
-      function tick(now) {
-        if (!running) return;
-        const dt = lastNow ? Math.min(0.05, (now - lastNow) / 1000) : 0.016;
-        lastNow = now;
-        const t = (now - seqStart) / 1000;
-
-        pointer.alpha += ((pointer.active ? 1 : 0) - pointer.alpha) * Math.min(1, dt * 6);
-        pointer.x += ((pointer.tx / Math.max(1, bgW) - 0.5) * 2 - pointer.x) * Math.min(1, dt * 5);
-        pointer.y += ((pointer.ty / Math.max(1, bgH) - 0.5) * 2 - pointer.y) * Math.min(1, dt * 5);
-
-        renderBackdrop(t, dt);
-        renderTopologyFx(t, dt);
-        rafId = requestAnimationFrame(tick);
-      }
-
-      function startLoop() {
-        if (running || reducedMotion.matches || document.hidden || !heroVisible) return;
-        const now = performance.now();
-        if (pausedAt > 0) {
-          seqStart += now - pausedAt;
-          pausedAt = 0;
-        } else if (seqStart === 0) {
-          seqStart = now;
-        }
-        lastNow = now;
-        running = true;
-        rafId = requestAnimationFrame(tick);
-      }
-
-      function stopLoop() {
-        if (!running) return;
-        running = false;
-        pausedAt = performance.now();
-        if (rafId) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-      }
-
-      function clearCanvases() {
-        bgCtx.setTransform(1, 0, 0, 1, 0, 0);
-        bgCtx.clearRect(0, 0, bgCanvas.width, bgCanvas.height);
-        fxCtx.setTransform(1, 0, 0, 1, 0, 0);
-        fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
-      }
-
-      function replaySequence() {
-        if (reducedMotion.matches) return;
-        measure();
-        buildScene();
-        seqStart = performance.now();
-        pausedAt = 0;
-        lastNow = seqStart;
-
-        topologyStage.classList.add('is-resetting');
-        void topologyStage.offsetWidth;
-        topologyStage.classList.remove('is-resetting');
-
-        if (replayBtn) {
-          replayBtn.classList.remove('is-spinning');
-          void replayBtn.offsetWidth;
-          replayBtn.classList.add('is-spinning');
-          setTimeout(() => replayBtn.classList.remove('is-spinning'), 380);
-        }
-
-        if (!running) startLoop();
-      }
-
-      function syncMotionPreference() {
-        if (reducedMotion.matches) {
-          stopLoop();
-          clearCanvases();
-          topologyStage.classList.remove('is-interactive');
-          if (replayBtn) replayBtn.hidden = true;
-          return;
-        }
-        topologyStage.classList.add('is-interactive');
-        if (replayBtn) replayBtn.hidden = false;
-        measure();
-        if (!state.bgFilaments.length) buildScene();
-        startLoop();
-      }
-
-      if (replayBtn) replayBtn.addEventListener('click', replaySequence);
-      coreEl.addEventListener('click', replaySequence);
-
-      if (finePointer.matches) {
-        stage.addEventListener('pointermove', event => {
-          const rect = backdrop.getBoundingClientRect();
-          pointer.tx = event.clientX - rect.left;
-          pointer.ty = event.clientY - rect.top;
-          pointer.active = pointer.ty >= 0 && pointer.ty <= rect.height;
-        }, { passive: true });
-        stage.addEventListener('pointerleave', () => { pointer.active = false; }, { passive: true });
-      }
-
-      document.addEventListener('visibilitychange', () => {
-        if (document.hidden) stopLoop();
-        else startLoop();
-      });
-
-      if ('IntersectionObserver' in window) {
-        const io = new IntersectionObserver(entries => {
-          heroVisible = entries.some(entry => entry.isIntersecting);
-          if (heroVisible) startLoop();
-          else stopLoop();
-        }, { threshold: 0.01 });
-        io.observe(hero);
-      }
-
-      if ('ResizeObserver' in window) {
-        const ro = new ResizeObserver(() => measure());
-        ro.observe(backdrop);
-        ro.observe(topologyStage);
-      } else {
-        window.addEventListener('resize', measure, { passive: true });
-      }
-
-      if (document.fonts?.ready) {
-        document.fonts.ready.then(measure);
-      }
-
-      if (typeof reducedMotion.addEventListener === 'function') {
-        reducedMotion.addEventListener('change', syncMotionPreference);
-      }
-
-      syncMotionPreference();
-    })();
   </script>
 </body>
 </html>

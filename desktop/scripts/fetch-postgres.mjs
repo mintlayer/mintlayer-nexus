@@ -12,12 +12,14 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..', '..');
 const pgResDir = join(repoRoot, 'desktop', 'resources', 'postgres');
+const theseusCacheDir = join(homedir(), '.theseus', 'postgresql');
 const versionsManifest = JSON.parse(readFileSync(join(repoRoot, 'versions.json'), 'utf8'));
 
 function getArg(flag) {
@@ -27,6 +29,10 @@ function getArg(flag) {
 
 const targetTriple = getArg('--target') || process.env.TAURI_ENV_TARGET_TRIPLE || 'x86_64-pc-windows-msvc';
 const requestedVersion = getArg('--version') || process.env.POSTGRES_DIST_VERSION || versionsManifest.postgres || '';
+// On native CI builds (`--features bundled-postgres`), `postgresql_embedded`'s `build.rs` embeds the
+// archive directly into the signed Rust binary from `~/.theseus/postgresql/`. Staging there avoids
+// shipping a duplicate 45 MB `.tar.gz` inside `Contents/Resources/` (which Apple Notarization rejects).
+const theseusCacheOnly = process.argv.includes('--theseus-cache');
 
 async function fetchJson(url) {
   const headers = {
@@ -56,14 +62,26 @@ async function fetchBuffer(url) {
 async function main() {
   mkdirSync(pgResDir, { recursive: true });
 
-  // Clean out stale tarballs for other targets so we only bundle the target archive
-  for (const name of readdirSync(pgResDir)) {
-    if (name.endsWith('.tar.gz') && !name.includes(targetTriple)) {
-      unlinkSync(join(pgResDir, name));
+  if (theseusCacheOnly) {
+    // Ensure `desktop/resources/postgres/` holds only `.keep` (no duplicate `.tar.gz` resource)
+    for (const name of readdirSync(pgResDir)) {
+      if (name.endsWith('.tar.gz')) {
+        unlinkSync(join(pgResDir, name));
+      }
+    }
+    writeFileSync(join(pgResDir, '.keep'), '');
+    mkdirSync(theseusCacheDir, { recursive: true });
+  } else {
+    // Clean out stale tarballs for other targets so cross-builds bundle only the target archive
+    for (const name of readdirSync(pgResDir)) {
+      if (name.endsWith('.tar.gz') && !name.includes(targetTriple)) {
+        unlinkSync(join(pgResDir, name));
+      }
     }
   }
 
-  const existing = readdirSync(pgResDir).find((name) => {
+  const outDir = theseusCacheOnly ? theseusCacheDir : pgResDir;
+  const existing = readdirSync(outDir).find((name) => {
     if (!name.endsWith(`-${targetTriple}.tar.gz`) || !name.startsWith('postgresql-')) return false;
     if (requestedVersion) {
       return name === `postgresql-${requestedVersion.replace(/^v/, '')}-${targetTriple}.tar.gz`;
@@ -71,7 +89,7 @@ async function main() {
     return true;
   });
   if (existing) {
-    console.log(`[fetch-postgres] Already staged at ${join(pgResDir, existing)}`);
+    console.log(`[fetch-postgres] Already staged at ${join(outDir, existing)}`);
     return;
   }
 
@@ -83,7 +101,7 @@ async function main() {
   const rel = await fetchJson(releaseUrl);
   const version = String(rel.tag_name).replace(/^v/, '');
   const assetName = `postgresql-${version}-${targetTriple}.tar.gz`;
-  const destPath = join(pgResDir, assetName);
+  const destPath = join(outDir, assetName);
 
   if (existsSync(destPath)) {
     console.log(`[fetch-postgres] Already staged at ${destPath}`);

@@ -2307,7 +2307,7 @@ dependencies = [
 
 [[package]]
 name = "mintlayer-nexus-desktop"
-version = "1.0.0-rc8"
+version = "1.0.0-rc9"
 dependencies = [
  "anyhow",
  "flate2",

@@ -191,11 +191,7 @@ async function main() {
     if (spec.ext === 'tar.gz') {
       execFileSync('tar', ['-xzf', archivePath, '-C', tmp]);
     } else if (process.platform === 'win32') {
-      execFileSync('powershell', [
-        '-NoProfile',
-        '-Command',
-        `Expand-Archive -Path '${archivePath}' -DestinationPath '${tmp}' -Force`,
-      ]);
+      execFileSync('tar', ['-xf', archivePath, '-C', tmp]);
     } else {
       execFileSync('unzip', ['-q', archivePath, '-d', tmp]);
     }

@@ -27,6 +27,7 @@ import {
   mkdtempSync,
   openSync,
   closeSync,
+  readSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -77,7 +78,7 @@ function walkServerJs(dir, out = []) {
   return out;
 }
 
-function assertNoSymlinks(dir) {
+function assertNoSymlinksOrNativeBinaries(dir) {
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);
     const st = lstatSync(full);
@@ -85,7 +86,32 @@ function assertNoSymlinks(dir) {
       throw new Error(`Forbidden symlink found in staged app bundle: ${full}`);
     }
     if (st.isDirectory()) {
-      assertNoSymlinks(full);
+      assertNoSymlinksOrNativeBinaries(full);
+      continue;
+    }
+    if (/\.(?:node|dylib|so|dll|exe)$/i.test(name)) {
+      throw new Error(`Forbidden native binary addon found in pure-JS/WASM app bundle: ${full}`);
+    }
+    if (st.size >= 4) {
+      const fd = openSync(full, 'r');
+      const magic = Buffer.alloc(4);
+      try {
+        // Check ELF, Mach-O (32/64/fat), and Windows PE MZ headers (WASM 0061736d is allowed)
+        readSync(fd, magic, 0, 4, 0);
+      } finally {
+        closeSync(fd);
+      }
+      const hex = magic.toString('hex');
+      if (
+        hex === '7f454c46' ||
+        hex === 'feedface' ||
+        hex === 'feedfacf' ||
+        hex === 'cefaedfe' ||
+        hex === 'cffaedfe' ||
+        (magic[0] === 0x4d && magic[1] === 0x5a && /\.(?:exe|dll|node)$/i.test(name))
+      ) {
+        throw new Error(`Forbidden native executable/Mach-O/ELF binary in staged app bundle: ${full} (${hex})`);
+      }
     }
   }
 }
@@ -141,8 +167,8 @@ async function main() {
       throw new Error(`Leaked build-host file:/// literal in ${file}: ${leaked[0]}`);
     }
   }
-  assertNoSymlinks(stagedAppDir);
-  console.log('[smoke-test] PASS: Zero file:/// build-host literals and zero symlinks in resources/app');
+  assertNoSymlinksOrNativeBinaries(stagedAppDir);
+  console.log('[smoke-test] PASS: Zero file:/// build-host literals, zero symlinks, and zero native addons in resources/app');
 
   if (bundleOnly) {
     console.log(
