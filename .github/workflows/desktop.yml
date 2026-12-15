@@ -34,7 +34,7 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
           - label: macos-arm64
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
           - label: macos-x64
             os: macos-15-intel
@@ -48,6 +48,9 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - uses: actions/checkout@v4
@@ -105,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           node desktop/scripts/fetch-bitcoind.mjs --target "${{ matrix.target }}"
-          node desktop/scripts/fetch-postgres.mjs --target "${{ matrix.target }}"
+          node desktop/scripts/fetch-postgres.mjs --target "${{ matrix.target }}" --theseus-cache
           if ! node desktop/scripts/fetch-ml-core.mjs --target "${{ matrix.target }}"; then
             CORE_REF="$(node -p "require('./versions.json').mintlayerCore")"
             echo "::warning::Prebuilt mintlayer-core ${CORE_REF} unavailable for ${{ matrix.target }}; falling back to source build"
@@ -263,6 +266,7 @@ jobs:
           fi
 
           FEATURES="bundled-postgres"
+          export POSTGRESQL_VERSION="=$(node -p "require('../versions.json').postgres")"
           EXTRA_ARGS=()
           if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
             FEATURES="bundled-postgres,updater"
@@ -298,6 +302,14 @@ jobs:
           BUNDLE_DIR="desktop/target/${{ matrix.target }}/release/bundle"
           APP_BUNDLE="$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app' | head -n 1)"
           test -n "$APP_BUNDLE"
+
+          # Ensure no unsigned archives or stray native Node addons leaked into Contents/Resources/
+          LEAKED_ARCHIVES="$(find "$APP_BUNDLE/Contents/Resources" -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.node' -o -name '*.dylib' -o -name '*.so' \) || true)"
+          if [[ -n "$LEAKED_ARCHIVES" ]]; then
+            echo "::error::Unexpected archive or unsigned native addon inside Contents/Resources:"
+            echo "$LEAKED_ARCHIVES"
+            exit 1
+          fi
 
           # Tauri signs externalBin sidecars without `--entitlements`, which strips Node 22's
           # `com.apple.security.cs.allow-jit` entitlement under Hardened Runtime. Re-sign every
@@ -341,18 +353,40 @@ jobs:
 
           if [[ "${{ steps.signing.outputs.has_apple_notarize }}" == "true" ]]; then
             echo "Submitting $DMG_PATH to Apple notarytool…"
+            NOTARY_JSON="${RUNNER_TEMP}/notary-result.json"
             if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
               xcrun notarytool submit "$DMG_PATH" \
                 --key "$APPLE_API_KEY_PATH" \
                 --key-id "$APPLE_API_KEY" \
                 --issuer "$APPLE_API_ISSUER" \
-                --wait
+                --output-format json \
+                --wait | tee "$NOTARY_JSON" || true
             else
               xcrun notarytool submit "$DMG_PATH" \
                 --apple-id "$APPLE_ID" \
                 --password "$APPLE_PASSWORD" \
                 --team-id "$APPLE_TEAM_ID" \
-                --wait
+                --output-format json \
+                --wait | tee "$NOTARY_JSON" || true
+            fi
+            NOTARY_STATUS="$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).status || ''" "$NOTARY_JSON")"
+            NOTARY_ID="$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).id || ''" "$NOTARY_JSON")"
+            if [[ "$NOTARY_STATUS" != "Accepted" ]]; then
+              echo "::error::Apple Notarization finished with status '$NOTARY_STATUS' (id: $NOTARY_ID). Fetching Apple notarization log…"
+              if [[ -n "$NOTARY_ID" ]]; then
+                if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
+                  xcrun notarytool log "$NOTARY_ID" \
+                    --key "$APPLE_API_KEY_PATH" \
+                    --key-id "$APPLE_API_KEY" \
+                    --issuer "$APPLE_API_ISSUER" || true
+                else
+                  xcrun notarytool log "$NOTARY_ID" \
+                    --apple-id "$APPLE_ID" \
+                    --password "$APPLE_PASSWORD" \
+                    --team-id "$APPLE_TEAM_ID" || true
+                fi
+              fi
+              exit 1
             fi
             xcrun stapler staple "$DMG_PATH"
             xcrun stapler validate "$DMG_PATH"
@@ -388,7 +422,7 @@ jobs:
             for b in node node-daemon wallet-rpc-daemon api-blockchain-scanner-daemon api-web-server bitcoind bdk-wallet; do
               cp -f "desktop/binaries/${b}-${{ matrix.target }}.exe" "$PORTABLE/${b}.exe"
             done
-            powershell -NoProfile -Command "Compress-Archive -Path '$PORTABLE' -DestinationPath '$OUT/${PORTABLE}-portable.zip' -Force"
+            pwsh -NoProfile -Command "Compress-Archive -Path '$PORTABLE' -DestinationPath '$OUT/${PORTABLE}-portable.zip' -Force"
 
           elif [[ "$LABEL" == macos-* ]]; then
             DMG="$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"

@@ -43,6 +43,17 @@ function getArg(flag) {
   return idx !== -1 && idx + 1 < process.argv.length ? process.argv[idx + 1] : null;
 }
 
+function detectHostTriple() {
+  try {
+    const out = execFileSync('rustc', ['-vV'], { encoding: 'utf8' });
+    const m = /^host:\s*(\S+)/m.exec(out);
+    return m ? m[1] : '';
+  } catch {
+    return '';
+  }
+}
+
+const hostTriple = detectHostTriple();
 const targetTriple = getArg('--target') || process.env.TAURI_ENV_TARGET_TRIPLE || 'x86_64-pc-windows-msvc';
 const requestedTag = getArg('--tag') || process.env.ML_CORE_RELEASE_TAG || versionsManifest.mintlayerCore || '';
 const isWin = targetTriple.includes('windows');
@@ -159,6 +170,8 @@ async function main() {
     writeFileSync(archivePath, buf);
     if (spec.ext === 'tar.gz') {
       execFileSync('tar', ['-xzf', archivePath, '-C', tmp]);
+    } else if (process.platform === 'win32') {
+      execFileSync('tar', ['-xf', archivePath, '-C', tmp]);
     } else {
       execFileSync('unzip', ['-q', archivePath, '-d', tmp]);
     }
@@ -168,15 +181,37 @@ async function main() {
       console.log(`[fetch-ml-core] Note: companion DLLs found in archive:`, dlls.map((d) => d.split('/').pop()));
     }
 
+    const stagedPaths = [];
     for (const name of ML_DAEMONS) {
-      const found = findFileRecursive(tmp, `${name}${ext}`);
+      const found =
+        findFileRecursive(tmp, `${name}${ext}`) ||
+        findFileRecursive(tmp, `mintlayer-${name}${ext}`);
       if (!found) {
-        throw new Error(`Daemon ${name}${ext} was not found inside ${spec.name}`);
+        throw new Error(`Daemon ${name}${ext} (or mintlayer-${name}${ext}) was not found inside ${spec.name}`);
       }
       const dst = join(binDir, `${name}-${targetTriple}${ext}`);
       copyFileSync(found, dst);
       if (!isWin) chmodSync(dst, 0o755);
-      console.log(`[fetch-ml-core] Staged ${name}${ext} -> ${dst}`);
+      stagedPaths.push(dst);
+
+      // When running natively (`targetTriple === hostTriple`), verify the prebuilt binary executes
+      // cleanly on this runner's OS/glibc (e.g. Ubuntu 22.04 glibc 2.35). If upstream built against
+      // a newer glibc, remove staged files and fail so CI falls back to a native source build.
+      if (hostTriple && targetTriple === hostTriple) {
+        try {
+          const ver = execFileSync(dst, ['--version'], { encoding: 'utf8' }).trim();
+          console.log(`[fetch-ml-core] Staged & verified ${name}${ext} (${ver}) -> ${dst}`);
+        } catch (execErr) {
+          for (const p of stagedPaths) {
+            rmSync(p, { force: true });
+          }
+          throw new Error(
+            `Prebuilt ${name}${ext} incompatible with host runner (${hostTriple}): ${execErr.message}`,
+          );
+        }
+      } else {
+        console.log(`[fetch-ml-core] Staged ${name}${ext} -> ${dst}`);
+      }
     }
   } finally {
     rmSync(tmp, { recursive: true, force: true });

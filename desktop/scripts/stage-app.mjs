@@ -119,12 +119,19 @@ function relativizeServerFileUrls(stagedAppRoot, sourceAppDir) {
 
 relativizeServerFileUrls(stageDir, appDir);
 
-// Host-OS-specific build-time/image native addons not used by Mintlayer Nexus SSR routes
+// Host-OS-specific build-time/image/bundler native addons not used by Mintlayer Nexus SSR routes
 const EXCLUDED_NATIVE_PREFIXES = [
   'node_modules/sharp',
   'node_modules/@img/sharp-',
   'node_modules/@astrojs/compiler-binding-',
   'node_modules/@bruits/satteri-',
+  'node_modules/@rolldown/binding-',
+  'node_modules/lightningcss-',
+  'node_modules/@tailwindcss/oxide-',
+  'node_modules/@esbuild/',
+  'node_modules/@rollup/rollup-',
+  'node_modules/@swc/core-',
+  'node_modules/fsevents',
 ];
 
 // Compute production-only package paths from package-lock.json (lockfileVersion 3)
@@ -185,20 +192,21 @@ for (const relPkgPath of visited) {
   copiedCount++;
 }
 
-// Remove any nested `.bin` folders or residual POSIX symlinks so cross-container
-// Docker builds and Windows NSIS/zip extraction never encounter broken links.
-function pruneBinDirsAndSymlinks(dir) {
+// Remove any nested `.bin` folders, residual POSIX symlinks, or stray native binary addons
+// (`.node`, `.dylib`, `.so`, `.dll`) so cross-container Docker builds, Windows NSIS/zip
+// extraction, and Apple macOS Notarization never encounter broken links or unsigned Mach-O modules.
+function pruneBinDirsSymlinksAndNativeAddons(dir) {
   if (!existsSync(dir)) return;
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);
     const st = lstatSync(full);
-    if (st.isSymbolicLink() || name === '.bin') {
+    if (st.isSymbolicLink() || name === '.bin' || /\.(?:node|dylib|so|dll)$/i.test(name)) {
       rmSync(full, { recursive: true, force: true });
     } else if (st.isDirectory()) {
-      pruneBinDirsAndSymlinks(full);
+      pruneBinDirsSymlinksAndNativeAddons(full);
     }
   }
 }
-pruneBinDirsAndSymlinks(join(stageDir, 'node_modules'));
+pruneBinDirsSymlinksAndNativeAddons(join(stageDir, 'node_modules'));
 
 console.log(`[stage-app] Staged Astro SSR server + ${copiedCount} pure-JS production packages into desktop/resources/app/`);

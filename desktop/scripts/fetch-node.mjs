@@ -105,11 +105,8 @@ async function main() {
     if (spec.ext === 'tar.gz') {
       execFileSync('tar', ['-xzf', archivePath, '-C', tmp]);
     } else if (process.platform === 'win32') {
-      execFileSync('powershell', [
-        '-NoProfile',
-        '-Command',
-        `Expand-Archive -Path '${archivePath}' -DestinationPath '${tmp}' -Force`,
-      ]);
+      // Windows 10/11 & Server 2022/2025 ship System32\tar.exe (bsdtar) supporting .zip natively
+      execFileSync('tar', ['-xf', archivePath, '-C', tmp]);
     } else {
       execFileSync('unzip', ['-q', archivePath, '-d', tmp]);
     }
