@@ -51,6 +51,13 @@ export const TOTP_ERRORS = {
 const MAX_TOTP_FAILURES = 5;
 const TOTP_FAILURE_WINDOW_MS = 15 * 60 * 1000;
 const totpFailures = new Map<string, { count: number; firstAt: number }>();
+let lastObservedTotpSecret: string | null = null;
+
+/** Clear all in-memory TOTP lockouts and burned codes (e.g. after an operator resets credentials in prefs). */
+export function clearTotpRateLimits(): void {
+  totpFailures.clear();
+  usedCodes.clear();
+}
 
 function pruneTotpFailures(now: number): void {
   for (const [key, entry] of totpFailures) {
@@ -74,6 +81,13 @@ export function verifyAndBurnTotpCode(
   secret: string,
   throttleKey?: string,
 ): TotpCheck {
+  // If the stored TOTP secret rotated on disk (e.g. via tools/reset-totp.sh),
+  // clear any lockout accumulated against the old secret so recovery works immediately.
+  if (lastObservedTotpSecret !== null && lastObservedTotpSecret !== secret) {
+    clearTotpRateLimits();
+  }
+  lastObservedTotpSecret = secret;
+
   // Trim here so EVERY caller treats ' 123456 ' uniformly - a paste with
   // whitespace used to fail one caller while passing another, and failed
   // checks burn throttle slots.

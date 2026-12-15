@@ -1,0 +1,507 @@
+name: Desktop Installers (Tauri v2)
+
+# Builds native cross-platform Mintlayer Nexus desktop installers (no Docker required)
+# across Windows (x64), macOS (Apple Silicon + Intel), and Linux Desktop (x64 + arm64):
+#  - Windows: Mintlayer-Nexus-<ver>-windows-x64-setup.exe (NSIS), -portable.zip
+#  - macOS:   Mintlayer-Nexus-<ver>-macos-<arch>.dmg (+ updater .app.tar.gz/.sig when signed)
+#  - Linux:   Mintlayer-Nexus-Desktop-<ver>-linux-<arch>.{deb,rpm,AppImage} + -portable.tar.gz
+#
+# Called by `.github/workflows/build.yml` on `v*` tags so all Desktop & Linux Server
+# artifacts are published atomically in a single GitHub Release with one SHA256SUMS.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "versions.json"
+      - "desktop/**"
+      - "bdk-wallet/**"
+      - "app/**"
+      - ".github/workflows/desktop.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - label: macos-arm64
+            os: macos-14
+            target: aarch64-apple-darwin
+          - label: macos-x64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+          - label: linux-x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - label: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify version manifests match versions.json
+        run: node tools/bump-version.mjs --check
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            file \
+            unzip \
+            libdbus-1-dev \
+            libusb-1.0-0-dev \
+            pkg-config
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop -> target
+            bdk-wallet -> target
+
+      - name: Install app dependencies, generate icons, and stage relocatable Astro SSR bundle
+        run: |
+          cd app && npm ci
+          cd ..
+          node desktop/scripts/generate-icons.mjs
+          node desktop/scripts/stage-app.mjs
+
+      - name: Stage verified Node 22 LTS runtime
+        run: node desktop/scripts/fetch-node.mjs --target ${{ matrix.target }}
+
+      - name: Stage verified Bitcoin Core, PostgreSQL, and Mintlayer Core runtimes (Release / Dispatch)
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node desktop/scripts/fetch-bitcoind.mjs --target "${{ matrix.target }}"
+          node desktop/scripts/fetch-postgres.mjs --target "${{ matrix.target }}"
+          if ! node desktop/scripts/fetch-ml-core.mjs --target "${{ matrix.target }}"; then
+            CORE_REF="$(node -p "require('./versions.json').mintlayerCore")"
+            echo "::warning::Prebuilt mintlayer-core ${CORE_REF} unavailable for ${{ matrix.target }}; falling back to source build"
+            git clone --depth 1 --branch "$CORE_REF" https://github.com/mintlayer/mintlayer-core.git ./mintlayer-core
+            node desktop/scripts/stage-daemons.mjs --build-core ./mintlayer-core --target "${{ matrix.target }}"
+          fi
+
+      - name: Compile bdk-wallet sidecar (sqlite-bundled) and verify release sidecars
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --target "${{ matrix.target }}" --manifest-path bdk-wallet/Cargo.toml
+          EXT=""
+          if [[ "${{ matrix.target }}" == *windows* ]]; then EXT=".exe"; fi
+          cp -f "bdk-wallet/target/${{ matrix.target }}/release/bdk-wallet${EXT}" \
+                "desktop/binaries/bdk-wallet-${{ matrix.target }}${EXT}"
+          node desktop/scripts/stage-daemons.mjs --verify-release --target "${{ matrix.target }}"
+
+      - name: Stage stub daemons for fast PR verification
+        if: github.event_name == 'pull_request'
+        run: |
+          mkdir -p desktop/resources/postgres
+          touch desktop/resources/postgres/.keep
+          node desktop/scripts/stage-daemons.mjs --stub --target ${{ matrix.target }}
+
+      - name: Run Tauri desktop Rust unit tests
+        working-directory: desktop
+        run: cargo test --target ${{ matrix.target }}
+
+      - name: Run native post-stage bundle & daemon smoke test
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            node desktop/scripts/smoke-test-bundle.mjs --target ${{ matrix.target }} --bundle-only
+          else
+            node desktop/scripts/smoke-test-bundle.mjs --target ${{ matrix.target }}
+          fi
+
+      - name: Install Tauri CLI v2 (prebuilt binary)
+        run: npm install -g @tauri-apps/cli@^2
+
+      - name: Prepare OS code-signing environment (Apple Keychain & Notarization / Windows Authenticode)
+        if: github.event_name != 'pull_request'
+        id: signing
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WINDOWS_CUSTOM_SIGN_CMD: ${{ secrets.WINDOWS_CUSTOM_SIGN_CMD }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          REQUIRE_RELEASE_SIGNING: ${{ vars.REQUIRE_RELEASE_SIGNING }}
+        run: |
+          set -euo pipefail
+          HAS_APPLE_CERT="false"
+          HAS_APPLE_NOTARIZE="false"
+          HAS_WIN_DIRECT_SIGN="false"
+          HAS_SIGNPATH="false"
+
+          if [[ "${{ runner.os }}" == "macOS" && -n "${APPLE_CERTIFICATE:-}" ]]; then
+            HAS_APPLE_CERT="true"
+            # Import Developer ID .p12 into a dedicated unlocked CI keychain so both Tauri and
+            # our explicit sidecar entitlements pass can invoke `codesign` non-interactively.
+            CERT_P12="${RUNNER_TEMP}/apple_dev_id.p12"
+            KEYCHAIN_PATH="${RUNNER_TEMP}/nexus-signing.keychain-db"
+            KEYCHAIN_PWD="$(openssl rand -hex 24)"
+            printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_P12"
+            security create-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PWD" "$KEYCHAIN_PATH"
+            security import "$CERT_P12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PWD" "$KEYCHAIN_PATH" >/dev/null
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            rm -f "$CERT_P12"
+
+            if [[ -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_ISSUER:-}" && -n "${APPLE_API_KEY_BASE64:-}" ]]; then
+              KEY_PATH="${RUNNER_TEMP}/AuthKey_${APPLE_API_KEY}.p8"
+              printf '%s' "$APPLE_API_KEY_BASE64" | base64 --decode > "$KEY_PATH"
+              chmod 600 "$KEY_PATH"
+              echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+              HAS_APPLE_NOTARIZE="true"
+            elif [[ -n "${APPLE_ID:-}" ]]; then
+              HAS_APPLE_NOTARIZE="true"
+            fi
+          fi
+
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            if [[ -n "${SIGNPATH_API_TOKEN:-}" && -n "${SIGNPATH_ORGANIZATION_ID:-}" ]]; then
+              HAS_SIGNPATH="true"
+            elif [[ -n "${AZURE_SIGNING_ENDPOINT:-}" && -n "${AZURE_SIGNING_ACCOUNT:-}" && -n "${AZURE_SIGNING_CERT_PROFILE:-}" ]]; then
+              HAS_WIN_DIRECT_SIGN="true"
+              nuget install Microsoft.TrustedSigning.Client -Version 1.0.60 -OutputDirectory "${RUNNER_TEMP}/trusted-signing" -NonInteractive
+              DLIB_PATH="$(find "${RUNNER_TEMP}/trusted-signing" -name 'Azure.CodeSigning.Dlib.dll' | grep -i '/x64/' | head -n 1)"
+              test -n "$DLIB_PATH"
+              echo "AZURE_CODESIGNING_DLIB=$DLIB_PATH" >> "$GITHUB_ENV"
+            elif [[ -n "${WINDOWS_CERTIFICATE_PFX_BASE64:-}" || -n "${WINDOWS_CUSTOM_SIGN_CMD:-}" ]]; then
+              HAS_WIN_DIRECT_SIGN="true"
+            fi
+
+            if [[ "$HAS_WIN_DIRECT_SIGN" == "true" ]]; then
+              SIGN_SCRIPT="$(cygpath -w "$PWD/desktop/scripts/windows-sign.ps1")"
+              TAURI_CFG=$(node -e "console.log(JSON.stringify({ bundle: { windows: { signCommand: 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"' + process.argv[1] + '\" %1' } } }))" "$SIGN_SCRIPT")
+              echo "TAURI_CONFIG=$TAURI_CFG" >> "$GITHUB_ENV"
+            fi
+          fi
+
+          # Optional fail-closed guard for stable releases once certificates are active
+          if [[ "${REQUIRE_RELEASE_SIGNING:-}" == "true" && "${GITHUB_REF:-}" == refs/tags/v* && "${GITHUB_REF_NAME:-}" != *-* ]]; then
+            if [[ "${{ runner.os }}" == "macOS" && ( "$HAS_APPLE_CERT" != "true" || "$HAS_APPLE_NOTARIZE" != "true" ) ]]; then
+              echo "::error::REQUIRE_RELEASE_SIGNING=true, but macOS Developer ID / Notarization secrets are missing"
+              exit 1
+            fi
+            if [[ "${{ runner.os }}" == "Windows" && "$HAS_SIGNPATH" != "true" && "$HAS_WIN_DIRECT_SIGN" != "true" ]]; then
+              echo "::error::REQUIRE_RELEASE_SIGNING=true, but Windows signing secrets (SignPath or Authenticode) are missing"
+              exit 1
+            fi
+          fi
+
+          echo "has_apple_cert=$HAS_APPLE_CERT" >> "$GITHUB_OUTPUT"
+          echo "has_apple_notarize=$HAS_APPLE_NOTARIZE" >> "$GITHUB_OUTPUT"
+          echo "has_win_direct_sign=$HAS_WIN_DIRECT_SIGN" >> "$GITHUB_OUTPUT"
+          echo "has_signpath=$HAS_SIGNPATH" >> "$GITHUB_OUTPUT"
+
+      - name: Build Tauri v2 desktop installers
+        working-directory: desktop
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+          WINDOWS_CERTIFICATE_PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          WINDOWS_CUSTOM_SIGN_CMD: ${{ secrets.WINDOWS_CUSTOM_SIGN_CMD }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            tauri build --target "${{ matrix.target }}" --no-bundle
+            exit 0
+          fi
+
+          FEATURES="bundled-postgres"
+          EXTRA_ARGS=()
+          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            FEATURES="bundled-postgres,updater"
+          fi
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            # Ship the single-file NSIS -setup.exe (supports SemVer prereleases cleanly)
+            EXTRA_ARGS+=(--bundles nsis)
+          elif [[ "${{ runner.os }}" == "macOS" && "${{ steps.signing.outputs.has_apple_cert }}" == "true" ]]; then
+            # Build `.app` first so we can apply V8 JIT/WASM Hardened Runtime entitlements to
+            # ALL sidecar executables in Contents/MacOS/* before packaging & notarizing the DMG.
+            EXTRA_ARGS+=(--bundles app)
+          elif [[ "${{ matrix.label }}" == "linux-arm64" ]]; then
+            # linuxdeploy AppImage GTK plugin is x86_64-only; ship native arm64 .deb, .rpm, and portable .tar.gz
+            EXTRA_ARGS+=(--bundles deb,rpm)
+          elif [[ "${{ matrix.label }}" == "linux-x64" ]]; then
+            EXTRA_ARGS+=(--bundles deb,rpm,appimage)
+          fi
+
+          tauri build --target "${{ matrix.target }}" --features "$FEATURES" "${EXTRA_ARGS[@]}"
+
+      - name: Sign macOS sidecars with JIT/WASM entitlements, package DMG, and notarize with Apple
+        if: github.event_name != 'pull_request' && runner.os == 'macOS' && steps.signing.outputs.has_apple_cert == 'true'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="desktop/target/${{ matrix.target }}/release/bundle"
+          APP_BUNDLE="$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app' | head -n 1)"
+          test -n "$APP_BUNDLE"
+
+          # Tauri signs externalBin sidecars without `--entitlements`, which strips Node 22's
+          # `com.apple.security.cs.allow-jit` entitlement under Hardened Runtime. Re-sign every
+          # Mach-O binary in Contents/MacOS/ explicitly with desktop/entitlements.plist, then
+          # re-seal the outer .app bundle.
+          for bin in "$APP_BUNDLE/Contents/MacOS/"*; do
+            [[ -f "$bin" ]] || continue
+            echo "Signing sidecar/binary with Hardened Runtime + entitlements: $bin"
+            codesign --force --timestamp --options runtime \
+              --entitlements desktop/entitlements.plist \
+              --sign "$APPLE_SIGNING_IDENTITY" \
+              "$bin"
+          done
+          codesign --force --timestamp --options runtime \
+            --entitlements desktop/entitlements.plist \
+            --sign "$APPLE_SIGNING_IDENTITY" \
+            "$APP_BUNDLE"
+
+          # Assert bundled Node carries `allow-jit` before building DMG
+          codesign -d --entitlements :- "$APP_BUNDLE/Contents/MacOS/node" | grep -q "com.apple.security.cs.allow-jit"
+          codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+
+          # Assemble standard macOS drag-to-Applications DMG and sign it
+          mkdir -p "$BUNDLE_DIR/dmg"
+          STAGE_DMG="${RUNNER_TEMP}/dmg-stage"
+          rm -rf "$STAGE_DMG"
+          mkdir -p "$STAGE_DMG"
+          cp -R "$APP_BUNDLE" "$STAGE_DMG/"
+          ln -s /Applications "$STAGE_DMG/Applications"
+          DMG_PATH="$BUNDLE_DIR/dmg/Mintlayer-Nexus-${{ matrix.label }}.dmg"
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "Mintlayer Nexus" -srcfolder "$STAGE_DMG" -ov -format UDZO "$DMG_PATH"; then
+              break
+            fi
+            echo "hdiutil create busy on attempt $attempt; retrying in 3s…"
+            sleep 3
+          done
+          test -f "$DMG_PATH"
+          rm -rf "$STAGE_DMG"
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG_PATH"
+
+          if [[ "${{ steps.signing.outputs.has_apple_notarize }}" == "true" ]]; then
+            echo "Submitting $DMG_PATH to Apple notarytool…"
+            if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
+              xcrun notarytool submit "$DMG_PATH" \
+                --key "$APPLE_API_KEY_PATH" \
+                --key-id "$APPLE_API_KEY" \
+                --issuer "$APPLE_API_ISSUER" \
+                --wait
+            else
+              xcrun notarytool submit "$DMG_PATH" \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" \
+                --wait
+            fi
+            xcrun stapler staple "$DMG_PATH"
+            xcrun stapler validate "$DMG_PATH"
+          fi
+
+      - name: Normalize installer filenames and package portable archive
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="$(node -p "require('./versions.json').nexus")"
+          OUT="dist-desktop"
+          rm -rf "$OUT"
+          mkdir -p "$OUT"
+
+          REL_DIR="desktop/target/${{ matrix.target }}/release"
+          BUNDLE_DIR="$REL_DIR/bundle"
+          LABEL="${{ matrix.label }}"
+
+          if [[ "$LABEL" == "windows-x64" ]]; then
+            NSIS_EXE="$(find "$BUNDLE_DIR/nsis" -maxdepth 1 -name '*-setup.exe' | head -n 1)"
+            test -n "$NSIS_EXE"
+            cp -f "$NSIS_EXE" "$OUT/Mintlayer-Nexus-${VER}-windows-x64-setup.exe"
+            if [[ -f "${NSIS_EXE}.sig" ]]; then
+              cp -f "${NSIS_EXE}.sig" "$OUT/Mintlayer-Nexus-${VER}-windows-x64-setup.exe.sig"
+            fi
+
+            PORTABLE="Mintlayer-Nexus-${VER}-windows-x64"
+            mkdir -p "$PORTABLE/resources"
+            cp -f "$REL_DIR/mintlayer-nexus-desktop.exe" "$PORTABLE/Mintlayer Nexus.exe"
+            cp -r desktop/resources/app "$PORTABLE/resources/app"
+            cp -r desktop/resources/postgres "$PORTABLE/resources/postgres"
+            for b in node node-daemon wallet-rpc-daemon api-blockchain-scanner-daemon api-web-server bitcoind bdk-wallet; do
+              cp -f "desktop/binaries/${b}-${{ matrix.target }}.exe" "$PORTABLE/${b}.exe"
+            done
+            powershell -NoProfile -Command "Compress-Archive -Path '$PORTABLE' -DestinationPath '$OUT/${PORTABLE}-portable.zip' -Force"
+
+          elif [[ "$LABEL" == macos-* ]]; then
+            DMG="$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
+            test -n "$DMG"
+            cp -f "$DMG" "$OUT/Mintlayer-Nexus-${VER}-${LABEL}.dmg"
+            APP_TAR="$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app.tar.gz' | head -n 1 || true)"
+            if [[ -n "$APP_TAR" && -f "$APP_TAR" ]]; then
+              cp -f "$APP_TAR" "$OUT/Mintlayer-Nexus-${VER}-${LABEL}.app.tar.gz"
+              if [[ -f "${APP_TAR}.sig" ]]; then
+                cp -f "${APP_TAR}.sig" "$OUT/Mintlayer-Nexus-${VER}-${LABEL}.app.tar.gz.sig"
+              fi
+            fi
+
+          elif [[ "$LABEL" == linux-* ]]; then
+            # Prefix Linux GUI bundles with `Mintlayer-Nexus-Desktop-` so they never collide
+            # with the headless Linux Server CLI packages (`mintlayer-nexus_*`).
+            DEB="$(find "$BUNDLE_DIR/deb" -maxdepth 1 -name '*.deb' | head -n 1 || true)"
+            if [[ -n "$DEB" ]]; then
+              cp -f "$DEB" "$OUT/Mintlayer-Nexus-Desktop-${VER}-${LABEL}.deb"
+            fi
+            RPM="$(find "$BUNDLE_DIR/rpm" -maxdepth 1 -name '*.rpm' | head -n 1 || true)"
+            if [[ -n "$RPM" ]]; then
+              cp -f "$RPM" "$OUT/Mintlayer-Nexus-Desktop-${VER}-${LABEL}.rpm"
+            fi
+            APPIMG="$(find "$BUNDLE_DIR/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1 || true)"
+            if [[ -n "$APPIMG" ]]; then
+              cp -f "$APPIMG" "$OUT/Mintlayer-Nexus-Desktop-${VER}-${LABEL}.AppImage"
+              if [[ -f "${APPIMG}.sig" ]]; then
+                cp -f "${APPIMG}.sig" "$OUT/Mintlayer-Nexus-Desktop-${VER}-${LABEL}.AppImage.sig"
+              fi
+            fi
+
+            PORTABLE="Mintlayer-Nexus-Desktop-${VER}-${LABEL}"
+            mkdir -p "$PORTABLE/resources"
+            cp -f "$REL_DIR/mintlayer-nexus-desktop" "$PORTABLE/mintlayer-nexus-desktop"
+            cp -r desktop/resources/app "$PORTABLE/resources/app"
+            cp -r desktop/resources/postgres "$PORTABLE/resources/postgres"
+            for b in node node-daemon wallet-rpc-daemon api-blockchain-scanner-daemon api-web-server bitcoind bdk-wallet; do
+              cp -f "desktop/binaries/${b}-${{ matrix.target }}" "$PORTABLE/${b}"
+            done
+            tar -czf "$OUT/${PORTABLE}-portable.tar.gz" "$PORTABLE"
+          fi
+
+          ls -lh "$OUT/"
+
+      - name: Verify macOS code signature and Apple notarization ticket
+        if: github.event_name != 'pull_request' && runner.os == 'macOS' && steps.signing.outputs.has_apple_cert == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="$(find "desktop/target/${{ matrix.target }}/release/bundle/macos" -maxdepth 1 -name '*.app' | head -n 1)"
+          DMG_FILE="$(find dist-desktop -maxdepth 1 -name '*.dmg' | head -n 1)"
+          codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+          if [[ "${{ steps.signing.outputs.has_apple_notarize }}" == "true" ]]; then
+            xcrun stapler validate "$DMG_FILE"
+          fi
+
+      - name: Upload unsigned Windows payload for SignPath Foundation HSM signing
+        if: github.event_name != 'pull_request' && runner.os == 'Windows' && steps.signing.outputs.has_signpath == 'true'
+        id: signpath-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-x64
+          path: dist-desktop/*
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Sign Windows installer & portable archive via SignPath Foundation
+        if: github.event_name != 'pull_request' && runner.os == 'Windows' && steps.signing.outputs.has_signpath == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'mintlayer-nexus' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY || ((startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) && 'release-signing' || 'test-signing') }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG || '' }}
+          github-artifact-id: ${{ steps.signpath-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist-desktop-signed
+
+      - name: Replace Windows artifacts with SignPath-signed binaries & verify Authenticode
+        if: github.event_name != 'pull_request' && runner.os == 'Windows' && (steps.signing.outputs.has_signpath == 'true' || steps.signing.outputs.has_win_direct_sign == 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ steps.signing.outputs.has_signpath }}' -eq 'true') {
+            Remove-Item -Path 'dist-desktop/*' -Recurse -Force
+            Copy-Item -Path 'dist-desktop-signed/*' -Destination 'dist-desktop/' -Recurse -Force
+          }
+          $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          foreach ($exe in Get-ChildItem -Path 'dist-desktop' -Filter '*.exe') {
+            Write-Host "Verifying Authenticode signature on $($exe.FullName)…"
+            # Use `/pa` (Default Authenticode Policy) on production release-signing, or `/v` on SignPath test-signing self-signed certs
+            if ('${{ steps.signing.outputs.has_win_direct_sign }}' -eq 'true' -or ('${{ github.ref }}' -like 'refs/tags/v*' -and '${{ github.ref_name }}' -notlike '*-*')) {
+              & $signtool verify /pa /v $exe.FullName
+            } else {
+              & $signtool verify /v $exe.FullName 2>$null
+              $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
+              if ($sig.Status -eq 'NotSigned') {
+                throw "Expected SignPath signature on $($exe.Name), got status: $($sig.Status)"
+              }
+              Write-Host "Verified signature present ($($sig.SignerCertificate.Subject)) on $($exe.Name)"
+            }
+          }
+
+      - name: Upload desktop installer artifacts
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release-${{ matrix.label }}
+          path: dist-desktop/*
+          if-no-files-found: error
+          retention-days: 30

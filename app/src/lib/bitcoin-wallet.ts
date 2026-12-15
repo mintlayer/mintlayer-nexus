@@ -9,6 +9,8 @@
  * All amounts are satoshi strings - never floats.
  */
 
+import { isDesktopRuntime } from '@/lib/paths';
+
 const BITCOIN_WALLET_URL =
   process.env.BITCOIN_WALLET_URL ?? 'http://bdk-wallet:8080';
 
@@ -116,6 +118,14 @@ export class BitcoinWalletError extends Error {
 
 // ── Internal fetch helper ─────────────────────────────────────────────────────
 
+function sanitizeSidecarError(message: string): string {
+  if (!isDesktopRuntime()) return message;
+  return message.replace(
+    /Switch to a full node \(BITCOIN_PRUNE=0,\s*BITCOIN_TXINDEX=1(?:,\s*then resync)?\)(?:\s+and\s+resync)?/gi,
+    'Switch your local Bitcoin node to Full Archival mode (~700 GB) in Settings → Optional services and let it sync',
+  );
+}
+
 async function sidecarRequest<T>(
   path: string,
   init: RequestInit & { timeoutMs?: number } = {},
@@ -138,7 +148,9 @@ async function sidecarRequest<T>(
     throw new BitcoinWalletError(
       timedOut
         ? 'BTC wallet service timed out - the operation may or may not have completed'
-        : `BTC wallet service unreachable (is the bitcoin profile running?)`,
+        : isDesktopRuntime()
+          ? 'BTC wallet service unreachable (check that Local Bitcoin Node & Wallet is ON in Settings)'
+          : 'BTC wallet service unreachable (is the bitcoin profile running?)',
       timedOut ? 504 : 503,
     );
   }
@@ -147,7 +159,7 @@ async function sidecarRequest<T>(
     | null;
   if (!res.ok || !body || body.ok === false) {
     throw new BitcoinWalletError(
-      body?.error ?? `BTC wallet error ${res.status}`,
+      sanitizeSidecarError(body?.error ?? `BTC wallet error ${res.status}`),
       res.status,
     );
   }

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Mintlayer Nexus",
+  "version": "1.0.0-rc8",
+  "identifier": "org.mintlayer.nexus",
+  "build": {
+    "frontendDist": "./splash"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Mintlayer Nexus",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "resources/app/**/*",
+      "resources/postgres/*"
+    ],
+    "externalBin": [
+      "binaries/node",
+      "binaries/node-daemon",
+      "binaries/wallet-rpc-daemon",
+      "binaries/api-blockchain-scanner-daemon",
+      "binaries/api-web-server",
+      "binaries/bitcoind",
+      "binaries/bdk-wallet"
+    ],
+    "category": "Finance",
+    "shortDescription": "Mintlayer Full Node & Sovereign Desktop Wallet",
+    "longDescription": "Runs a local Mintlayer full node, wallet RPC daemon, optional embedded PostgreSQL blockchain indexer, optional local Bitcoin Core node & BDK wallet, and the Mintlayer Nexus interface as a self-contained desktop app.",
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0"
+        ]
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "entitlements": "./entitlements.plist"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
+  }
+}

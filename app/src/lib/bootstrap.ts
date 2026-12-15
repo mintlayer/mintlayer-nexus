@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { generateTotpSecret, hashPassword, setupCodeMatches, verifyTOTP } from '@/lib/auth';
+import { isDesktopRuntime } from '@/lib/paths';
 import { deletePref, getPref, getStringPref, setPref, withPrefsTransaction } from '@/lib/prefs-db';
 
 export const BOOTSTRAP_TTL_MS = 15 * 60 * 1000;
@@ -30,7 +31,9 @@ export function pendingBootstrap() {
 }
 
 export async function stageBootstrap(password: string, code: unknown): Promise<{ ok: true; token: string } | { ok: false; error: string }> {
-  if (!setupCodeMatches(code)) return { ok: false, error: 'Invalid setup code. See the first-time setup instructions.' };
+  if (!isDesktopRuntime() && !setupCodeMatches(code)) {
+    return { ok: false, error: 'Invalid setup code. See the first-time setup instructions.' };
+  }
   const hash = await hashPassword(password);
   return withPrefsTransaction(() => {
     if (isConfigured() || readPendingBootstrap()) return { ok: false, error: 'Setup state changed. Reload and try again.' };
@@ -45,7 +48,10 @@ export async function stageBootstrap(password: string, code: unknown): Promise<{
 
 export function restartBootstrap(token: string): boolean {
   return withPrefsTransaction(() => {
-    if (isConfigured() || !token || readPendingBootstrap()?.token !== token) return false;
+    if (isConfigured()) return false;
+    const pending = readPendingBootstrap();
+    if (!pending) return false;
+    if (!isDesktopRuntime() && (!token || pending.token !== token)) return false;
     clearPending();
     return true;
   });

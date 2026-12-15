@@ -8,11 +8,13 @@ import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
 import {
   getBalance, walletBestBlock, getStakingStatus, listCreatedBlocks,
   nodePeerCount, nodeVersion, getTokensInfo,
-  listPendingTransactions, openWallet, isWalletNotOpenError, walletNeedsPassword, WalletRpcError,
+  listPendingTransactions, openWallet, ensureWalletOpen,
+  isWalletNotOpenError, isWalletRpcTimeoutError, WalletRpcError,
   type BlockInfo,
 } from '@/lib/wallet-rpc';
+import { getDaemonWalletPath } from '@/lib/paths';
 
-const WALLET_PATH = '/home/mintlayer/mintlayer.wallet';
+const WALLET_PATH = getDaemonWalletPath();
 
 // ── Handle password form POST ─────────────────────────────────────────────────
 
@@ -43,6 +45,7 @@ let version: string | null = null;
 let pendingTxCount: number | null = null;
 let walletError: string | null = null;
 let daemonOffline = false;
+let walletSyncing = false;
 let needsPassword = false;
 let fungibleCount = 0;
 let nftCount = 0;
@@ -53,32 +56,60 @@ const chainstate = await readMintlayerSync();
 const syncOnly = chainstate?.syncing !== false;
 const bitcoinEnabled = isBitcoinEnabled();
 
+async function populateOpenWalletDashboard(firstBestBlock: BlockInfo) {
+  blockInfo = firstBestBlock;
+  [balance, stakingStatus, peerCount, version] = await Promise.all([
+    getBalance(0),
+    getStakingStatus(0),
+    nodePeerCount().catch(() => null),
+    nodeVersion().catch(() => null),
+  ]);
+  pendingTxCount = await listPendingTransactions(0).then(txs => txs.length).catch(() => null);
+  blocksFound = await listCreatedBlocks(0).then(b => b.length).catch(() => null);
+
+  if (balance && Object.keys(balance.tokens).length > 0) {
+    const tokenIds = Object.keys(balance.tokens);
+    const infos = await getTokensInfo(tokenIds).catch(() => []);
+    for (const info of infos) {
+      if (!info) continue;
+      if (info.type === 'NonFungibleToken') nftCount++;
+      else fungibleCount++;
+    }
+  }
+}
+
 if (!syncOnly) {
   try {
-    [balance, blockInfo, stakingStatus, peerCount, version] = await Promise.all([
-      getBalance(0),
-      walletBestBlock(),
-      getStakingStatus(0),
-      nodePeerCount().catch(() => null),
-      nodeVersion().catch(() => null),
-    ]);
-    pendingTxCount = await listPendingTransactions(0).then(txs => txs.length).catch(() => null);
-    blocksFound = await listCreatedBlocks(0).then(b => b.length).catch(() => null);
-
-    if (balance && Object.keys(balance.tokens).length > 0) {
-      const tokenIds = Object.keys(balance.tokens);
-      const infos = await getTokensInfo(tokenIds).catch(() => []);
-      for (const info of infos) {
-        if (!info) continue;
-        if (info.type === 'NonFungibleToken') nftCount++;
-        else fungibleCount++;
-      }
-    }
+    // Probe with a 4s timeout first so we don't queue 7 parallel 30s RPC calls
+    // behind a multi-minute wallet catch-up scan.
+    const best = await walletBestBlock({ timeoutMs: 4_000 });
+    await populateOpenWalletDashboard(best);
   } catch (err) {
     if (isWalletNotOpenError(err)) {
-      // Render the password dialog when encrypted, otherwise the opening
-      // screen handles opening an existing wallet or navigating to setup.
-      needsPassword = await walletNeedsPassword(WALLET_PATH);
+      const openRes = await ensureWalletOpen(WALLET_PATH);
+      if (openRes.status === 'needs_password') {
+        needsPassword = true;
+      } else if (openRes.status === 'not_found') {
+        return Astro.redirect('/setup', 302);
+      } else if (openRes.status === 'ok') {
+        // Wallet just auto-opened! Try a quick 3s read; if it immediately started
+        // scanning a large block gap against the synced node, show the live sync card.
+        try {
+          const best = await walletBestBlock({ timeoutMs: 3_000 });
+          await populateOpenWalletDashboard(best);
+        } catch (afterOpenErr) {
+          if (isWalletRpcTimeoutError(afterOpenErr)) {
+            walletSyncing = true;
+          } else {
+            walletError = (afterOpenErr as Error).message;
+          }
+        }
+      } else if (isWalletRpcTimeoutError(openRes.error)) {
+        walletSyncing = true;
+      }
+    } else if (isWalletRpcTimeoutError(err) && chainstate !== null) {
+      // Node is online & synced, while wallet-rpc-daemon's worker is busy inside wallet_controller::sync.
+      walletSyncing = true;
     } else if (err instanceof WalletRpcError && (err.message.includes('Cannot reach') || err.code === -32000)) {
       daemonOffline = true;
     } else {
@@ -103,12 +134,30 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
   ) : <>
   {bitcoinEnabled && <ChainSyncProgress bitcoinEnabled client:load />}
 
+  <!-- Wallet catch-up sync banner (shown when wallet-rpc-daemon is scanning a large block gap) -->
+  {walletSyncing && (
+    <div id="wallet-syncing-screen" role="status" class="rounded-xl border border-mint-700/60 bg-mint-950/30 p-6 mb-6">
+      <div class="flex items-start gap-3.5">
+        <div class="mt-0.5 inline-block w-5 h-5 shrink-0 border-2 border-mint-400 border-t-transparent rounded-full animate-spin"></div>
+        <div class="space-y-1.5">
+          <p class="text-sm font-semibold text-mint-300">
+            Scanning wallet history up to block #{chainstate ? chainstate.height.toLocaleString() : 'tip'}…
+          </p>
+          <p class="text-xs text-gray-400 leading-relaxed">
+            Your local Mintlayer node is in sync, and the wallet daemon is catching up across historical blocks.
+            This page will load your balances automatically as soon as the scan completes.
+          </p>
+        </div>
+      </div>
+    </div>
+  )}
+
   <!-- Wallet opening screen (shown client-side when no wallet is open yet) -->
-  {!balance && !daemonOffline && !walletError && !needsPassword && (
+  {!balance && !daemonOffline && !walletSyncing && !walletError && !needsPassword && (
     <div id="wallet-opening-screen" class="rounded-lg border border-gray-700 bg-gray-900 p-8 mb-6 text-center">
       <div class="inline-block w-6 h-6 border-2 border-mint-500 border-t-transparent rounded-full animate-spin mb-4"></div>
       <p class="text-gray-300 font-medium mb-1">Opening wallet…</p>
-      <p id="wallet-opening-msg" role="alert" tabindex="-1" class="text-sm text-gray-500 focus:outline-none">Connecting to mintlayer.wallet</p>
+      <p id="wallet-opening-msg" role="alert" tabindex="-1" class="text-sm text-gray-500 focus:outline-none">Loading local wallet file (mintlayer.wallet)…</p>
       <div id="wallet-opening-actions" class="hidden mt-4 flex gap-3 justify-center">
         <button type="button" id="wallet-open-retry" class="rounded-lg bg-mint-600 hover:bg-mint-700 px-4 py-2 text-sm font-semibold text-white transition-colors">Retry</button>
         <a href="/setup" class="rounded-lg border border-gray-700 hover:bg-gray-800 px-4 py-2 text-sm font-semibold text-gray-300 transition-colors">Wallet setup</a>
@@ -335,6 +384,9 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
           window.location.reload(); // reload so server renders the password modal
         } else if (data.status === 'not_found') {
           window.location.href = '/setup';
+        } else if (data.status === 'syncing') {
+          if (openingMsg) openingMsg.textContent = data.message ?? 'Scanning wallet blocks against local node…';
+          window.setTimeout(() => window.location.reload(), 5000);
         } else {
           if (openingMsg) openingMsg.textContent = data.message ?? 'Failed to open wallet.';
           openingScreen.classList.remove('border-gray-700');
@@ -354,5 +406,24 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
 
     const retryBtn = document.getElementById('wallet-open-retry');
     retryBtn?.addEventListener('click', () => window.location.reload());
+  }
+
+  // While wallet-rpc-daemon is catching up across a large historical block gap,
+  // poll /api/wallet-open every 5s and reload as soon as it becomes responsive.
+  const syncingScreen = document.getElementById('wallet-syncing-screen');
+  if (syncingScreen) {
+    const poll = window.setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const res = await fetch('/api/wallet-open', { method: 'POST' });
+        const data = await res.json() as { ok?: boolean; status?: string };
+        if (data.ok || data.status === 'needs_password' || data.status === 'not_found') {
+          window.clearInterval(poll);
+          window.location.reload();
+        }
+      } catch {
+        /* keep polling while busy */
+      }
+    }, 5000);
   }
 </script>

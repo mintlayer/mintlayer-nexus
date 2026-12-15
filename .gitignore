@@ -48,8 +48,17 @@ Thumbs.db
 /bitcoin-data/
 /bitcoin-wallet-data*/
 bdk-wallet/target/
+bdk-wallet/target-win64/
 .ecc/
 
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# Desktop (Tauri v2 alternative runtime)
+desktop/target/
+desktop/target-win64/
+desktop/dist/
+desktop/binaries/
+desktop/resources/
+desktop/gen/

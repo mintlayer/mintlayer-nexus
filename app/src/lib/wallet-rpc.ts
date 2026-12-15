@@ -5,6 +5,8 @@
  * generated docs at wallet-rpc-daemon/docs/RPC.md.
  */
 
+import { getDaemonWalletPath } from './paths';
+
 /** Canonical wallet-rpc-daemon URL construction (http), shared by all callers. */
 export function getWalletRpcHttpUrl(): string {
   return process.env.WALLET_RPC_URL ?? 'http://localhost:3034';
@@ -149,8 +151,16 @@ export class WalletRpcError extends Error {
 
 // ── Wallet management ─────────────────────────────────────────────────────────
 
-export async function walletInfo(): Promise<WalletInfo> {
-  return rpcCall<WalletInfo>('wallet_info', {});
+export function isWalletRpcTimeoutError(err: unknown): boolean {
+  return (
+    err instanceof WalletRpcError &&
+    err.code === -32000 &&
+    /timeout|aborted/i.test(err.message)
+  );
+}
+
+export async function walletInfo(opts?: RpcCallOptions): Promise<WalletInfo> {
+  return opts ? rpcCall<WalletInfo>('wallet_info', {}, opts) : rpcCall<WalletInfo>('wallet_info', {});
 }
 
 /**
@@ -195,19 +205,19 @@ export function isWalletNotOpenError(err: unknown): boolean {
  * auto-opened, mirroring what POST /api/wallet-open would do.
  */
 export async function walletNeedsPassword(
-  walletPath = '/home/mintlayer/mintlayer.wallet',
+  walletPath = getDaemonWalletPath(),
 ): Promise<boolean> {
   const result = await ensureWalletOpen(walletPath);
   return result.status === 'needs_password';
 }
 
 /**
- * Attempt to auto-open /home/mintlayer/mintlayer.wallet.
+ * Attempt to auto-open the configured daemon wallet file (default /home/mintlayer/mintlayer.wallet).
  * Only call this after confirming the error is a wallet-not-open error
  * (use isWalletNotOpenError first) - otherwise you risk redirect loops.
  * Logs all outcomes to the server console for diagnostics.
  */
-export async function ensureWalletOpen(walletPath = '/home/mintlayer/mintlayer.wallet'): Promise<WalletOpenResult> {
+export async function ensureWalletOpen(walletPath = getDaemonWalletPath()): Promise<WalletOpenResult> {
   try {
     await openWallet(walletPath);
     console.log(`[wallet] auto-opened ${walletPath}`);
@@ -271,8 +281,8 @@ export async function recoverWallet(
 // ── Sync / node info ──────────────────────────────────────────────────────────
 
 /** Wallet's view of the best block (reflects wallet sync state). */
-export async function walletBestBlock(): Promise<BlockInfo> {
-  return rpcCall<BlockInfo>('wallet_best_block', {});
+export async function walletBestBlock(opts?: RpcCallOptions): Promise<BlockInfo> {
+  return opts ? rpcCall<BlockInfo>('wallet_best_block', {}, opts) : rpcCall<BlockInfo>('wallet_best_block', {});
 }
 
 /** Raw node best-block height (reflects node sync state). */

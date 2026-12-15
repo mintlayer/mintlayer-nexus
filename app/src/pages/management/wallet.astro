@@ -16,6 +16,7 @@ import {
   type SeedPhraseResult,
 } from '@/lib/wallet-rpc';
 import { recoverThenSwapWallet } from '@/lib/wallet-recovery';
+import { getDaemonWalletPath, getLocalWalletPath } from '@/lib/paths';
 import { requireStepUp, verifyAndBurnTotpCode } from '@/lib/step-up';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import { isPasswordChangeThrottled, recordThrottledFailure } from '@/lib/password-change';
@@ -52,8 +53,8 @@ function validateMnemonic(words: string): boolean {
 
 // ── State ──────────────────────────────────────────────────────────────────────
 
-const WALLET_RPC_PATH = '/home/mintlayer/mintlayer.wallet';
-const WALLET_LOCAL_PATH = '/app/mintlayer-data/mintlayer.wallet';
+const WALLET_RPC_PATH = getDaemonWalletPath();
+const WALLET_LOCAL_PATH = getLocalWalletPath();
 
 let info: WalletInfo | null = null;
 let infoError: string | null = null;

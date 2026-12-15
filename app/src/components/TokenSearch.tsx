@@ -20,6 +20,7 @@ interface ExplorerTokenRow {
   tokenId: string;
   ticker: string;
   displayName: string | null;
+  logoUrl?: string | null;
   categories: string[];
   circulatingSupply: string;
   decimals: number;
@@ -462,6 +463,7 @@ export default function TokenSearch({ network }: Props) {
                 {vtRows.map(r => {
                   const checked = vtSelected.has(r.tokenId);
                   const already = favSet.has(r.tokenId);
+                  const safeLogo = r.logoUrl ? safeImageUri(r.logoUrl) : null;
                   return (
                     <li key={r.tokenId}>
                       <label className="flex min-h-[40px] cursor-pointer items-center gap-3 px-1 py-1.5 text-sm">
@@ -471,6 +473,17 @@ export default function TokenSearch({ network }: Props) {
                           checked={checked}
                           onChange={() => toggleVtRow(r.tokenId)}
                         />
+                        {safeLogo && (
+                          <img
+                            src={safeLogo}
+                            alt=""
+                            width={20}
+                            height={20}
+                            loading="lazy"
+                            onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+                            className="h-5 w-5 shrink-0 rounded-full object-contain"
+                          />
+                        )}
                         <span className="font-semibold text-gray-100">{r.ticker}</span>
                         {r.displayName && r.displayName !== r.ticker && (
                           <span className="truncate text-gray-400">{r.displayName}</span>

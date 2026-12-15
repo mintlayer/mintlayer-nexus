@@ -171,6 +171,16 @@ describe('makeChallengeCookieHeader', () => {
   it('sets Max-Age=300', () => {
     const header = makeChallengeCookieHeader('x');
     expect(header).toContain('Max-Age=300');
+    expect(header).toContain('Secure');
+  });
+
+  it('omits Secure in loopback-only ML_RUNTIME=desktop mode for WebKit compatibility', () => {
+    process.env.ML_RUNTIME = 'desktop';
+    try {
+      expect(makeChallengeCookieHeader('x')).not.toContain('Secure');
+    } finally {
+      delete process.env.ML_RUNTIME;
+    }
   });
 });
 

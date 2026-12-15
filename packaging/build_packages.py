@@ -68,29 +68,21 @@ def build(output, version):
         path = Path(temp)
         tagged = os.environ.get('GITHUB_REF') == f'refs/tags/v{version}'
         stage(path, version, pin_release=tagged)
-        # Keep the ZIP and guided EXE for candidate testing. MSI drops
-        # SemVer's RC suffix, so build it on branches and stable tags only.
-        prerelease_tag = '-' in version and tagged
-        packagers = ('deb', 'rpm', 'archlinux') if prerelease_tag else ('deb', 'rpm', 'archlinux', 'msi')
+        # Build headless Linux Server packages only (Windows and macOS users
+        # receive the native Tauri v2 desktop installers from desktop.yml).
+        packagers = ('deb', 'rpm', 'archlinux')
         for packager in packagers:
-            config = 'nfpm-windows.yaml' if packager == 'msi' else 'nfpm.yaml'
-            target = output / f'mintlayer-nexus-{version}-x64.msi' if packager == 'msi' else output
+            config = 'nfpm.yaml'
+            target = output
             # Arch expects 1.0.0rc3 to sort before 1.0.0. Pass it as the
             # complete version since nFPM omits a separate prerelease in PKGINFO.
             package_version = version.replace('-', '', 1) if packager == 'archlinux' else version
             env = {**os.environ, 'NEXUS_VERSION': package_version, 'NEXUS_STAGE': str(path)}
             subprocess.run(['nfpm', 'package', '--config', str(HERE / config),
                             '--packager', packager, '--target', str(target)], env=env, check=True)
-        subprocess.run(['makensis', '-V2', f'-DNEXUS_VERSION={version}',
-                        f'-DNEXUS_FILE_VERSION={version.split("-", 1)[0]}',
-                        f'-DNEXUS_PAYLOAD={path}', f'-DNEXUS_OUTPUT={output}',
-                        str(HERE / 'windows-setup.nsi')], check=True)
         with tarfile.open(output / f'mintlayer-nexus-{version}-linux.tar.gz', 'w:gz') as archive:
             for name in ('mintlayer-nexus', 'linux.sh', 'VERSION', 'README.txt'):
                 archive.add(path / name, arcname=f'mintlayer-nexus-{version}/{name}')
-        with zipfile.ZipFile(output / f'mintlayer-nexus-{version}-windows.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
-            for name in ('mintlayer-nexus.cmd', 'setup.ps1', 'windows.ps1', 'VERSION', 'README.txt'):
-                archive.write(path / name, arcname=f'mintlayer-nexus-{version}/{name}')
     with (output / 'SHA256SUMS').open('x', encoding='ascii') as manifest:
         for artifact in sorted(output.iterdir()):
             if artifact.name != 'SHA256SUMS':
@@ -105,7 +97,7 @@ if __name__ == '__main__':
     if tag.startswith('refs/tags/') and tag != f'refs/tags/v{version}':
         sys.exit(f'Tag {tag} does not match app version {version}')
     if tag == 'refs/tags/v1.0.0' and not re.search(
-        r'^  ML_CORE_REF: v1\.5\.0$', (ROOT / '.github/workflows/mintlayer-daemons.yml').read_text(), re.MULTILINE
+        r'^  ML_CORE_REF: v1\.5\.[0-9]+$', (ROOT / '.github/workflows/mintlayer-daemons.yml').read_text(), re.MULTILINE
     ):
-        sys.exit('Nexus v1.0.0 packages require Mintlayer Core v1.5.0')
+        sys.exit('Nexus v1.0.0 packages require Mintlayer Core v1.5.x')
     build(Path(sys.argv[1]).resolve(), version)

@@ -1,0 +1,6 @@
+target/
+target-win64/
+binaries/
+resources/
+dist/
+gen/

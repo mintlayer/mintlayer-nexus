@@ -1,4 +1,4 @@
-.PHONY: up down restart nuke restart-gui build logs dev dev-build dev-local dev-env wallet-cli bitcoin bitcoin-cli nft-images-public pending-transactions list-utxos
+.PHONY: up down restart nuke restart-gui build logs dev dev-build dev-local dev-env wallet-cli bitcoin bitcoin-cli nft-images-public pending-transactions list-utxos desktop-icons desktop-stage-dev desktop-test desktop-dev desktop-build
 
 ACCOUNT ?= 0
 # Compose derives the network name from the project directory
@@ -129,3 +129,59 @@ nft-images-public:
 		-e WALLET_RPC_URL=http://wallet-rpc-daemon:3034 \
 		node:lts-alpine \
 		node /tools/make-nft-images-public.mjs
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Desktop (Tauri v2 alternative runtime — runs natively without Docker)
+# ─────────────────────────────────────────────────────────────────────────────
+
+ML_CORE_DIR ?= ../mintlayer-core
+
+## Regenerate Tauri desktop icons (PNG / ICO / ICNS) from app/public/mintlayer-nexus-m-icon.svg
+desktop-icons:
+	node desktop/scripts/generate-icons.mjs
+
+## Stage Astro SSR bundle, local Node 22 binary, Bitcoin Core 25, and Mintlayer + BDK daemons
+desktop-stage-dev: desktop-icons
+	node desktop/scripts/stage-app.mjs
+	node desktop/scripts/fetch-node.mjs --local
+	node desktop/scripts/fetch-bitcoind.mjs --local
+	@if node desktop/scripts/stage-daemons.mjs --verify-release >/dev/null 2>&1; then \
+		echo "[desktop-stage-dev] Verified real daemon sidecars already staged in desktop/binaries/."; \
+	elif [ -f "$(ML_CORE_DIR)/target/release/node-daemon" ] && [ -f "$(ML_CORE_DIR)/target/release/api-web-server" ]; then \
+		node desktop/scripts/stage-daemons.mjs --from-dir "$(ML_CORE_DIR)/target/release"; \
+	elif node desktop/scripts/stage-daemons.mjs --from-docker 2>/dev/null; then \
+		true; \
+	else \
+		echo "NOTE: $(ML_CORE_DIR)/target/release/node-daemon not found; staging dev stubs (pass ML_CORE_DIR=/path/to/mintlayer-core to build real daemons)."; \
+		node desktop/scripts/stage-daemons.mjs --stub; \
+	fi
+
+## Run Rust unit tests for the Tauri desktop supervisor & embedded indexer queue
+desktop-test: desktop-stage-dev
+	cd desktop && cargo test
+
+## Launch the Tauri v2 desktop app locally
+desktop-dev: desktop-stage-dev
+	cd desktop && ML_ALLOW_DEV_PG_DOWNLOAD=1 cargo run
+
+## Build release desktop installers (with compile-time bundled portable PostgreSQL & Bitcoin Core 25)
+desktop-build: desktop-icons
+	node desktop/scripts/stage-app.mjs
+	node desktop/scripts/fetch-node.mjs
+	node desktop/scripts/fetch-bitcoind.mjs
+	node desktop/scripts/stage-daemons.mjs --build-core "$(ML_CORE_DIR)"
+	node desktop/scripts/stage-daemons.mjs --verify-release
+	cd desktop && cargo tauri build --features bundled-postgres
+
+## Cross-compile Windows x86_64 NSIS installer (-setup.exe) + Portable .zip from Linux via Docker
+desktop-build-windows:
+	bash desktop/scripts/build-windows.sh
+
+## Verify all release version manifests match versions.json
+release-check:
+	node tools/bump-version.mjs --check
+
+## Bump Nexus release version across versions.json, app/, desktop/, and CI workflows (e.g. make release-bump VERSION=1.0.0-rc8)
+release-bump:
+	@test -n "$(VERSION)" || { echo "Usage: make release-bump VERSION=1.0.0-rc8"; exit 1; }
+	node tools/bump-version.mjs "$(VERSION)"

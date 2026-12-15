@@ -1,0 +1,9 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Mintlayer Nexus">
+<title>Mintlayer Nexus</title>
+<rect width="64" height="64" rx="14" fill="#000000"/><g transform="translate(13.8625 13.8625) scale(1.25)"><g fill="#37DB8C">
+<path d="M0 0L5.76399 2.42681V27.4018L0 29.8286V0Z"/>
+<path d="M30.1878 29.8286L24.4238 27.4018V2.42681L30.1878 0V29.8286Z"/>
+<path d="M8.18848 26.4021L13.8824 24.0041V14.4048L8.18848 12.0068V26.4021Z"/>
+<path d="M21.9991 3.44165L16.3071 5.83957V15.4043L21.9991 17.8022V3.44165Z"/>
+</g><circle cx="15.0948" cy="15.1" r="2.7" fill="#A383FF"/></g>
+</svg>

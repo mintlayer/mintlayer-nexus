@@ -4,8 +4,18 @@ import { UPLOAD_BODY_LIMIT, readFormWithinLimit } from '@/lib/api-utils';
 import { requireStepUp } from '@/lib/step-up';
 import { openWallet, createWallet, recoverWallet, walletInfo, isWalletNotOpenError } from '@/lib/wallet-rpc';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
+import {
+  getDaemonWalletPath,
+  getLocalUploadsDir,
+  getLocalUploadFilePath,
+  getDaemonUploadFilePath,
+  isDesktopRuntime,
+} from '@/lib/paths';
 import { isBitcoinEnabled, createBitcoinWalletFromSeedWithRetry } from '@/lib/bitcoin-wallet';
+import { isFeatureEnablerAvailable } from '@/lib/feature-requests';
+import { deletePref, setPref } from '@/lib/prefs-db';
 import SeedBackupStep from '@/components/SeedBackupStep';
+import PostWalletServicesStep from '@/components/PostWalletServicesStep';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
@@ -30,7 +40,7 @@ function validateMnemonic(words: string): boolean {
   catch { return false; }
 }
 
-const WALLET_PATH = '/home/mintlayer/mintlayer.wallet';
+const WALLET_PATH = getDaemonWalletPath();
 
 // ── Server result discriminated union ─────────────────────────────────────────
 
@@ -115,11 +125,14 @@ if (Astro.request.method === 'POST') {
     } else {
       try {
         const res = await createWallet(WALLET_PATH, storeSeed, undefined, noPassword ? undefined : passphrase);
+        const createdAtUnix = Math.floor(Date.now() / 1000);
+        setPref('wallet.origin', 'create');
+        setPref('wallet.created_at', createdAtUnix);
         const mnemonicStr =
           res.mnemonic.type === 'NewlyGenerated' ? res.mnemonic.content.mnemonic : '';
         const btcNote = await initBtcWalletFromSeed(
           mnemonicStr,
-          Math.floor(Date.now() / 1000),
+          createdAtUnix,
         );
         result = { action: 'create_success', mnemonic: mnemonicStr, walletPath: WALLET_PATH, btcNote };
       } catch (err) {
@@ -140,6 +153,8 @@ if (Astro.request.method === 'POST') {
     } else {
       try {
         await recoverWallet(WALLET_PATH, mnemonic, storeSeed, passphrase);
+        setPref('wallet.origin', 'import');
+        deletePref('wallet.created_at');
         const btcNote = await initBtcWalletFromSeed(mnemonic);
         result = { action: 'import_success', btcNote };
       } catch (err) {
@@ -164,8 +179,9 @@ if (Astro.request.method === 'POST') {
         });
         if (active) throw new Error('Close the current wallet before opening a backup.');
         const fileName = `upload-${crypto.randomUUID()}.wallet`;
-        const dest = `/app/uploads/${fileName}`;
-        const { open, unlink } = await import('node:fs/promises');
+        const dest = getLocalUploadFilePath(fileName);
+        const { mkdir, open, unlink } = await import('node:fs/promises');
+        await mkdir(getLocalUploadsDir(), { recursive: true });
         const bytes = Buffer.from(await fileField.arrayBuffer());
         const handle = await open(dest, 'wx', 0o600);
         try {
@@ -181,7 +197,9 @@ if (Astro.request.method === 'POST') {
         }
         // Keep this copy once handed to the daemon: a timeout does not mean
         // the daemon failed to open it. No upload replaces an existing file.
-        await openWallet(`/home/mintlayer/uploads/${fileName}`, password);
+        await openWallet(getDaemonUploadFilePath(fileName), password);
+        setPref('wallet.origin', 'upload');
+        deletePref('wallet.created_at');
         result = { action: 'upload_success' };
       } catch (err) {
         result = { action: 'error', message: friendlyWalletError((err as Error).message) };
@@ -191,25 +209,60 @@ if (Astro.request.method === 'POST') {
   }
   }
 }
+const isDesktop = isDesktopRuntime();
+const indexerAlreadyEnabled = process.env.INDEXER_ENABLED === 'true';
+const bitcoinAlreadyEnabled = isBitcoinEnabled();
+const featureEnablerAvailable = await isFeatureEnablerAvailable();
+const defaultBtcNetwork: 'mainnet' | 'testnet' | 'regtest' =
+  process.env.NETWORK === 'testnet' || process.env.NETWORK === 'regtest'
+    ? process.env.NETWORK
+    : 'mainnet';
+
 // This page renders seed-phrase material after wallet creation - never cache it.
 Astro.response.headers.set('Cache-Control', 'no-store');
 ---
 
 <Layout title="Wallet Setup" activeNav="setup">
 
-  {/* When create succeeds, show ONLY the seed backup wizard - nothing else */}
+  {/* When create succeeds, run seed backup verification first, then advance to the 2-box services screen */}
   {result.action === 'create_success' ? (
-    <>
-      <h1 class="text-2xl font-bold text-gray-100 mb-2">New Wallet Created</h1>
-      {result.btcNote && (
-        <p class="text-sm text-mint-300 mb-6">{result.btcNote}</p>
-      )}
-      <SeedBackupStep
-        client:load
-        mnemonic={result.mnemonic}
-        walletPath={result.walletPath}
-      />
-    </>
+    <SeedBackupStep
+      client:load
+      mnemonic={result.mnemonic}
+      walletPath={result.walletPath}
+      postServices={{
+        walletOrigin: 'create',
+        walletPath: result.walletPath,
+        btcNote: result.btcNote,
+        indexerAlreadyEnabled,
+        bitcoinAlreadyEnabled,
+        featureEnablerAvailable,
+        isDesktop,
+        defaultNetwork: defaultBtcNetwork,
+      }}
+    />
+  ) : result.action === 'import_success' ? (
+    <PostWalletServicesStep
+      client:load
+      walletOrigin="import"
+      walletPath={WALLET_PATH}
+      btcNote={result.btcNote}
+      indexerAlreadyEnabled={indexerAlreadyEnabled}
+      bitcoinAlreadyEnabled={bitcoinAlreadyEnabled}
+      featureEnablerAvailable={featureEnablerAvailable}
+      isDesktop={isDesktop}
+      defaultNetwork={defaultBtcNetwork}
+    />
+  ) : result.action === 'upload_success' ? (
+    <PostWalletServicesStep
+      client:load
+      walletOrigin="upload"
+      indexerAlreadyEnabled={indexerAlreadyEnabled}
+      bitcoinAlreadyEnabled={bitcoinAlreadyEnabled}
+      featureEnablerAvailable={featureEnablerAvailable}
+      isDesktop={isDesktop}
+      defaultNetwork={defaultBtcNetwork}
+    />
   ) : (
     <>
       <div class="flex items-center justify-between mb-6 max-w-5xl">
@@ -231,23 +284,6 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       {result.action === 'error' && (
         <div class="rounded-lg border border-red-700 bg-red-900/30 p-4 mb-6 text-red-300 text-sm max-w-5xl">
           <strong class="font-semibold">Error:</strong> {result.message}
-        </div>
-      )}
-
-      {/* Import success banner */}
-      {result.action === 'import_success' && (
-        <div class="rounded-lg border border-mint-700 bg-mint-900/30 p-4 mb-6 text-mint-300 text-sm max-w-5xl">
-          <strong class="font-semibold">Wallet imported successfully.</strong>
-          {' '}<a href="/" class="underline hover:text-mint-100">Go to dashboard →</a>
-          {result.btcNote && <p class="mt-2">{result.btcNote}</p>}
-        </div>
-      )}
-
-      {/* Upload success banner */}
-      {result.action === 'upload_success' && (
-        <div class="rounded-lg border border-mint-700 bg-mint-900/30 p-4 mb-6 text-mint-300 text-sm max-w-5xl">
-          <strong class="font-semibold">Wallet opened successfully.</strong>
-          {' '}<a href="/" class="underline hover:text-mint-100">Go to dashboard →</a>
         </div>
       )}
 

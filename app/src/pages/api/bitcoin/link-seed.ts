@@ -5,6 +5,8 @@ import {
   createBitcoinWalletFromSeedWithRetry,
   getBitcoinStatus,
 } from '@/lib/bitcoin-wallet';
+import { isDesktopRuntime } from '@/lib/paths';
+import { getPref } from '@/lib/prefs-db';
 import { requireStepUp, totpFromBody } from '@/lib/step-up';
 import {
   walletShowSeedPhrase,
@@ -49,22 +51,53 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: 'Your Mintlayer wallet password is required' }, 400);
   }
 
-  // A pruned node can't serve the full history this restore needs - fail
-  // fast BEFORE unlocking private keys for a scan that would miss coins.
-  try {
-    const status = await getBitcoinStatus();
-    if (status.node.pruned) {
-      return json(
-        {
-          ok: false,
-          error:
-            'This Bitcoin node keeps only recent blocks (pruned mode), so it cannot scan the full history your seed may need. Switch to a full node (BITCOIN_PRUNE=0, BITCOIN_TXINDEX=1, then resync) and try again.',
-        },
-        409,
-      );
+  // Determine whether we can safely narrow the BTC sync horizon (`scanFrom`)
+  // instead of requiring a genesis scan from block 0:
+  //  1. Explicit user opt-in (`scan_from_now: true`): user confirmed this seed
+  //     has no prior Bitcoin history and wants to track BTC from today onward.
+  //  2. Newly generated Mintlayer seed (`wallet.origin === 'create'`) created
+  //     within the last 48 hours (guaranteed within bitcoind's prune window).
+  const nowUnix = Math.floor(Date.now() / 1000);
+  let scanFrom: number | undefined;
+  if (body.scan_from_now === true) {
+    scanFrom = nowUnix;
+  } else {
+    try {
+      const origin = getPref<string>('wallet.origin');
+      const createdAt = Number(getPref<number | string>('wallet.created_at') ?? 0);
+      if (
+        origin === 'create' &&
+        Number.isFinite(createdAt) &&
+        createdAt > 0 &&
+        createdAt <= nowUnix + 60 &&
+        nowUnix - createdAt <= 48 * 3600
+      ) {
+        scanFrom = Math.floor(createdAt);
+      }
+    } catch {
+      /* prefs DB unavailable in isolated unit tests — fall back to full scan */
     }
-  } catch {
-    // Status probe failed - the sidecar's own guard still applies later.
+  }
+
+  // A pruned node can't serve full historical blocks from 2009 - fail fast
+  // BEFORE unlocking private keys unless `scanFrom` narrows the horizon.
+  if (!scanFrom) {
+    try {
+      const status = await getBitcoinStatus();
+      if (status.node.pruned) {
+        return json(
+          {
+            ok: false,
+            error: isDesktopRuntime()
+              ? 'This Bitcoin node keeps only recent blocks (pruned mode), so it cannot scan older historical BTC transactions your seed may have. Check "This seed has no prior Bitcoin history" below to use Pruned mode from today onward, or switch to a Full Archival node (~700 GB).'
+              : 'This Bitcoin node keeps only recent blocks (pruned mode), so it cannot scan the full history your seed may need. Switch to a full node (BITCOIN_PRUNE=0, BITCOIN_TXINDEX=1, then resync) and try again — or check "This seed has no prior Bitcoin history" to scan from today onward.',
+          },
+          409,
+        );
+      }
+    } catch {
+      // Status probe failed - the sidecar's own guard still applies later.
+    }
   }
 
   let seed = '';
@@ -105,9 +138,12 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   }
 
   try {
-    // No scan_from: this seed may be old - the sidecar scans from block 0
-    // so BTC received before the link is not missed.
-    const result = await createBitcoinWalletFromSeedWithRetry(seed);
+    // When scanFrom is set (brand-new Mintlayer seed or explicit "no prior BTC
+    // history" opt-in), narrow the sync horizon so pruned nodes work natively;
+    // otherwise omit scanFrom so the sidecar scans from block 0.
+    const result = scanFrom
+      ? await createBitcoinWalletFromSeedWithRetry(seed, { scanFrom })
+      : await createBitcoinWalletFromSeedWithRetry(seed);
     return json(result);
   } catch (err) {
     const status = (err as { status?: number }).status ?? 500;

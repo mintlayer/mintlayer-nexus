@@ -1,0 +1,50 @@
+FROM rust:1-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    clang \
+    lld \
+    llvm \
+    nsis \
+    curl \
+    ca-certificates \
+    unzip \
+    zip \
+    python3 \
+    nodejs \
+    npm \
+    && rm -rf /var/lib/apt/lists/*
+
+# Ensure latest stable Rust (required for edition 2024 crates like postgresql_embedded 0.20)
+RUN rustup update stable && rustup default stable && rustup target add x86_64-pc-windows-msvc
+
+# Install prebuilt cargo-xwin binary
+RUN set -eux; \
+    XWIN_URL="$(python3 -c "import json, urllib.request; r=json.loads(urllib.request.urlopen('https://api.github.com/repos/rust-cross/cargo-xwin/releases/latest').read()); print([a['browser_download_url'] for a in r['assets'] if 'x86_64-unknown-linux-musl.tar.gz' in a['name']][0])")"; \
+    curl -fsSL "$XWIN_URL" | tar -xz -C /usr/local/cargo/bin cargo-xwin; \
+    chmod +x /usr/local/cargo/bin/cargo-xwin
+
+# Install prebuilt Tauri CLI v2
+RUN npm install -g @tauri-apps/cli@^2
+
+# Pre-populate the Windows MSVC CRT & Windows SDK sysroot inside the image
+ENV XWIN_CACHE_DIR=/opt/xwin-cache
+ENV XWIN_ARCH=x86_64
+RUN mkdir -p /opt/xwin-cache \
+    && cargo new --bin /tmp/xwin-warmup \
+    && cargo xwin check --target x86_64-pc-windows-msvc --manifest-path /tmp/xwin-warmup/Cargo.toml \
+    && rm -rf /tmp/xwin-warmup \
+    && chmod -R a+rwX /opt/xwin-cache /usr/local/cargo /usr/local/rustup
+
+# tauri-cli's Linux host bundler probes pkg-config for ayatana-appindicator when tray-icon is enabled,
+# and Tauri v2's installer.nsi includes Win/RestartManager.nsh (added in NSIS 3.09+; Debian bookworm ships 3.08).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libayatana-appindicator3-dev \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /tmp/nsis311 \
+    && curl -fsSL https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip -o /tmp/nsis311/nsis.zip \
+    && unzip -q /tmp/nsis311/nsis.zip -d /tmp/nsis311 \
+    && cp -rn /tmp/nsis311/*/Include/* /usr/share/nsis/Include/ \
+    && rm -rf /tmp/nsis311

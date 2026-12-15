@@ -19,24 +19,25 @@ class PackageStagingTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaises(ValueError):
                 validate_version(version)
 
-    def test_tagged_rc_builds_guided_exe_with_release_images_but_not_msi(self):
+    def test_tagged_rc_builds_linux_server_packages_only(self):
         version = '1.0.0-rc7'
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp)
+            packagers_called = []
 
             def run(args, **kwargs):
-                if args[0] == 'makensis':
-                    payload = Path(next(x.removeprefix('-DNEXUS_PAYLOAD=') for x in args if x.startswith('-DNEXUS_PAYLOAD=')))
-                    self.assertIn(f'mintlayer/web-gui:{version}', (payload / 'windows.ps1').read_text(encoding='utf-8-sig'))
-                    self.assertIn('-DNEXUS_FILE_VERSION=1.0.0', args)
-                    (output / 'mintlayer-nexus-windows-x64-setup.exe').write_bytes(b'guided-setup-test-fixture')
-                if args[0] == 'nfpm':
-                    self.assertNotIn('msi', args)
+                self.assertEqual(args[0], 'nfpm', 'legacy makensis/Windows Docker wrapper must not be invoked')
+                pkg = args[args.index('--packager') + 1]
+                packagers_called.append(pkg)
+                (output / f'mintlayer-nexus-fixture.{pkg}').write_bytes(b'linux-package-fixture')
 
             with patch.dict(os.environ, GITHUB_REF=f'refs/tags/v{version}'), patch('build_packages.subprocess.run', side_effect=run):
                 build(output, version)
-            self.assertTrue((output / f'mintlayer-nexus-{version}-windows.zip').is_file())
-            self.assertRegex((output / 'SHA256SUMS').read_text(), r'(?m)^[a-f0-9]{64}  mintlayer-nexus-windows-x64-setup\.exe$')
+            self.assertEqual(packagers_called, ['deb', 'rpm', 'archlinux'])
+            self.assertTrue((output / f'mintlayer-nexus-{version}-linux.tar.gz').is_file())
+            self.assertFalse((output / f'mintlayer-nexus-{version}-windows.zip').exists())
+            self.assertFalse((output / 'mintlayer-nexus-windows-x64-setup.exe').exists())
+            self.assertRegex((output / 'SHA256SUMS').read_text(), rf'(?m)^[a-f0-9]{{64}}  mintlayer-nexus-{re.escape(version)}-linux\.tar\.gz$')
 
     def test_branch_packages_keep_unreleased_images_available(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -53,6 +54,7 @@ class PackageStagingTests(unittest.TestCase):
             self.assertTrue((path / 'windows.ps1').read_bytes().startswith(b'\xef\xbb\xbf#Requires'))
 
     def test_tagged_packages_use_the_matching_release_images(self):
+        expected_core = json.loads((Path(__file__).resolve().parents[1] / 'versions.json').read_text())['mintlayerCore'].lstrip('v')
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
             stage(path, '1.0.0-rc5', pin_release=True)
@@ -62,7 +64,7 @@ class PackageStagingTests(unittest.TestCase):
                     self.assertIn('mintlayer/web-gui:1.0.0-rc5', source)
                     self.assertNotIn('mintlayer/web-gui:latest', source)
                     for image in DOCKERHUB_IMAGES[1:] + ('wallet-cli',):
-                        self.assertIn(f'mintlayer/{image}:1.4.1', source)
+                        self.assertIn(f'mintlayer/{image}:{expected_core}', source)
                         self.assertNotIn(f'mintlayer/{image}:latest', source)
                     self.assertIn(f'{REGISTRY}/btc-explorer:latest', source)
                     self.assertIn('mintlayer/bdk-wallet:1.0.0-rc5', source)

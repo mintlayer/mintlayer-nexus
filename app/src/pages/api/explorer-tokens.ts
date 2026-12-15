@@ -31,8 +31,8 @@ const CACHE_TTL_MS = 60_000;
 const MAX_CATEGORY_LENGTH = 32;
 
 const HOSTS: Record<string, string> = {
-  mainnet: 'https://staging.explorer.mintlayer.org',
-  testnet: 'https://staging.lovelace.explorer.mintlayer.org',
+  mainnet: 'https://explorer.mintlayer.org',
+  testnet: 'https://lovelace.explorer.mintlayer.org',
 };
 
 export function explorerTokensBase(network?: string): string | null {
@@ -49,9 +49,28 @@ export interface ExplorerTokenRow {
   tokenId: string;
   ticker: string;
   displayName: string | null;
+  logoUrl: string | null;
   categories: string[];
   circulatingSupply: string;
   decimals: number;
+}
+
+function sanitizeExplorerLogoUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  // Explorer-hosted IPFS media paths map directly onto our own /ipfs/ proxy
+  if (trimmed.startsWith('/api/ipfs-media/')) {
+    const cidPath = trimmed.slice('/api/ipfs-media/'.length);
+    if (/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(cidPath) && !cidPath.includes('..')) {
+      return `/ipfs/${cidPath}`;
+    }
+    return null;
+  }
+  if (/^https:\/\/[a-z0-9.-]+/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
 }
 
 /** Validates one raw API row; null when anything is off (fail closed). */
@@ -68,6 +87,7 @@ function asRow(raw: unknown): ExplorerTokenRow | null {
     typeof r.displayName === 'string' && r.displayName.length > 0
       ? r.displayName.slice(0, 120)
       : null;
+  const logoUrl = sanitizeExplorerLogoUrl(r.logoUrl);
   const categories = Array.isArray(r.categories)
     ? r.categories
         .filter((c): c is string => typeof c === 'string' && c.length > 0)
@@ -79,7 +99,7 @@ function asRow(raw: unknown): ExplorerTokenRow | null {
     typeof r.decimals === 'number' && Number.isInteger(r.decimals) && r.decimals >= 0 && r.decimals <= 36
       ? r.decimals
       : 0;
-  return { tokenId: r.id, ticker, displayName, categories, circulatingSupply, decimals };
+  return { tokenId: r.id, ticker, displayName, logoUrl, categories, circulatingSupply, decimals };
 }
 
 /** Reads the body with a hard byte cap; null when the cap is exceeded. */
@@ -108,76 +128,90 @@ async function readCapped(res: Response, cap: number): Promise<string | null> {
   return text;
 }
 
-/** Fetches one supply-filter list; returns rows or null on failure. */
-async function fetchList(base: string, filter: string): Promise<ExplorerTokenRow[] | null> {
+type FetchOutcome =
+  | { kind: 'ok'; rows: ExplorerTokenRow[] }
+  | { kind: 'legacy_null' }
+  | { kind: 'err' };
+
+/** Fetches a `/api/tokens-search` query; distinguishes legacy literal `null` from hard failures. */
+async function fetchTokensQuery(base: string, query: string): Promise<FetchOutcome> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
   let res: Response;
   try {
-    res = await fetch(`${base}/api/tokens-search?filter=${encodeURIComponent(filter)}`, {
+    res = await fetch(`${base}/api/tokens-search?${query}`, {
       signal: controller.signal,
       redirect: 'error',
       headers: { accept: 'application/json' },
     });
   } catch {
     clearTimeout(timer);
-    return null;
+    return { kind: 'err' };
   }
 
   if (res.status !== 200) {
     clearTimeout(timer);
-    return null;
+    return { kind: 'err' };
   }
   const contentType = (res.headers.get('content-type') ?? '').split(';')[0].trim();
   if (contentType !== 'application/json') {
     clearTimeout(timer);
-    return null;
+    return { kind: 'err' };
   }
   const declared = Number(res.headers.get('content-length') ?? '0');
   if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
     clearTimeout(timer);
-    return null;
+    return { kind: 'err' };
   }
 
-  // Streamed read with a hard cap - chunked responses without a
-  // content-length header can't blow the heap. The abort timer stays armed
-  // until the body is fully read: a server that sends headers promptly
-  // then stalls the body must not hold the route open for minutes past
-  // the deadline (the in-flight guard would block every caller).
   let text: string | null;
   try {
     text = await readCapped(res, MAX_RESPONSE_BYTES);
   } finally {
     clearTimeout(timer);
   }
-  if (text === null) return null;
+  if (text === null) return { kind: 'err' };
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
   } catch {
-    return null;
+    return { kind: 'err' };
   }
-  // Old builds answer a param-less/unknown-param request with `null`.
-  if (!Array.isArray(parsed)) return null;
-  return parsed
-    .map(asRow)
-    .filter((row): row is ExplorerTokenRow => row !== null);
+  if (parsed === null) return { kind: 'legacy_null' };
+  if (!Array.isArray(parsed)) return { kind: 'err' };
+  return {
+    kind: 'ok',
+    rows: parsed.map(asRow).filter((row): row is ExplorerTokenRow => row !== null),
+  };
 }
 
 let cache: { at: number; rows: ExplorerTokenRow[] } | null = null;
 let inFlight: Promise<ExplorerTokenRow[] | null> | null = null;
 
-/** Fetches both filter lists, merged by token id. */
-function fetchMergedRows(base: string): Promise<ExplorerTokenRow[] | null> {
-  return Promise.all([fetchList(base, 'Fixed'), fetchList(base, 'Lockable')]).then(
-    ([fixed, lockable]) => {
-      if (fixed === null || lockable === null) return null;
-      const byId = new Map<string, ExplorerTokenRow>();
-      for (const row of [...fixed, ...lockable]) byId.set(row.tokenId, row);
-      return [...byId.values()];
-    },
-  );
+/**
+ * Fetches all verified tokens from the Explorer:
+ *  1. Primary: `?verified=1` (1 request, covers Fixed + Lockable + Unlimited on explorer-neo).
+ *  2. Legacy fallback: if an older mirror answers `?verified=1` with literal JSON `null`,
+ *     fall back to merging `filter=Fixed` + `filter=Lockable`.
+ */
+async function fetchMergedRows(base: string): Promise<ExplorerTokenRow[] | null> {
+  const direct = await fetchTokensQuery(base, 'verified=1');
+  if (direct.kind === 'ok') {
+    const byId = new Map<string, ExplorerTokenRow>();
+    for (const row of direct.rows) byId.set(row.tokenId, row);
+    return [...byId.values()];
+  }
+  if (direct.kind === 'err') return null;
+
+  const [fixed, lockable] = await Promise.all([
+    fetchTokensQuery(base, 'filter=Fixed'),
+    fetchTokensQuery(base, 'filter=Lockable'),
+  ]);
+  if (fixed.kind !== 'ok' || lockable.kind !== 'ok') return null;
+  const byId = new Map<string, ExplorerTokenRow>();
+  for (const row of [...fixed.rows, ...lockable.rows]) byId.set(row.tokenId, row);
+  return [...byId.values()];
 }
 
 /** Test hook: clears the module-level cache. */

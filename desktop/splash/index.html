@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mintlayer Nexus</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: #030712;
+        color: #f3f4f6;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        user-select: none;
+      }
+      .card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 18px;
+        padding: 36px 44px;
+        border-radius: 16px;
+        background: #111827;
+        border: 1px solid #1f2937;
+        box-shadow: 0 24px 48px rgba(0, 0, 0, 0.45);
+        max-width: 520px;
+        text-align: center;
+      }
+      .card.is-error {
+        max-width: 680px;
+        border-color: rgba(239, 68, 68, 0.45);
+      }
+      .spinner {
+        width: 44px;
+        height: 44px;
+        border-radius: 9999px;
+        border: 3px solid #1f2937;
+        border-top-color: #10b981;
+        animation: spin 0.9s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      h1 {
+        margin: 0;
+        font-size: 1.2rem;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      p {
+        margin: 0;
+        font-size: 0.875rem;
+        color: #9ca3af;
+        line-height: 1.5;
+      }
+      .badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 9999px;
+        font-size: 0.75rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        background: rgba(16, 185, 129, 0.12);
+        color: #6ee7b7;
+        border: 1px solid rgba(16, 185, 129, 0.25);
+      }
+      .badge.is-error {
+        background: rgba(239, 68, 68, 0.14);
+        color: #fca5a5;
+        border-color: rgba(239, 68, 68, 0.35);
+      }
+      .error-box {
+        width: 100%;
+        max-height: 260px;
+        overflow: auto;
+        margin: 4px 0 0;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: #090d16;
+        border: 1px solid rgba(239, 68, 68, 0.3);
+        color: #fecaca;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.76rem;
+        line-height: 1.45;
+        text-align: left;
+        white-space: pre-wrap;
+        word-break: break-word;
+        user-select: text;
+      }
+      .logs-hint {
+        font-size: 0.78rem;
+        color: #9ca3af;
+        user-select: text;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card" id="card">
+      <div class="spinner" id="spinner" aria-hidden="true"></div>
+      <span class="badge" id="badge">LOCAL FULL NODE</span>
+      <h1 id="heading">Starting Mintlayer Nexus</h1>
+      <p id="status">
+        Booting local <code>node-daemon</code>, <code>wallet-rpc-daemon</code>, and the local interface on <code>127.0.0.1</code>…
+      </p>
+      <pre class="error-box" id="error-box" hidden></pre>
+      <p class="logs-hint" id="logs-hint" hidden></p>
+    </div>
+    <script>
+      window.__mlShowStartupError = function (message, logsDir) {
+        var card = document.getElementById('card');
+        var spinner = document.getElementById('spinner');
+        var badge = document.getElementById('badge');
+        var heading = document.getElementById('heading');
+        var status = document.getElementById('status');
+        var errBox = document.getElementById('error-box');
+        var logsHint = document.getElementById('logs-hint');
+        if (card) card.classList.add('is-error');
+        if (spinner) spinner.style.display = 'none';
+        if (badge) {
+          badge.classList.add('is-error');
+          badge.textContent = 'STARTUP ERROR';
+        }
+        if (heading) heading.textContent = 'Mintlayer Nexus failed to start local web interface';
+        if (status) {
+          status.textContent =
+            'A local background process exited or could not bind its localhost port. Diagnostic details:';
+        }
+        if (errBox) {
+          errBox.hidden = false;
+          errBox.textContent = String(message || 'Unknown startup error');
+        }
+        if (logsHint && logsDir) {
+          logsHint.hidden = false;
+          logsHint.textContent = 'Logs directory: ' + String(logsDir);
+        }
+      };
+    </script>
+  </body>
+</html>

@@ -125,6 +125,32 @@ describe('POST /api/features/enable', () => {
     });
   });
 
+  it('queues a batch of services (indexer + bitcoin) with a single 2FA step-up', async () => {
+    const res = await ENABLE(
+      req('/api/features/enable', {
+        services: [
+          { service: 'indexer' },
+          { service: 'bitcoin', network: 'mainnet', pruned: true },
+        ],
+        totp_code: '123456',
+      }),
+    );
+    expect(res.status).toBe(202);
+    expect(requireStepUp).toHaveBeenCalledTimes(1);
+    expect(await res.json()).toEqual({
+      ok: true,
+      queued: true,
+      services: ['indexer', 'bitcoin'],
+    });
+    expect(await readReq('indexer.req')).toEqual({ action: 'enable', service: 'indexer' });
+    expect(await readReq('bitcoin.req')).toEqual({
+      action: 'enable',
+      service: 'bitcoin',
+      network: 'mainnet',
+      pruned: true,
+    });
+  });
+
   it('queues a bare indexer request without bitcoin-only fields', async () => {
     expect((await ENABLE(req('/api/features/enable', { service: 'indexer' }))).status).toBe(202);
     const body = await readReq('indexer.req');
@@ -242,5 +268,43 @@ describe('GET /api/features/status (web-gui service)', () => {
     expect(res.status).toBe(200);
     expect(data.services['web-gui'].enabled).toBe(true);
     expect(data.services['web-gui'].pending).toBe(true);
+  });
+});
+
+describe('Desktop 1-click Local Indexer & Bitcoin ON/OFF toggles (ML_RUNTIME=desktop)', () => {
+  it('enables and disables indexer and bitcoin without requiring 2FA step-up when ML_RUNTIME=desktop', async () => {
+    process.env.ML_RUNTIME = 'desktop';
+    vi.mocked(requireStepUp).mockReturnValue({ ok: false, status: 403, error: '2FA required' });
+    try {
+      const enIdxRes = await ENABLE(req('/api/features/enable', { service: 'indexer' }));
+      expect(enIdxRes.status).toBe(202);
+      expect(await readReq('indexer.req')).toEqual({ action: 'enable', service: 'indexer' });
+
+      const enBtcRes = await ENABLE(req('/api/features/enable', { service: 'bitcoin', network: 'mainnet', pruned: true }));
+      expect(enBtcRes.status).toBe(202);
+      expect(await readReq('bitcoin.req')).toEqual({
+        action: 'enable',
+        service: 'bitcoin',
+        network: 'mainnet',
+        pruned: true,
+      });
+
+      // Remove queued files so disable can queue cleanly
+      await rm(join(dir, 'indexer.req'), { force: true });
+      await rm(join(dir, 'bitcoin.req'), { force: true });
+      process.env.INDEXER_ENABLED = 'true';
+      isBitcoinEnabled.mockReturnValue(true);
+
+      const disIdxRes = await DISABLE(req('/api/features/disable', { service: 'indexer' }));
+      expect(disIdxRes.status).toBe(202);
+      expect(await readReq('indexer.req')).toEqual({ action: 'disable', service: 'indexer' });
+
+      const disBtcRes = await DISABLE(req('/api/features/disable', { service: 'bitcoin' }));
+      expect(disBtcRes.status).toBe(202);
+      expect(await readReq('bitcoin.req')).toEqual({ action: 'disable', service: 'bitcoin' });
+    } finally {
+      delete process.env.ML_RUNTIME;
+      delete process.env.INDEXER_ENABLED;
+    }
   });
 });

@@ -1,0 +1,108 @@
+---
+import { INDEXER_START_CMD } from '@/lib/indexer';
+import { isDesktopRuntime } from '@/lib/paths';
+
+export interface Props {
+  description: string;
+}
+
+const { description } = Astro.props;
+const isDesktop = isDesktopRuntime();
+---
+
+<div
+  id="indexer-warning"
+  style="display:none"
+  class="rounded-lg border border-amber-700 bg-amber-900/20 p-4 mb-6 text-amber-300 text-sm"
+>
+  {isDesktop ? (
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <strong class="block mb-0.5">Local Indexer is off</strong>
+        <span id="desktop-indexer-banner-msg" class="text-amber-200/80">{description}</span>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button
+          id="desktop-enable-indexer-btn"
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-lg bg-mint-600 hover:bg-mint-700 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 py-1.5 text-xs font-semibold text-white transition-colors cursor-pointer"
+        >
+          Turn On Local Indexer
+        </button>
+        <a
+          href="/management/settings#optional-services"
+          class="inline-flex items-center rounded-lg border border-amber-700/60 hover:bg-amber-900/30 px-3 py-1.5 text-xs font-medium text-amber-200 transition-colors"
+        >
+          Settings
+        </a>
+      </div>
+    </div>
+  ) : (
+    <>
+      <strong class="block mb-1">Indexer not running</strong>
+      {description}
+      {' '}Start it with:
+      <code class="block mt-2 rounded bg-gray-900 px-3 py-1.5 text-xs text-gray-300 font-mono">{INDEXER_START_CMD}</code>
+    </>
+  )}
+</div>
+
+{isDesktop && (
+  <script>
+    const btn = document.getElementById('desktop-enable-indexer-btn') as HTMLButtonElement | null;
+    const msg = document.getElementById('desktop-indexer-banner-msg');
+    if (btn) {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        btn.textContent = 'Starting…';
+        if (msg) msg.textContent = 'Starting local embedded PostgreSQL and blockchain scanner…';
+        const startedAt = Date.now();
+        try {
+          const res = await fetch('/api/features/enable', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ service: 'indexer' }),
+          });
+          if (res.status !== 202) {
+            const data = await res.json().catch(() => ({}));
+            if (msg) msg.textContent = (data as { error?: string }).error ?? `Failed to enable indexer (${res.status})`;
+            btn.disabled = false;
+            btn.textContent = 'Turn On Local Indexer';
+            return;
+          }
+          const timer = window.setInterval(async () => {
+            if (Date.now() - startedAt > 5 * 60_000) {
+              window.clearInterval(timer);
+              window.location.reload();
+              return;
+            }
+            try {
+              const stRes = await fetch('/api/features/status');
+              const stData = await stRes.json() as {
+                services?: { indexer?: { pending: boolean; lastResult: { ok: boolean; error?: string; at: number | null } | null } };
+              };
+              const idx = stData.services?.indexer;
+              if (!idx || idx.pending) return;
+              if (idx.lastResult && idx.lastResult.at !== null && idx.lastResult.at >= startedAt - 60_000) {
+                window.clearInterval(timer);
+                if (!idx.lastResult.ok) {
+                  if (msg) msg.textContent = idx.lastResult.error ?? 'Failed to start local indexer.';
+                  btn.disabled = false;
+                  btn.textContent = 'Turn On Local Indexer';
+                  return;
+                }
+                window.location.reload();
+              }
+            } catch {
+              // Astro SSR process restarts briefly when enabling the indexer; keep polling until it answers
+            }
+          }, 1500);
+        } catch {
+          if (msg) msg.textContent = 'Could not reach local server.';
+          btn.disabled = false;
+          btn.textContent = 'Turn On Local Indexer';
+        }
+      });
+    }
+  </script>
+)}

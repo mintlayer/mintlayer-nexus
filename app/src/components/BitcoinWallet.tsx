@@ -70,7 +70,15 @@ const primaryBtn = 'rounded-lg bg-mint-700 hover:bg-mint-600 px-4 py-2 text-sm f
 const totpInput = `${input} max-w-[8rem] tracking-[0.3em] text-center`;
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export default function BitcoinWallet({ explorerUrl, advancedUi = false }: { explorerUrl?: string | null; advancedUi?: boolean }) {
+export default function BitcoinWallet({
+  explorerUrl,
+  advancedUi = false,
+  isDesktop = false,
+}: {
+  explorerUrl?: string | null;
+  advancedUi?: boolean;
+  isDesktop?: boolean;
+}) {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -92,7 +100,9 @@ export default function BitcoinWallet({ explorerUrl, advancedUi = false }: { exp
   // Link to the Mintlayer seed (server-side reveal - words never transit the browser)
   const [linkPassword, setLinkPassword] = useState('');
   const [linkTotp, setLinkTotp] = useState('');
+  const [linkScanFromNow, setLinkScanFromNow] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [switchingNodeMode, setSwitchingNodeMode] = useState(false);
 
   // Send form
   const [sendTo, setSendTo] = useState('');
@@ -207,11 +217,19 @@ export default function BitcoinWallet({ explorerUrl, advancedUi = false }: { exp
     try {
       await api<Record<string, unknown>>('/api/bitcoin/link-seed', {
         method: 'POST',
-        body: JSON.stringify({ password: linkPassword, totp_code: linkTotp.trim() }),
+        body: JSON.stringify({
+          password: linkPassword,
+          totp_code: linkTotp.trim(),
+          ...(linkScanFromNow ? { scan_from_now: true } : {}),
+        }),
       });
       setLinkPassword('');
       setLinkTotp('');
-      showNotice('BTC wallet linked to your Mintlayer seed. It is now scanning for funds.');
+      showNotice(
+        linkScanFromNow
+          ? 'BTC wallet linked to your Mintlayer seed (tracking transactions from today onward).'
+          : 'BTC wallet linked to your Mintlayer seed. It is now scanning for funds.',
+      );
       await refresh();
     } catch (err) {
       setLinkTotp('');
@@ -227,6 +245,68 @@ export default function BitcoinWallet({ explorerUrl, advancedUi = false }: { exp
       }
     } finally {
       setBusy(false);
+    }
+  }
+
+  /** Desktop 1-click switch between Pruned (~55 GB) and Full Archival (~700 GB) local Bitcoin Core mode. */
+  async function switchDesktopBitcoinMode(pruned: boolean) {
+    if (!isDesktop || switchingNodeMode) return;
+    const rawNet = overview?.status?.network;
+    const network: 'mainnet' | 'testnet' | 'regtest' =
+      rawNet === 'testnet' || rawNet === 'regtest' ? rawNet : 'mainnet';
+    setSwitchingNodeMode(true);
+    setLinkError(null);
+    setSetupError(null);
+    showNotice(
+      pruned
+        ? 'Switching local Bitcoin node to Pruned mode (~55 GB)…'
+        : 'Switching local Bitcoin node to Full Archival mode (~700 GB) and restarting bitcoind…',
+    );
+    const startedAt = Date.now();
+    try {
+      const res = await fetch('/api/features/enable', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ service: 'bitcoin', network, pruned }),
+      });
+      if (res.status !== 202) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? `Mode switch failed (${res.status})`);
+      }
+      // Poll /api/features/status until the desktop supervisor restarts bitcoind + Astro SSR
+      let sawRestart = false;
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 1200));
+        try {
+          const stRes = await fetch('/api/features/status');
+          if (!stRes.ok) continue;
+          const st = (await stRes.json()) as {
+            services?: { bitcoin?: { pending: boolean; lastResult: { ok: boolean; error?: string; at: number | null } | null } };
+          };
+          const btc = st.services?.bitcoin;
+          if (btc && !btc.pending && btc.lastResult?.at && btc.lastResult.at >= startedAt - 5_000) {
+            if (!btc.lastResult.ok) {
+              throw new Error(btc.lastResult.error ?? 'Failed to switch Bitcoin node mode.');
+            }
+            window.location.reload();
+            return;
+          }
+          if (sawRestart && btc && !btc.pending) {
+            window.location.reload();
+            return;
+          }
+        } catch (pollErr) {
+          if (pollErr instanceof Error && pollErr.message.includes('Failed to switch')) {
+            throw pollErr;
+          }
+          // Transient connection drop while Astro SSR restarts with new BITCOIN_PRUNE env
+          sawRestart = true;
+        }
+      }
+      window.location.reload();
+    } catch (err) {
+      setSwitchingNodeMode(false);
+      showNotice((err as Error).message, true);
     }
   }
 
@@ -377,12 +457,24 @@ export default function BitcoinWallet({ explorerUrl, advancedUi = false }: { exp
       <div className={card}>
         <h2 className="text-base font-semibold text-gray-100 mb-2">Couldn&apos;t load the Bitcoin wallet</h2>
         <p className="text-sm text-red-400 mb-3">{loadError}</p>
-        <p className="text-sm text-gray-400 mb-4">
-          If the Bitcoin stack isn&apos;t running, start it from the host:
-        </p>
-        <code className="block rounded bg-gray-800 px-3 py-2 text-xs font-mono text-mint-400 mb-4">
-          docker compose --profile bitcoin up -d
-        </code>
+        {isDesktop ? (
+          <p className="text-sm text-gray-400 mb-4">
+            Make sure the Local Bitcoin Node &amp; Wallet switch is turned ON in{' '}
+            <a href="/management/settings#optional-services" className="text-mint-400 underline hover:text-mint-300">
+              Settings → Optional services
+            </a>
+            .
+          </p>
+        ) : (
+          <>
+            <p className="text-sm text-gray-400 mb-4">
+              If the Bitcoin stack isn&apos;t running, start it from the host:
+            </p>
+            <code className="block rounded bg-gray-800 px-3 py-2 text-xs font-mono text-mint-400 mb-4">
+              docker compose --profile bitcoin up -d
+            </code>
+          </>
+        )}
         <button onClick={refresh} className={primaryBtn}>Retry</button>
       </div>
     );
@@ -460,12 +552,24 @@ export default function BitcoinWallet({ explorerUrl, advancedUi = false }: { exp
       {offline && (
         <div className={card}>
           <h2 className="text-base font-semibold text-gray-100 mb-2">Bitcoin node is not running</h2>
-          <p className="text-sm text-gray-400 mb-3">
-            Start the optional Bitcoin stack from the host:
-          </p>
-          <code className="block rounded bg-gray-800 px-3 py-2 text-xs font-mono text-mint-400">
-            docker compose --profile bitcoin up -d
-          </code>
+          {isDesktop ? (
+            <p className="text-sm text-gray-400">
+              Turn ON the Local Bitcoin Node &amp; Wallet in{' '}
+              <a href="/management/settings#optional-services" className="text-mint-400 underline hover:text-mint-300">
+                Settings → Optional services
+              </a>{' '}
+              or wait a few seconds while <code className="font-mono text-xs text-gray-300">bitcoind</code> initializes.
+            </p>
+          ) : (
+            <>
+              <p className="text-sm text-gray-400 mb-3">
+                Start the optional Bitcoin stack from the host:
+              </p>
+              <code className="block rounded bg-gray-800 px-3 py-2 text-xs font-mono text-mint-400">
+                docker compose --profile bitcoin up -d
+              </code>
+            </>
+          )}
         </div>
       )}
 
@@ -492,6 +596,53 @@ export default function BitcoinWallet({ explorerUrl, advancedUi = false }: { exp
             one seed, both chains (Bitcoin keys derive via BIP84 from the same words).
             Your password and 2FA code are verified on the server; the words themselves never leave it.
           </p>
+          {node?.pruned && (
+            <div className="mb-4 rounded-lg border border-amber-700/60 bg-amber-950/30 p-3.5 text-xs text-amber-200 space-y-2.5">
+              <p className="font-medium text-amber-100">
+                Your Bitcoin node is running in Pruned mode (~55 GB — keeps recent blocks only).
+              </p>
+              <p className="text-amber-200/85">
+                Choose how you want to link this seed:
+              </p>
+              <label className="flex items-start gap-2.5 cursor-pointer rounded-md border border-amber-800/60 bg-gray-900/60 p-2.5 hover:border-amber-600/70 transition-colors">
+                <input
+                  id="btc-link-scan-from-now"
+                  type="checkbox"
+                  checked={linkScanFromNow}
+                  onChange={(e) => {
+                    setLinkScanFromNow(e.target.checked);
+                    setLinkError(null);
+                  }}
+                  className="mt-0.5 w-4 h-4 rounded border-gray-600 bg-gray-800 text-mint-600 focus:ring-mint-500"
+                />
+                <span className="text-gray-200">
+                  <span className="font-semibold">This seed has no prior Bitcoin history</span> — keep Pruned mode (~55 GB) and track BTC transactions from today onward.
+                  <span className="block text-[11px] text-gray-400 mt-0.5">
+                    Pick this if you just created this wallet or never received BTC on this seed before today.
+                  </span>
+                </span>
+              </label>
+              {isDesktop ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-[11px] text-amber-200/80">
+                    Already hold older BTC on this seed? Switch to a full archival node to download &amp; scan from block 0:
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy || switchingNodeMode}
+                    onClick={() => void switchDesktopBitcoinMode(false)}
+                    className="rounded-lg border border-amber-600/80 bg-amber-900/40 hover:bg-amber-800/50 px-3 py-1.5 text-xs font-medium text-amber-100 transition-colors disabled:opacity-50"
+                  >
+                    {switchingNodeMode ? 'Switching to Full Node…' : 'Switch to Full Archival Node (~700 GB)'}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-amber-200/80">
+                  If this seed holds older BTC received in the past, switch your host Bitcoin node to full archival mode (<code className="font-mono">BITCOIN_PRUNE=0</code>, <code className="font-mono">BITCOIN_TXINDEX=1</code>) and resync before linking.
+                </p>
+              )}
+            </div>
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -524,12 +675,14 @@ export default function BitcoinWallet({ explorerUrl, advancedUi = false }: { exp
               <p className="mt-1 text-xs text-gray-500">Moving key material requires a fresh authenticator code.</p>
             </div>
             {linkError && <p className="text-sm text-red-400">{linkError}</p>}
-            <button type="submit" disabled={busy || linkTotp.length !== 6 || linkPassword === ''} className={primaryBtn}>
+            <button type="submit" disabled={busy || switchingNodeMode || linkTotp.length !== 6 || linkPassword === ''} className={primaryBtn}>
               {busy ? 'Linking…' : 'Link BTC wallet to my Mintlayer seed'}
             </button>
           </form>
           <p className="mt-3 text-xs text-gray-500">
-            The BTC wallet scans the full chain so coins received before today are found too.
+            {node?.pruned && linkScanFromNow
+              ? 'Pruned mode: the BTC wallet will track transactions from today onward.'
+              : 'Full-history mode scans the entire chain so coins received before today are found too.'}
           </p>
         </div>
 
@@ -601,6 +754,23 @@ export default function BitcoinWallet({ explorerUrl, advancedUi = false }: { exp
             <p className="text-sm text-gray-400 mb-3">
               Enter your seed phrase (12, 15, 18, 21 or 24 words). It is stored by the BTC sidecar on this machine.
             </p>
+            {node?.pruned && (
+              <div className="mb-3 rounded-lg border border-amber-700/60 bg-amber-950/40 p-3 text-xs text-amber-200 space-y-2">
+                <p>
+                  Restoring an existing BTC seed requires a <span className="font-semibold">Full Archival node (~700 GB)</span> so old transactions are not missed; your node is currently in Pruned mode.
+                </p>
+                {isDesktop && (
+                  <button
+                    type="button"
+                    disabled={busy || switchingNodeMode}
+                    onClick={() => void switchDesktopBitcoinMode(false)}
+                    className="rounded-lg border border-amber-600/80 bg-amber-900/40 hover:bg-amber-800/50 px-3 py-1.5 text-xs font-medium text-amber-100 transition-colors disabled:opacity-50"
+                  >
+                    {switchingNodeMode ? 'Switching to Full Node…' : 'Switch to Full Archival Node (~700 GB)'}
+                  </button>
+                )}
+              </div>
+            )}
             <form onSubmit={submitRestore} className="space-y-3">
               <div>
                 <label htmlFor="btc-restore-seed" className="block text-xs text-gray-400 mb-1">Seed phrase</label>
@@ -721,8 +891,9 @@ export default function BitcoinWallet({ explorerUrl, advancedUi = false }: { exp
                   </p>
                   {!overview.status?.loadError && (
                     <p>
-                      Try Sync, and if it persists restart the bitcoin wallet service (docker
-                      compose --profile bitcoin up -d).
+                      {isDesktop
+                        ? 'Try Sync, and if it persists toggle the Local Bitcoin service off and back on in Settings → Optional services.'
+                        : 'Try Sync, and if it persists restart the bitcoin wallet service (docker compose --profile bitcoin up -d).'}
                     </p>
                   )}
                 </div>

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import Database from 'better-sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +15,7 @@ let tmp;
 /** Write a prefs SQLite with the given key→value (JSON) rows and return its path. */
 function prefsDb(name, prefs) {
   const path = join(tmp, `${name}.sqlite`);
-  const db = new Database(path);
+  const db = new DatabaseSync(path);
   db.exec('CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT)');
   const ins = db.prepare('INSERT INTO prefs (key, value) VALUES (?, ?)');
   for (const [k, v] of Object.entries(prefs)) ins.run(k, JSON.stringify(v));
@@ -45,7 +45,7 @@ describe('readPerms - fail closed', () => {
 
   it('returns all-false when the prefs table is absent (corrupt DB)', () => {
     const path = join(tmp, 'corrupt.sqlite');
-    const db = new Database(path);
+    const db = new DatabaseSync(path);
     db.exec('CREATE TABLE other (x)');
     db.close();
     process.env.PREFS_DB_PATH = path;
