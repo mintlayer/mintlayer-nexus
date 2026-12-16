@@ -102,11 +102,13 @@ async function main() {
   try {
     const archivePath = join(tmp, archiveName);
     writeFileSync(archivePath, archiveBuf);
-    if (spec.ext === 'tar.gz') {
+    if (process.platform === 'win32') {
+      // Explicitly invoke System32\tar.exe (bsdtar/libarchive) rather than Git Bash's /usr/bin/tar
+      // (GNU tar), which treats `C:\...` drive letters as remote hosts and cannot unpack `.zip`.
+      const winTar = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+      execFileSync(winTar, [spec.ext === 'tar.gz' ? '-xzf' : '-xf', archivePath, '-C', tmp]);
+    } else if (spec.ext === 'tar.gz') {
       execFileSync('tar', ['-xzf', archivePath, '-C', tmp]);
-    } else if (process.platform === 'win32') {
-      // Windows 10/11 & Server 2022/2025 ship System32\tar.exe (bsdtar) supporting .zip natively
-      execFileSync('tar', ['-xf', archivePath, '-C', tmp]);
     } else {
       execFileSync('unzip', ['-q', archivePath, '-d', tmp]);
     }
