@@ -273,7 +273,8 @@ jobs:
           # Only users who select Kubo and accept the preview use the RC images.
           render_flags=()
           if [[ "$NEXUS_PAGES_KUBO_ENABLED" != true ]]; then
-            render_flags+=(--kubo-preview-tag "$NEXUS_PAGES_KUBO_PREVIEW_TAG" --kubo-core-version 1.4.1)
+            kubo_core_ver="$(node -p "require('./versions.json').mintlayerCore.replace(/^v/, '')")"
+            render_flags+=(--kubo-preview-tag "$NEXUS_PAGES_KUBO_PREVIEW_TAG" --kubo-core-version "$kubo_core_ver")
           fi
           if [[ -n "$NEXUS_PAGES_BITCOIN_TAG" ]]; then
             bitcoin_tag=${NEXUS_PAGES_BITCOIN_TAG#v}
