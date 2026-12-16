@@ -168,10 +168,11 @@ async function main() {
   try {
     const archivePath = join(tmp, spec.name);
     writeFileSync(archivePath, buf);
-    if (spec.ext === 'tar.gz') {
+    if (process.platform === 'win32') {
+      const winTar = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+      execFileSync(winTar, [spec.ext === 'tar.gz' ? '-xzf' : '-xf', archivePath, '-C', tmp]);
+    } else if (spec.ext === 'tar.gz') {
       execFileSync('tar', ['-xzf', archivePath, '-C', tmp]);
-    } else if (process.platform === 'win32') {
-      execFileSync('tar', ['-xf', archivePath, '-C', tmp]);
     } else {
       execFileSync('unzip', ['-q', archivePath, '-d', tmp]);
     }

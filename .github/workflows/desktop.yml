@@ -266,6 +266,9 @@ jobs:
           fi
 
           FEATURES="bundled-postgres"
+          if [[ "${{ runner.os }}" == "Windows" && -n "${USERPROFILE:-}" ]]; then
+            export HOME="$USERPROFILE"
+          fi
           export POSTGRESQL_VERSION="=$(node -p "require('../versions.json').postgres")"
           EXTRA_ARGS=()
           if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then

@@ -393,7 +393,9 @@ async function main() {
       } catch {}
     }
     await sleep(300);
-    rmSync(sandbox, { recursive: true, force: true });
+    try {
+      rmSync(sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+    } catch {}
   }
 
   console.log('[smoke-test] ALL DESKTOP BUNDLE SMOKE CHECKS PASSED');
