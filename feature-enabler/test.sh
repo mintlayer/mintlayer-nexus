@@ -375,4 +375,25 @@ grep -q '^PREVIOUS_WEB_GUI_IMAGE=' "$W/proj/.env" && fail "anchor not consumed (
 rm -rf "$W"
 pass "no-pin install upgrades and rolls back through the compose default"
 
+# 25. purge:bitcoin stops bitcoin containers, disables BITCOIN_ENABLED, drops profile, and runs alpine wipe
+W="$WORK/case25"; mkdir -p "$W/bin" "$W/proj" "$W/req"
+cat > "$W/bin/docker" << 'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$DOCKER_25_LOG"
+exit 0
+EOF
+chmod +x "$W/bin/docker"
+touch "$W/proj/docker-compose.yml"
+printf 'NETWORK=mainnet\nSESSION_SECRET=keep-me\nBITCOIN_ENABLED=true\nCOMPOSE_PROFILES=bitcoin,indexer\n' > "$W/proj/.env"
+printf '{"action":"purge","service":"bitcoin"}\n' > "$W/req/bitcoin.req"
+DOCKER_25_LOG="$W/docker.log" PATH="$W/bin:$PATH" PROJECT_DIR="$W/proj" ENV_FILE="$W/proj/.env" COMPOSE_FILES=docker-compose.yml REQUESTS_DIR="$W/req" sh "$HERE/enabler.sh" --once >/dev/null || fail "enabler exited non-zero (case 25)"
+grep -q '"ok":true' "$W/req/bitcoin.result" || fail "purge bitcoin did not report ok (case 25)"
+grep -q '^BITCOIN_ENABLED=false$' "$W/proj/.env" || fail "purge bitcoin did not set BITCOIN_ENABLED=false (case 25)"
+grep -q '^COMPOSE_PROFILES=indexer$' "$W/proj/.env" || fail "purge bitcoin did not remove bitcoin profile (case 25)"
+grep -q '^SESSION_SECRET=keep-me$' "$W/proj/.env" || fail "purge bitcoin damaged .env secrets (case 25)"
+grep -q 'stop bitcoind btc-explorer bdk-wallet' "$W/docker.log" || fail "purge bitcoin did not stop bitcoin containers (case 25)"
+grep -q '/pd/bitcoin-data/' "$W/docker.log" || fail "purge bitcoin did not wipe bitcoin-data (case 25)"
+rm -rf "$W"
+pass "purge:bitcoin stops containers and wipes downloaded bitcoin data"
+
 printf 'ALL ENABLER TESTS PASSED\n'

@@ -37,10 +37,11 @@ export default function PostWalletServicesStep({
   defaultNetwork = 'mainnet',
   onNavigate,
 }: PostWalletServicesStepProps) {
-  // Both optional services default to ON unless service control is unavailable on a custom host install.
+  // Local Indexer defaults to ON (lightweight, powers DEX/tokens/NFTs).
+  // Bitcoin Core defaults to OFF so users don't unexpectedly download 55–700 GB unless they opt in.
   const canControl = featureEnablerAvailable;
   const [indexerOn, setIndexerOn] = useState<boolean>(indexerAlreadyEnabled || canControl);
-  const [bitcoinOn, setBitcoinOn] = useState<boolean>(bitcoinAlreadyEnabled || canControl);
+  const [bitcoinOn, setBitcoinOn] = useState<boolean>(bitcoinAlreadyEnabled);
   // Brand-new seeds have no historical BTC before today, so Pruned (~55 GB) is safe & compact.
   // Imported/uploaded wallets may hold historical BTC, so Full Node (~700 GB) is pre-selected by default.
   const [bitcoinPruned, setBitcoinPruned] = useState<boolean>(walletOrigin === 'create');
@@ -266,9 +267,10 @@ export default function PostWalletServicesStep({
       <div>
         <h1 className="text-2xl font-bold text-gray-100">Choose Your Local Node Services</h1>
         <p className="mt-1 text-sm text-gray-400">
-          Both services are <strong className="text-gray-200">ON by default</strong> for the complete self-sovereign
-          experience, with zero reliance on third-party APIs. Review the pros and trade-offs below—you can also
-          toggle either service on or off later in <strong className="text-gray-300">Settings → Optional services</strong>.
+          The <strong className="text-gray-200">Local Blockchain Indexer is ON by default</strong> to power tokens,
+          NFTs, and DEX trading, while the <strong className="text-gray-200">Bitcoin Node &amp; Wallet is OFF by default</strong>{' '}
+          to save disk space (~55–700 GB). Review the pros and trade-offs below · you can toggle either service
+          anytime in <strong className="text-gray-300">Settings → Optional services</strong>.
         </p>
       </div>
 
@@ -456,7 +458,7 @@ export default function PostWalletServicesStep({
             <div className="space-y-4 mt-2 flex-1">
               <div className="rounded-lg bg-emerald-950/20 border border-emerald-900/40 p-3.5">
                 <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-2">
-                  Pros (Why keep it ON)
+                  Pros (Why turn it ON)
                 </p>
                 <ul className="space-y-1.5 text-xs text-gray-300 leading-relaxed">
                   <li className="flex gap-2">
@@ -565,7 +567,7 @@ export default function PostWalletServicesStep({
                 </span>
               ) : (
                 <span>
-                  Turned OFF: Saves disk space and bandwidth; only the Mintlayer node will run.
+                  Default OFF: Saves ~55–700 GB of SSD space and bandwidth; turn ON anytime if you want a local Bitcoin node.
                 </span>
               )}
             </p>

@@ -13,7 +13,7 @@ import { resolvePasswordChange, applyPasswordChange } from '@/lib/password-chang
 import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
 import { isFeatureEnablerAvailable, isRequestPending, readFeatureResult } from '@/lib/feature-requests';
 import { kuboAvailable, validIpfsProvider } from '@/lib/kubo';
-import { isDesktopRuntime } from '@/lib/paths';
+import { isDesktopRuntime, getBitcoinDiskUsageBytes, formatDiskBytes } from '@/lib/paths';
 import { join as pathJoin } from 'node:path';
 import pkg from '../../../package.json';
 import { ROOT_CA_PATH, DOWNLOAD_FILENAME } from '@/lib/https-ca';
@@ -333,6 +333,9 @@ const bitcoinShowUi = bitcoinEnabled && getPref<boolean>('bitcoin.show_ui') !== 
 const featureEnablerAvailable = await isFeatureEnablerAvailable();
 const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
 const bitcoinServicePending = await isRequestPending('bitcoin');
+const bitcoinDiskBytes = isDesktop ? getBitcoinDiskUsageBytes() : 0;
+const bitcoinDiskLabel = bitcoinDiskBytes > 0 ? formatDiskBytes(bitcoinDiskBytes) : '';
+const showBitcoinPurge = isDesktop ? (bitcoinDiskBytes > 0 || bitcoinEnabled) : advancedUi;
 const bitcoinPruned = process.env.BITCOIN_PRUNE !== '0';
 const indexerServicePending = await isRequestPending('indexer');
 const bitcoinServiceResult = await readFeatureResult('bitcoin');
@@ -1310,6 +1313,61 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 </form>
               </div>
             )}
+            {showBitcoinPurge && (
+              <div class="mt-3 pt-3 border-t border-gray-800/80">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="text-xs text-gray-400">
+                    {bitcoinDiskLabel ? (
+                      <>
+                        Downloaded Bitcoin data on disk:{' '}
+                        <strong class="text-gray-200 font-mono">{bitcoinDiskLabel}</strong>
+                      </>
+                    ) : (
+                      <>Free disk space by removing downloaded Bitcoin Core blocks and BTC sync cache.</>
+                    )}
+                  </span>
+                  <button
+                    id="svc-bitcoin-purge-toggle"
+                    type="button"
+                    disabled={bitcoinServicePending}
+                    data-testid="purge-bitcoin"
+                    class="rounded-md border border-red-900/70 bg-red-950/30 hover:bg-red-950/60 px-2.5 py-1 text-xs font-medium text-red-300 transition-colors disabled:opacity-50"
+                  >
+                    {bitcoinEnabled ? 'Stop & Delete Bitcoin Data…' : 'Delete Downloaded Bitcoin Data…'}
+                  </button>
+                </div>
+                <form id="svc-bitcoin-purge-form" class="hidden mt-3 space-y-3 max-w-md rounded-lg border border-red-900/50 bg-gray-950/60 p-3.5" novalidate>
+                  <p class="text-xs text-amber-300/90 leading-relaxed">
+                    Permanently deletes local Bitcoin Core blocks (<code class="font-mono">bitcoin-data</code>) and BTC
+                    wallet sync cache to reclaim SSD space. Your Mintlayer node, Mintlayer wallet, and recovery seed
+                    are not affected.
+                  </p>
+                  <div>
+                    <label class="block text-xs text-gray-400 mb-1" for="svc-bitcoin-totp-purge">2FA code</label>
+                    <input
+                      id="svc-bitcoin-totp-purge" name="totp_code" type="text" required
+                      inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="000000"
+                      autocomplete="one-time-code"
+                      class="w-full px-3 py-2 rounded-lg bg-gray-800 border border-gray-700 text-gray-100 text-sm
+                             placeholder:text-gray-600 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-transparent
+                             tracking-[0.4em] text-center font-mono transition"
+                    />
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <button type="submit"
+                      class="py-1.5 px-3.5 rounded-lg bg-red-800 hover:bg-red-700 text-white text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-red-600 focus:ring-offset-2 focus:ring-offset-gray-900"
+                    >
+                      Delete Bitcoin Data
+                    </button>
+                    <button type="button" id="svc-bitcoin-purge-cancel"
+                      class="py-1.5 px-3.5 rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800 text-xs transition-colors"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
           </div>
 
           <div class="rounded-lg border border-gray-800 bg-gray-800/40 p-4" data-service="indexer">
@@ -1464,7 +1522,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
         async function postFeatureRequest(
           svc: string,
-          action: 'enable' | 'disable',
+          action: 'enable' | 'disable' | 'purge',
           totp?: string
         ): Promise<{ ok: boolean; error?: string }> {
           const body: Record<string, unknown> = { service: svc };
@@ -1538,6 +1596,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 setNote(svc, state.lastResult.error ?? 'The last request failed.', 'error');
                 document.getElementById(`svc-${svc}-toggle`)?.removeAttribute('disabled');
                 document.getElementById(`svc-${svc}-switch`)?.removeAttribute('disabled');
+                document.getElementById(`svc-${svc}-purge-toggle`)?.removeAttribute('disabled');
                 return;
               }
               window.location.reload();
@@ -1649,6 +1708,34 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             }
             setNote(svc, 'Request accepted - applying. This can take several minutes.', 'info');
             watchRequest(svc);
+          });
+        }
+
+        const btcPurgeToggle = document.getElementById('svc-bitcoin-purge-toggle') as HTMLButtonElement | null;
+        const btcPurgeForm = document.getElementById('svc-bitcoin-purge-form') as HTMLFormElement | null;
+        const btcPurgeCancel = document.getElementById('svc-bitcoin-purge-cancel') as HTMLButtonElement | null;
+        if (btcPurgeToggle && btcPurgeForm) {
+          btcPurgeToggle.addEventListener('click', () => btcPurgeForm.classList.toggle('hidden'));
+          btcPurgeCancel?.addEventListener('click', () => btcPurgeForm.classList.add('hidden'));
+          btcPurgeForm.addEventListener('submit', async (ev) => {
+            ev.preventDefault();
+            const totpInput = btcPurgeForm.querySelector<HTMLInputElement>('input[name="totp_code"]');
+            const totp = (totpInput?.value ?? '').trim();
+            if (!/^[0-9]{6}$/.test(totp)) {
+              setNote('bitcoin', 'Enter your 6-digit 2FA code to delete downloaded Bitcoin data.', 'error');
+              return;
+            }
+            btcPurgeToggle.disabled = true;
+            btcPurgeForm.classList.add('hidden');
+            setNote('bitcoin', 'Stopping Bitcoin (if running) and deleting downloaded Bitcoin chain data…', 'info');
+            const outcome = await postFeatureRequest('bitcoin', 'purge', totp);
+            if (!outcome.ok) {
+              setNote('bitcoin', outcome.error ?? 'Could not delete Bitcoin data.', 'error');
+              btcPurgeToggle.disabled = false;
+              if (totpInput) totpInput.value = '';
+              return;
+            }
+            watchRequest('bitcoin');
           });
         }
       </script>

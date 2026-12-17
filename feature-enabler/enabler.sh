@@ -358,6 +358,16 @@ apply_request() {
             pf_remove bitcoin
             compose up -d web-gui
             ;;
+        purge:bitcoin)
+            log "stopping bitcoin services and purging downloaded bitcoin data"
+            compose stop $bitcoin_services
+            set_env_key "$ENV_FILE" BITCOIN_ENABLED false
+            pf_remove bitcoin
+            docker run --rm -v "$PROJECT_DIR:/pd" alpine:3.20 sh -c \
+                'rm -rf /pd/bitcoin-data/* /pd/bitcoin-data/.[!.]* /pd/bitcoin-data/..?* /pd/bitcoin-wallet-data/* /pd/bitcoin-wallet-data/.[!.]* /pd/bitcoin-wallet-data/..?* 2>/dev/null || true' \
+                || { log "purge helper failed"; return 1; }
+            compose up -d web-gui
+            ;;
         enable:indexer)
             [ -f "$ENV_FILE" ] || { log "env file missing: $ENV_FILE"; return 1; }
             # A first-time indexer enable needs a postgres password: the
@@ -448,7 +458,7 @@ process_file() {
     bitcoind=$(printf '%s' "$payload" | grep -o '"bitcoind":"[A-Za-z0-9._-]*"' | head -1 | cut -d'"' -f4)
 
     case "$action:$service" in
-        enable:bitcoin|disable:bitcoin|enable:indexer|disable:indexer|upgrade:web-gui|rollback:web-gui) ;;
+        enable:bitcoin|disable:bitcoin|purge:bitcoin|enable:indexer|disable:indexer|upgrade:web-gui|rollback:web-gui) ;;
         *) write_result "$service" false "invalid action"; rm -f "$path.lock"; return 0 ;;
     esac
     if [ "$action" = "upgrade" ]; then

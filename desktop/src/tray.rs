@@ -10,11 +10,18 @@ use tracing::{error, info};
 
 const ID_OPEN_WINDOW: &str = "open_window";
 const ID_OPEN_BROWSER: &str = "open_browser";
+const ID_OPEN_DATA_DIR: &str = "open_data_dir";
+const ID_PREVENT_SLEEP: &str = "prevent_sleep";
 const ID_NET_MAINNET: &str = "net_mainnet";
 const ID_NET_TESTNET: &str = "net_testnet";
 const ID_QUIT: &str = "quit_all";
 
-pub fn setup_tray(app: &AppHandle, supervisor: SharedSupervisor, initial_net: MlNetwork) -> Result<()> {
+pub fn setup_tray(
+    app: &AppHandle,
+    supervisor: SharedSupervisor,
+    initial_net: MlNetwork,
+    initial_prevent_sleep: bool,
+) -> Result<()> {
     let open_item = MenuItem::with_id(app, ID_OPEN_WINDOW, "Open Mintlayer Nexus", true, None::<&str>)?;
     let browser_item = MenuItem::with_id(
         app,
@@ -23,7 +30,23 @@ pub fn setup_tray(app: &AppHandle, supervisor: SharedSupervisor, initial_net: Ml
         true,
         None::<&str>,
     )?;
+    let data_dir_item = MenuItem::with_id(
+        app,
+        ID_OPEN_DATA_DIR,
+        "Open Data Folder",
+        true,
+        None::<&str>,
+    )?;
     let sep1 = PredefinedMenuItem::separator(app)?;
+    let prevent_sleep_item = CheckMenuItem::with_id(
+        app,
+        ID_PREVENT_SLEEP,
+        "Prevent System Sleep (Staking)",
+        true,
+        initial_prevent_sleep,
+        None::<&str>,
+    )?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
     let net_mainnet = CheckMenuItem::with_id(
         app,
         ID_NET_MAINNET,
@@ -40,7 +63,7 @@ pub fn setup_tray(app: &AppHandle, supervisor: SharedSupervisor, initial_net: Ml
         initial_net == MlNetwork::Testnet,
         None::<&str>,
     )?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, ID_QUIT, "Quit Node & Exit", true, None::<&str>)?;
 
     let menu = Menu::with_items(
@@ -48,16 +71,20 @@ pub fn setup_tray(app: &AppHandle, supervisor: SharedSupervisor, initial_net: Ml
         &[
             &open_item,
             &browser_item,
+            &data_dir_item,
             &sep1,
+            &prevent_sleep_item,
+            &sep2,
             &net_mainnet,
             &net_testnet,
-            &sep2,
+            &sep3,
             &quit_item,
         ],
     )?;
 
     let mainnet_handle = net_mainnet.clone();
     let testnet_handle = net_testnet.clone();
+    let sleep_handle = prevent_sleep_item.clone();
 
     let mut builder = TrayIconBuilder::with_id("nexus-tray")
         .tooltip("Mintlayer Nexus — Local Full Node Running")
@@ -78,6 +105,7 @@ pub fn setup_tray(app: &AppHandle, supervisor: SharedSupervisor, initial_net: Ml
             let handle = app_handle.clone();
             let m_item = mainnet_handle.clone();
             let t_item = testnet_handle.clone();
+            let s_item = sleep_handle.clone();
 
             match event.id().as_ref() {
                 ID_OPEN_WINDOW => {
@@ -89,6 +117,24 @@ pub fn setup_tray(app: &AppHandle, supervisor: SharedSupervisor, initial_net: Ml
                         if let Err(err) = open::that(&url) {
                             error!("failed to open system browser for {url}: {err}");
                         }
+                    });
+                }
+                ID_OPEN_DATA_DIR => {
+                    tauri::async_runtime::spawn(async move {
+                        let dir = sup.lock().await.layout.root.clone();
+                        if let Err(err) = open::that(&dir) {
+                            error!("failed to open desktop data folder {}: {err}", dir.display());
+                        }
+                    });
+                }
+                ID_PREVENT_SLEEP => {
+                    tauri::async_runtime::spawn(async move {
+                        let mut guard = sup.lock().await;
+                        let next = !guard.config.prevent_sleep;
+                        if let Err(err) = guard.set_prevent_sleep(next) {
+                            error!("failed to update prevent_sleep setting: {err:#}");
+                        }
+                        let _ = s_item.set_checked(guard.config.prevent_sleep);
                     });
                 }
                 ID_NET_MAINNET | ID_NET_TESTNET => {

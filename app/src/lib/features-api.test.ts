@@ -6,6 +6,7 @@ import { POST as ENABLE } from '../pages/api/features/enable';
 import { POST as UPGRADE } from '../pages/api/features/upgrade';
 import { POST as ROLLBACK } from '../pages/api/features/rollback';
 import { POST as DISABLE } from '../pages/api/features/disable';
+import { POST as PURGE } from '../pages/api/features/purge';
 import { GET as STATUS } from '../pages/api/features/status';
 import { queueFeatureRequest } from './feature-requests';
 import { requireStepUp } from '@/lib/step-up';
@@ -302,9 +303,39 @@ describe('Desktop 1-click Local Indexer & Bitcoin ON/OFF toggles (ML_RUNTIME=des
       const disBtcRes = await DISABLE(req('/api/features/disable', { service: 'bitcoin' }));
       expect(disBtcRes.status).toBe(202);
       expect(await readReq('bitcoin.req')).toEqual({ action: 'disable', service: 'bitcoin' });
+
+      // Destructive Bitcoin data purge MUST still require 2FA even when ML_RUNTIME=desktop
+      await rm(join(dir, 'bitcoin.req'), { force: true });
+      const purgeBlocked = await PURGE(req('/api/features/purge', { service: 'bitcoin' }));
+      expect(purgeBlocked.status).toBe(403);
     } finally {
+      vi.mocked(requireStepUp).mockReturnValue({ ok: true });
       delete process.env.ML_RUNTIME;
       delete process.env.INDEXER_ENABLED;
     }
+  });
+});
+
+describe('POST /api/features/purge (delete downloaded Bitcoin chain data)', () => {
+  it('queues a purge request for bitcoin whether bitcoin is currently enabled or already stopped', async () => {
+    isBitcoinEnabled.mockReturnValue(false);
+    const res = await PURGE(req('/api/features/purge', { service: 'bitcoin', totp_code: '123456' }));
+    expect(res.status).toBe(202);
+    expect(requireStepUp).toHaveBeenCalledTimes(1);
+    expect(await readReq('bitcoin.req')).toEqual({ action: 'purge', service: 'bitcoin' });
+  });
+
+  it('rejects unsupported or unknown services before burning 2FA', async () => {
+    expect((await PURGE(req('/api/features/purge', { service: 'indexer' }))).status).toBe(400);
+    expect((await PURGE(req('/api/features/purge', { service: 'node-daemon' }))).status).toBe(400);
+    expect(requireStepUp).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 when another bitcoin request is already pending and 503 when enabler is absent', async () => {
+    await queueFeatureRequest({ action: 'disable', service: 'bitcoin' });
+    expect((await PURGE(req('/api/features/purge', { service: 'bitcoin' }))).status).toBe(409);
+
+    process.env.FEATURE_REQUESTS_DIR = join(dir, 'missing');
+    expect((await PURGE(req('/api/features/purge', { service: 'bitcoin' }))).status).toBe(503);
   });
 });

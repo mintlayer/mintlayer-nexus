@@ -177,6 +177,51 @@ impl BitcoinSupervisor {
         // bitcoind flushes LevelDB UTXO chainstate on SIGTERM; give it 20s before SIGKILL.
         stop_child_with_timeout(&mut self.bitcoind, "bitcoind", Duration::from_secs(20));
     }
+
+    /// Stops `bdk-wallet` and `bitcoind` (releasing LevelDB/SQLite file locks) and deletes all
+    /// downloaded Bitcoin Core blocks/chainstate (`bitcoin-data`) and BDK sync cache
+    /// (`bitcoin-wallet-data`), preserving the empty directories and all Mintlayer node/wallet data.
+    pub fn purge_data(&mut self) -> Result<()> {
+        self.stop();
+        clear_directory_contents(&self.layout.bitcoin_data_dir)
+            .with_context(|| format!("failed to wipe {}", self.layout.bitcoin_data_dir.display()))?;
+        clear_directory_contents(&self.layout.bitcoin_wallet_data_dir).with_context(|| {
+            format!(
+                "failed to wipe {}",
+                self.layout.bitcoin_wallet_data_dir.display()
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(
+                &self.layout.bitcoin_wallet_data_dir,
+                fs::Permissions::from_mode(0o700),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Deletes every file and subdirectory inside `dir` (recreating `dir` if absent).
+pub fn clear_directory_contents(dir: &Path) -> Result<()> {
+    if !dir.exists() {
+        fs::create_dir_all(dir)?;
+        return Ok(());
+    }
+    for entry_res in fs::read_dir(dir)? {
+        let entry = entry_res?;
+        let path = entry.path();
+        let ft = fs::symlink_metadata(&path)?.file_type();
+        if ft.is_dir() {
+            fs::remove_dir_all(&path)
+                .with_context(|| format!("failed to remove directory {}", path.display()))?;
+        } else {
+            fs::remove_file(&path)
+                .with_context(|| format!("failed to remove file {}", path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 const PRUNE_MODE_MARKER: &str = ".nexus-prune-mode";
@@ -243,6 +288,21 @@ mod tests {
         record_prune_mode(&dir, false);
         assert!(!should_reindex_on_unprune(&dir, false));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_directory_contents_wipes_blocks_and_preserves_root_dir() {
+        let dir = std::env::temp_dir().join(format!("ml-nexus-btc-purge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("blocks").join("index")).unwrap();
+        fs::write(dir.join("blocks").join("blk00000.dat"), b"mock-blocks").unwrap();
+        fs::write(dir.join(".nexus-prune-mode"), b"pruned").unwrap();
+
+        clear_directory_contents(&dir).unwrap();
+
+        assert!(dir.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

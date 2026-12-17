@@ -67,6 +67,10 @@ pub struct DesktopConfig {
     pub bitcoin_p2p_port: u16,
     #[serde(default = "default_bitcoin_wallet_port")]
     pub bitcoin_wallet_port: u16,
+    /// Keeps CPU & network awake (while allowing display sleep) so PoS staking and chain sync
+    /// do not stall when the desktop is left idle overnight.
+    #[serde(default = "default_true")]
+    pub prevent_sleep: bool,
 }
 
 fn default_true() -> bool {
@@ -122,6 +126,7 @@ impl DesktopConfig {
             bitcoin_rpc_port: default_bitcoin_rpc_port(),
             bitcoin_p2p_port: default_bitcoin_p2p_port(),
             bitcoin_wallet_port: default_bitcoin_wallet_port(),
+            prevent_sleep: true,
         }
     }
 

@@ -1,6 +1,7 @@
 use crate::bitcoin::BitcoinSupervisor;
 use crate::config::{AppLayout, DesktopConfig, MlNetwork};
 use crate::indexer::IndexerSupervisor;
+use crate::power::SleepInhibitor;
 use anyhow::{Context, Result};
 use std::fs::{self, OpenOptions};
 use std::net::TcpStream;
@@ -140,6 +141,7 @@ pub struct StackSupervisor {
     astro_server: Option<Child>,
     pub indexer: IndexerSupervisor,
     pub bitcoin: BitcoinSupervisor,
+    pub sleep_inhibitor: SleepInhibitor,
 }
 
 impl StackSupervisor {
@@ -155,6 +157,7 @@ impl StackSupervisor {
             astro_server: None,
             indexer,
             bitcoin,
+            sleep_inhibitor: SleepInhibitor::new(),
         }
     }
 
@@ -167,6 +170,7 @@ impl StackSupervisor {
     pub async fn start_all(&mut self) -> Result<()> {
         self.config.resolve_runtime_ports()?;
         self.config.save(&self.layout.root)?;
+        self.sleep_inhibitor.set_enabled(self.config.prevent_sleep);
 
         self.start_node_daemon()?;
         wait_for_tcp_port(self.config.node_rpc_port, Duration::from_secs(20));
@@ -399,6 +403,11 @@ impl StackSupervisor {
             .env("ML_DAEMON_DATA_DIR", &self.layout.data_dir)
             .env("ML_LOCAL_UPLOADS_DIR", &self.layout.uploads_dir)
             .env("ML_DAEMON_UPLOADS_DIR", &self.layout.uploads_dir)
+            .env("ML_BITCOIN_DATA_DIR", &self.layout.bitcoin_data_dir)
+            .env(
+                "ML_BITCOIN_WALLET_DATA_DIR",
+                &self.layout.bitcoin_wallet_data_dir,
+            )
             .env("PREFS_DB_PATH", &self.layout.prefs_db_path)
             .env("PLUGINS_DIR", &self.layout.plugins_dir)
             .env("FEATURE_REQUESTS_DIR", &self.layout.requests_dir)
@@ -443,9 +452,16 @@ impl StackSupervisor {
         self.start_all().await
     }
 
+    pub fn set_prevent_sleep(&mut self, enabled: bool) -> Result<()> {
+        self.config.prevent_sleep = enabled;
+        self.sleep_inhibitor.set_enabled(enabled);
+        self.config.save(&self.layout.root)
+    }
+
     /// Graceful teardown in reverse dependency order so chainstate & SQLite/Postgres flush cleanly.
     pub async fn shutdown_all(&mut self) {
         info!("shutting down Mintlayer Nexus services…");
+        self.sleep_inhibitor.set_enabled(false);
         stop_child(&mut self.astro_server, "astro-web");
         self.bitcoin.stop();
         self.indexer.stop().await;

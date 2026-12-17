@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
-  it('renders both Indexer and Bitcoin boxes ON by default with pros/cons and Pruned selected for new wallets', () => {
+  it('renders Indexer ON and Bitcoin OFF by default, revealing Pruned storage mode when Bitcoin is toggled ON', () => {
     render(
       <PostWalletServicesStep
         walletOrigin="create"
@@ -27,18 +27,26 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
     const indexerSwitch = screen.getByTestId('onboarding-indexer-switch');
     const bitcoinSwitch = screen.getByTestId('onboarding-bitcoin-switch');
     expect(indexerSwitch).toHaveAttribute('aria-checked', 'true');
-    expect(bitcoinSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(bitcoinSwitch).toHaveAttribute('aria-checked', 'false');
 
     // Both boxes display explicit Pros and Cons
     expect(screen.getByText('Local Blockchain Indexer')).toBeInTheDocument();
     expect(screen.getByText('Bitcoin Node & Wallet')).toBeInTheDocument();
-    expect(screen.getAllByText(/Pros \(Why keep it ON\)/i)).toHaveLength(2);
+    expect(screen.getByText(/Pros \(Why keep it ON\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Pros \(Why turn it ON\)/i)).toBeInTheDocument();
     expect(screen.getAllByText(/Cons & Trade-offs/i)).toHaveLength(2);
 
     // Desktop mode does NOT ask for a 2FA code
     expect(screen.queryByLabelText(/Authenticator code/i)).not.toBeInTheDocument();
 
-    // Pruned mode is selected by default for brand-new created wallets
+    // Default CTA activates Indexer only (Bitcoin is opt-in)
+    expect(screen.getByTestId('onboarding-continue-btn')).toHaveTextContent(
+      'Activate Indexer and Go to Dashboard →',
+    );
+
+    // When user opts into Bitcoin, Pruned mode (~55 GB) is pre-selected for brand-new created wallets
+    fireEvent.click(bitcoinSwitch);
+    expect(bitcoinSwitch).toHaveAttribute('aria-checked', 'true');
     const radios = screen.getAllByRole('radio') as HTMLInputElement[];
     expect(radios[0].checked).toBe(true); // Pruned
     expect(radios[1].checked).toBe(false); // Full archival
@@ -47,7 +55,7 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
     );
   });
 
-  it('defaults Bitcoin storage mode to Full Archival Node when importing an existing seed', () => {
+  it('defaults Bitcoin storage mode to Full Archival Node when importing an existing seed and opting into Bitcoin', () => {
     render(
       <PostWalletServicesStep
         walletOrigin="import"
@@ -59,12 +67,15 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
       />,
     );
 
+    expect(screen.getByTestId('onboarding-bitcoin-switch')).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(screen.getByTestId('onboarding-bitcoin-switch'));
+
     const radios = screen.getAllByRole('radio') as HTMLInputElement[];
     expect(radios[0].checked).toBe(false); // Pruned
     expect(radios[1].checked).toBe(true); // Full archival
   });
 
-  it('navigates directly to / without calling /api/features/enable when user toggles both OFF', () => {
+  it('navigates directly to / without calling /api/features/enable when user toggles Indexer OFF too', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const onNavigate = vi.fn();
@@ -81,7 +92,6 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
     );
 
     fireEvent.click(screen.getByTestId('onboarding-indexer-switch'));
-    fireEvent.click(screen.getByTestId('onboarding-bitcoin-switch'));
 
     expect(screen.getByTestId('onboarding-continue-btn')).toHaveTextContent('Continue to Dashboard →');
     fireEvent.click(screen.getByTestId('onboarding-continue-btn'));
@@ -90,7 +100,7 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
     expect(onNavigate).toHaveBeenCalledWith('/');
   });
 
-  it('activates both services in a single batch POST on desktop and navigates to / once ready', async () => {
+  it('activates both services in a single batch POST on desktop when user opts into Bitcoin', async () => {
     const now = Date.now();
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/features/enable') {
@@ -133,6 +143,7 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
       />,
     );
 
+    fireEvent.click(screen.getByTestId('onboarding-bitcoin-switch'));
     fireEvent.click(screen.getByTestId('onboarding-continue-btn'));
 
     await waitFor(
@@ -181,9 +192,7 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
       />,
     );
 
-    // Turn Bitcoin OFF, keep Indexer ON
-    fireEvent.click(screen.getByTestId('onboarding-bitcoin-switch'));
-
+    // Default already has Indexer ON and Bitcoin OFF
     const totpInput = screen.getByLabelText(/Authenticator code/i);
     expect(screen.getByTestId('onboarding-continue-btn')).toBeDisabled();
 
@@ -235,6 +244,6 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
     // Now on the 2-box post-wallet services onboarding screen!
     expect(screen.getByText('Choose Your Local Node Services')).toBeInTheDocument();
     expect(screen.getByTestId('onboarding-indexer-switch')).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByTestId('onboarding-bitcoin-switch')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('onboarding-bitcoin-switch')).toHaveAttribute('aria-checked', 'false');
   });
 });

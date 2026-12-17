@@ -1,4 +1,5 @@
-import { posix, win32 } from 'node:path';
+import { readdirSync, statSync } from 'node:fs';
+import { join as fsJoin, posix, win32 } from 'node:path';
 
 export const WALLET_FILENAME = 'mintlayer.wallet';
 
@@ -60,4 +61,59 @@ export function getLocalUploadedWalletPath(): string {
 /** Full path to an uploaded mintlayer.wallet as seen by wallet-rpc-daemon. */
 export function getDaemonUploadedWalletPath(): string {
   return getDaemonUploadFilePath(WALLET_FILENAME);
+}
+
+/** Recursively sum regular file sizes inside `dir`, ignoring missing dirs/files or permission races. */
+export function getDirectorySizeBytes(dir: string | undefined, maxFiles = 50_000): number {
+  const root = dir?.trim();
+  if (!root) return 0;
+  let total = 0;
+  let seen = 0;
+  const stack = [root];
+  while (stack.length > 0 && seen < maxFiles) {
+    const cur = stack.pop()!;
+    let entries;
+    try {
+      entries = readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (seen >= maxFiles) break;
+      seen++;
+      if (entry.isSymbolicLink()) continue;
+      const full = fsJoin(cur, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        try {
+          total += statSync(full).size;
+        } catch {
+          /* file rotated/deleted concurrently */
+        }
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * Total bytes stored on disk by the local Bitcoin Core node (`ML_BITCOIN_DATA_DIR`)
+ * and BDK wallet cache (`ML_BITCOIN_WALLET_DATA_DIR`), ignoring the 6-byte `.nexus-prune-mode` marker.
+ */
+export function getBitcoinDiskUsageBytes(): number {
+  const chainBytes = getDirectorySizeBytes(process.env.ML_BITCOIN_DATA_DIR);
+  const walletBytes = getDirectorySizeBytes(process.env.ML_BITCOIN_WALLET_DATA_DIR);
+  const sum = chainBytes + walletBytes;
+  return sum > 64 ? sum : 0;
+}
+
+/** Human-readable decimal byte size (`18.4 GB`, `512 MB`, `420 KB`). */
+export function formatDiskBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1e12) return `${(bytes / 1e12).toFixed(2)} TB`;
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  if (bytes >= 1e3) return `${Math.round(bytes / 1e3)} KB`;
+  return `${bytes} B`;
 }

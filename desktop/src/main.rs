@@ -4,6 +4,7 @@
 mod bitcoin;
 mod config;
 mod indexer;
+mod power;
 mod supervisor;
 mod tray;
 
@@ -49,6 +50,7 @@ fn main() {
             let layout = AppLayout::prepare(app_data_root)?;
             let cfg = DesktopConfig::load_or_create(&layout.root)?;
             let initial_net = cfg.network;
+            let initial_prevent_sleep = cfg.prevent_sleep;
             let binaries = RuntimeBinaries::resolve(resource_dir.as_deref())?;
 
             info!(
@@ -60,7 +62,12 @@ fn main() {
                 Arc::new(Mutex::new(StackSupervisor::new(layout, binaries, cfg)));
             let _ = sup_for_setup.set(supervisor.clone());
 
-            tray::setup_tray(app.handle(), supervisor.clone(), initial_net)?;
+            tray::setup_tray(
+                app.handle(),
+                supervisor.clone(),
+                initial_net,
+                initial_prevent_sleep,
+            )?;
 
             // Boot local daemons + Astro SSR server in the background while the splash renders,
             // then navigate the main WebView window to http://localhost:<web_gui_port>.

@@ -613,6 +613,7 @@ pub async fn watch_feature_requests(supervisor: SharedSupervisor) {
             }
 
             let mut sup = supervisor.lock().await;
+            let mut requires_astro_restart = true;
             let outcome: Result<()> = match (req.service.as_str(), req.action.as_str()) {
                 ("indexer", "enable") => {
                     info!("enabling local embedded PostgreSQL indexer");
@@ -654,6 +655,14 @@ pub async fn watch_feature_requests(supervisor: SharedSupervisor) {
                     sup.config.bitcoin_enabled = false;
                     sup.config.save(&sup.layout.root)
                 }
+                ("bitcoin", "purge") => {
+                    info!("stopping local Bitcoin node and purging downloaded Bitcoin chain data");
+                    requires_astro_restart = sup.config.bitcoin_enabled;
+                    sup.bitcoin.purge_data().and_then(|()| {
+                        sup.config.bitcoin_enabled = false;
+                        sup.config.save(&sup.layout.root)
+                    })
+                }
                 (_, other) => Err(anyhow::anyhow!(
                     "unsupported {} action: {other}",
                     req.service
@@ -663,7 +672,11 @@ pub async fn watch_feature_requests(supervisor: SharedSupervisor) {
 
             match outcome {
                 Ok(()) => {
-                    succeeded_services.push(req.service);
+                    if requires_astro_restart {
+                        succeeded_services.push(req.service);
+                    } else {
+                        write_feature_result(&requests_dir, &req.service, true, None);
+                    }
                 }
                 Err(err) => {
                     error!("{} {} failed: {err:#}", req.service, req.action);

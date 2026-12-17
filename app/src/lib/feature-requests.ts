@@ -21,14 +21,14 @@ export type FeatureService = (typeof FEATURE_SERVICES)[number];
 export const BITCOIN_NETWORKS = ['mainnet', 'testnet', 'regtest'] as const;
 export type BitcoinNetwork = (typeof BITCOIN_NETWORKS)[number];
 
-/** Actions are per service: profiles enable/disable, the app upgrades/rolls back. */
+/** Actions are per service: profiles enable/disable (and bitcoin purge), the app upgrades/rolls back. */
 export const SERVICE_ACTIONS = {
-  bitcoin: ['enable', 'disable'],
+  bitcoin: ['enable', 'disable', 'purge'],
   indexer: ['enable', 'disable'],
   'web-gui': ['upgrade', 'rollback'],
 } as const satisfies Record<FeatureService, readonly string[]>;
 
-export type FeatureAction = 'enable' | 'disable' | 'upgrade' | 'rollback';
+export type FeatureAction = 'enable' | 'disable' | 'purge' | 'upgrade' | 'rollback';
 
 /** Release tag as accepted by the enabler: v-prefixed, shell-safe charset. */
 export const RELEASE_TAG_RE = /^v[0-9][A-Za-z0-9.\-]*$/;
