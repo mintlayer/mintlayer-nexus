@@ -3,6 +3,11 @@ import ManagementLayout from '@/layouts/ManagementLayout.astro';
 import { getInstalledPlugins } from '@/lib/plugins';
 import { getPref } from '@/lib/prefs-db';
 
+// Plugins UI is disabled by default for safety; redirect direct URL visits to Settings.
+if (process.env.PLUGINS_UI_ENABLED !== 'true') {
+  return Astro.redirect('/management/settings', 302);
+}
+
 type ActionResult =
   | { action: 'none' }
   | { action: 'success'; message: string }

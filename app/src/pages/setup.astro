@@ -1,6 +1,6 @@
 ---
 import Layout from '@/layouts/Layout.astro';
-import { UPLOAD_BODY_LIMIT, readFormWithinLimit } from '@/lib/api-utils';
+import { UPLOAD_BODY_LIMIT, WALLET_UPLOAD_MAX_BYTES, readFormWithinLimit } from '@/lib/api-utils';
 import { requireStepUp } from '@/lib/step-up';
 import { openWallet, createWallet, recoverWallet, walletInfo, isWalletNotOpenError } from '@/lib/wallet-rpc';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
@@ -99,11 +99,18 @@ function friendlyWalletError(message: string): string {
 
 if (Astro.request.method === 'POST') {
   // Same guard as login: malformed multipart becomes an inline error, and
-  // the buffer is capped BEFORE the 50 MB file check below could ever see
+  // the buffer is capped BEFORE the 150 MB file check below could ever see
   // it (formData() would otherwise ingest the whole body first).
+  const declaredLen = Number(Astro.request.headers.get('content-length') ?? '');
   const form = await readFormWithinLimit(Astro.request, UPLOAD_BODY_LIMIT);
   if (!form) {
-    result = { action: 'error', message: 'Invalid form submission — please try again.' };
+    result = {
+      action: 'error',
+      message:
+        Number.isFinite(declaredLen) && declaredLen > UPLOAD_BODY_LIMIT
+          ? 'Wallet file too large (max 150 MB).'
+          : 'Invalid form submission — please try again.',
+    };
   } else {
   const step = requireStepUp(form.get('totp_code'), Astro.request, Astro.clientAddress);
   if (!step.ok) {
@@ -165,12 +172,12 @@ if (Astro.request.method === 'POST') {
   // ── Upload existing wallet file ─────────────────────────────────────────────
   } else if (action === 'upload') {
     const fileField = form.get('wallet_file');
-    const password  = form.get('password')?.toString().trim() || undefined;
+    const password  = form.get('wallet_encryption_key')?.toString().trim() || undefined;
 
     if (!(fileField instanceof File) || fileField.size === 0) {
       result = { action: 'error', message: 'Please select a wallet file.' };
-    } else if (fileField.size > 50 * 1024 * 1024) {
-      result = { action: 'error', message: 'Wallet file too large (max 50 MB).' };
+    } else if (fileField.size > WALLET_UPLOAD_MAX_BYTES) {
+      result = { action: 'error', message: 'Wallet file too large (max 150 MB).' };
     } else {
       try {
         const active = await walletInfo().then(() => true).catch((err: unknown) => {
@@ -491,7 +498,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       {/* ── Upload modal ────────────────────────────────────────────────────── */}
       <dialog
         id="upload-modal"
-        class="rounded-xl bg-gray-900 border border-gray-700 p-0 shadow-2xl backdrop:bg-black/60 max-w-md w-full"
+        class="fixed inset-0 m-auto h-fit rounded-xl bg-gray-900 border border-gray-700 p-0 shadow-2xl backdrop:bg-black/60 max-w-md w-[calc(100%-2rem)]"
       >
         <div class="flex items-center justify-between px-6 pt-5 pb-4 border-b border-gray-800">
           <h2 class="text-sm font-semibold text-gray-200">Upload existing wallet file</h2>
@@ -529,13 +536,20 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           </div>
 
           <div>
-            <label for="upload-password" class="block text-xs text-gray-400 mb-1">
-              Password <span class="text-gray-600">(if encrypted)</span>
+            <label for="upload-wallet-encryption-key" class="block text-xs text-gray-400 mb-1">
+              Wallet Password <span class="text-gray-600">(if encrypted)</span>
             </label>
             <input
-              id="upload-password"
-              name="password"
+              id="upload-wallet-encryption-key"
+              name="wallet_encryption_key"
               type="password"
+              autocomplete="new-password"
+              data-1p-ignore
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+              readonly
+              onfocus="this.removeAttribute('readonly');"
               placeholder="••••••••"
               class="w-full rounded-lg bg-gray-800 border border-gray-700 text-gray-100 placeholder:text-gray-600
                      px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-mint-600"

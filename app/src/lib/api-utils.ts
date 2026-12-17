@@ -30,7 +30,8 @@ export async function readFormData(request: Request): Promise<FormData | null> {
  * multi-GB POST to an unauthenticated route can exhaust container memory.
  */
 export const LOGIN_BODY_LIMIT = 1 << 20; // 1 MiB: password + TOTP + passkey blobs
-export const UPLOAD_BODY_LIMIT = 55 << 20; // covers the 50 MB wallet-file cap
+export const WALLET_UPLOAD_MAX_BYTES = 150 * 1024 * 1024; // 150 MB wallet-file cap
+export const UPLOAD_BODY_LIMIT = 155 * 1024 * 1024; // covers the 150 MB wallet-file cap + multipart framing
 export const PASSKEY_BODY_LIMIT = 64 << 10; // 64 KiB: WebAuthn client data
 
 async function bufferedWithin(request: Request, maxBytes: number): Promise<Request | null> {

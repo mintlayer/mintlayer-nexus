@@ -35,7 +35,7 @@ test('avoids assuming unsupported platforms or matching the wrong target on over
 test('prefers native client hints to legacy architecture strings and adapts hero CTA', () => {
   const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
   assert.equal(recommendedPackage('windows', device(ua)), 'windows-exe');
-  assert.match(heroCtaFor('windows', device(ua)).href, /Mintlayer-Nexus-1\.0\.0-rc11-windows-x64-setup\.exe$/);
+  assert.match(heroCtaFor('windows', device(ua)).href, /Mintlayer-Nexus-1\.0\.0-rc12-windows-x64-setup\.exe$/);
   assert.equal(recommendedPackage('windows', device(ua, '', {}, { architecture: 'arm', bitness: '64' })), '');
   assert.equal(device(ua, '', {}, { architecture: 'x86', bitness: '64', wow64: true }).architecture, 'x64');
 
@@ -46,14 +46,14 @@ test('prefers native client hints to legacy architecture strings and adapts hero
   const macArm = device('Macintosh; Intel Mac OS X', 'MacIntel', {}, { architecture: 'arm', bitness: '64' });
   assert.equal(macArm.architecture, 'arm64');
   assert.equal(recommendedPackage('macos', macArm), 'macos-arm64');
-  assert.match(heroCtaFor('macos', macArm).href, /Mintlayer-Nexus-1\.0\.0-rc11-macos-arm64\.dmg$/);
+  assert.match(heroCtaFor('macos', macArm).href, /Mintlayer-Nexus-1\.0\.0-rc12-macos-arm64\.dmg$/);
 
   const macIntel = device('Macintosh; Intel Mac OS X', 'MacIntel', {}, { architecture: 'x86', bitness: '64' });
   assert.equal(recommendedPackage('macos', macIntel), 'macos-x64');
-  assert.match(heroCtaFor('macos', macIntel).href, /Mintlayer-Nexus-1\.0\.0-rc11-macos-x64\.dmg$/);
+  assert.match(heroCtaFor('macos', macIntel).href, /Mintlayer-Nexus-1\.0\.0-rc12-macos-x64\.dmg$/);
 });
 
-test('the shipped HTML exposes all v1.0.0-rc11 Desktop and Linux Server panels without JavaScript', () => {
+test('the shipped HTML exposes all v1.0.0-rc12 Desktop and Linux Server panels without JavaScript', () => {
   const html = readFileSync(require.resolve('../deploy/index.html'), 'utf8');
   const panels = [...html.matchAll(/<section[^>]*data-os-panel="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(panels, ['windows', 'macos', 'linux', 'linux-server']);
@@ -63,20 +63,20 @@ test('the shipped HTML exposes all v1.0.0-rc11 Desktop and Linux Server panels w
   assert.doesNotMatch(html, /docs\.docker\.com\/desktop/, 'Windows and macOS must not prompt for Docker Desktop');
 
   for (const expectedAsset of [
-    'v1.0.0-rc11/Mintlayer-Nexus-1.0.0-rc11-windows-x64-setup.exe',
-    'v1.0.0-rc11/Mintlayer-Nexus-1.0.0-rc11-windows-x64-portable.zip',
-    'v1.0.0-rc11/Mintlayer-Nexus-1.0.0-rc11-macos-arm64.dmg',
-    'v1.0.0-rc11/Mintlayer-Nexus-1.0.0-rc11-macos-x64.dmg',
-    'v1.0.0-rc11/Mintlayer-Nexus-Desktop-1.0.0-rc11-linux-x64.deb',
-    'v1.0.0-rc11/Mintlayer-Nexus-Desktop-1.0.0-rc11-linux-x64.rpm',
-    'v1.0.0-rc11/Mintlayer-Nexus-Desktop-1.0.0-rc11-linux-x64.AppImage',
-    'v1.0.0-rc11/Mintlayer-Nexus-Desktop-1.0.0-rc11-linux-x64-portable.tar.gz',
-    'v1.0.0-rc11/mintlayer-nexus_1.0.0.rc11_all.deb',
-    'v1.0.0-rc11/mintlayer-nexus-1.0.0.rc11-1.noarch.rpm',
-    'v1.0.0-rc11/mintlayer-nexus-1.0.0rc11-1-any.pkg.tar.zst',
-    'v1.0.0-rc11/mintlayer-nexus-1.0.0-rc11-linux.tar.gz',
-    'v1.0.0-rc11/SHA256SUMS',
+    'v1.0.0-rc12/Mintlayer-Nexus-1.0.0-rc12-windows-x64-setup.exe',
+    'v1.0.0-rc12/Mintlayer-Nexus-1.0.0-rc12-windows-x64-portable.zip',
+    'v1.0.0-rc12/Mintlayer-Nexus-1.0.0-rc12-macos-arm64.dmg',
+    'v1.0.0-rc12/Mintlayer-Nexus-1.0.0-rc12-macos-x64.dmg',
+    'v1.0.0-rc12/Mintlayer-Nexus-Desktop-1.0.0-rc12-linux-x64.deb',
+    'v1.0.0-rc12/Mintlayer-Nexus-Desktop-1.0.0-rc12-linux-x64.rpm',
+    'v1.0.0-rc12/Mintlayer-Nexus-Desktop-1.0.0-rc12-linux-x64.AppImage',
+    'v1.0.0-rc12/Mintlayer-Nexus-Desktop-1.0.0-rc12-linux-x64-portable.tar.gz',
+    'v1.0.0-rc12/mintlayer-nexus_1.0.0.rc12_all.deb',
+    'v1.0.0-rc12/mintlayer-nexus-1.0.0.rc12-1.noarch.rpm',
+    'v1.0.0-rc12/mintlayer-nexus-1.0.0rc12-1-any.pkg.tar.zst',
+    'v1.0.0-rc12/mintlayer-nexus-1.0.0-rc12-linux.tar.gz',
+    'v1.0.0-rc12/SHA256SUMS',
   ]) {
-    assert.ok(html.includes(expectedAsset), `missing v1.0.0-rc11 asset link: ${expectedAsset}`);
+    assert.ok(html.includes(expectedAsset), `missing v1.0.0-rc12 asset link: ${expectedAsset}`);
   }
 });

@@ -30,6 +30,11 @@
     --primary: 142 76% 36%;        /* mint-600 */
     --primary-foreground: 0 0% 100%;
   }
+
+  /* Restore native viewport centering on <dialog> reset by Tailwind v4 Preflight (* { margin: 0 }) */
+  dialog {
+    margin: auto;
+  }
 }
 
 /* ── Accessibility: respect reduced-motion preferences ─────────────────────── */
