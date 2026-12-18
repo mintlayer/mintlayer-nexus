@@ -158,7 +158,7 @@
         status.textContent = '32-bit Linux is unsupported. Run Mintlayer Nexus on an x86_64 or ARM64 host.';
       } else if (selected === 'macos' && architecture) {
         const chip = architecture === 'arm64' ? 'Apple Silicon' : 'Intel';
-        status.textContent = `macOS (${chip}) detected — signed & Apple-notarized v${RELEASE_VER} DMG highlighted below.`;
+        status.textContent = `macOS (${chip}) detected: signed & Apple-notarized v${RELEASE_VER} DMG highlighted below.`;
       } else {
         status.textContent = `Showing ${names[selected] || 'all'} downloads for v${RELEASE_VER}. Verify downloads against SHA256SUMS.`;
       }
