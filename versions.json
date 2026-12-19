@@ -2,6 +2,6 @@
   "nexus": "1.0.0-rc12",
   "mintlayerCore": "v1.5.1",
   "bitcoinCore": "25.2",
-  "node": "v22.15.0",
+  "node": "v22.24.0",
   "postgres": "19.0.0"
 }

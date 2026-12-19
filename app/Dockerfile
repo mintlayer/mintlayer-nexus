@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1
 
+ARG NODE_VERSION=22.24.0
+
 # ── Build stage - runs natively on the CI host (no QEMU) ─────────────────────
 # $BUILDPLATFORM is always the host arch (e.g. linux/amd64).
 # TypeScript/Astro compilation is pure JS so this is safe.
-FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS builder
 
 WORKDIR /app
 
@@ -15,14 +17,14 @@ COPY . .
 RUN npm run build
 
 # ── Prod deps - pure JS/WASM (uses Node 22 built-in node:sqlite) ─────────────
-FROM --platform=$BUILDPLATFORM node:22-alpine AS prod-deps
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS prod-deps
 
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 # ── Production image ──────────────────────────────────────────────────────────
-FROM node:22-alpine AS runner
+FROM node:${NODE_VERSION}-alpine AS runner
 
 # Run as an unprivileged user (S-M4): never root over wallet data.
 # uid/gid 10001 is used by the image; docker-compose overrides user: with

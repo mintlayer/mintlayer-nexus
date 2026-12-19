@@ -3,7 +3,7 @@
  * Stages the pinned Node 22 LTS runtime binary into `desktop/binaries/node-<target_triple>[.exe]`.
  *
  * Modes:
- *  - `--local` (dev default when offline): copies the current running `process.execPath` (Node >= 22.12).
+ *  - `--local` (dev default when offline): copies the current running `process.execPath`.
  *  - default (CI / cross-packaging): downloads the official Node.js distribution archive for
  *    `--target <rust-target-triple>` and verifies its SHA-256 against official `SHASUMS256.txt`.
  */
@@ -20,7 +20,8 @@ const repoRoot = resolve(__dirname, '..', '..');
 const binDir = join(repoRoot, 'desktop', 'binaries');
 const versionsManifest = JSON.parse(readFileSync(join(repoRoot, 'versions.json'), 'utf8'));
 
-const NODE_VERSION = process.env.NODE_DIST_VERSION || versionsManifest.node || 'v22.15.0';
+const NODE_VERSION = process.env.NODE_DIST_VERSION || versionsManifest.node;
+if (!NODE_VERSION) throw new Error('Node version is missing from versions.json');
 
 function detectHostTriple() {
   const out = execFileSync('rustc', ['-vV'], { encoding: 'utf8' });
@@ -38,18 +39,21 @@ const targetTriple = getArg('--target') || process.env.TAURI_ENV_TARGET_TRIPLE |
 const useLocal = process.argv.includes('--local');
 const isWin = targetTriple.includes('windows');
 const destPath = join(binDir, `node-${targetTriple}${isWin ? '.exe' : ''}`);
+const versionPath = `${destPath}.version`;
 
 mkdirSync(binDir, { recursive: true });
 
 if (useLocal) {
+  rmSync(versionPath, { force: true });
   copyFileSync(process.execPath, destPath);
   if (!isWin) chmodSync(destPath, 0o755);
   console.log(`[fetch-node] Copied local Node (${process.version}) -> ${destPath}`);
   process.exit(0);
 }
 
-if (existsSync(destPath) && statSync(destPath).size > 1_000_000 && !process.argv.includes('--force')) {
-  console.log(`[fetch-node] Already staged at ${destPath}`);
+if (!process.argv.includes('--force') && existsSync(destPath) && statSync(destPath).size > 1_000_000
+    && existsSync(versionPath) && readFileSync(versionPath, 'utf8') === NODE_VERSION) {
+  console.log(`[fetch-node] Node ${NODE_VERSION} already staged at ${destPath}`);
   process.exit(0);
 }
 
@@ -114,8 +118,10 @@ async function main() {
     }
 
     const extractedBin = join(tmp, archiveStem, spec.innerBin);
+    rmSync(versionPath, { force: true });
     copyFileSync(extractedBin, destPath);
     if (!isWin) chmodSync(destPath, 0o755);
+    writeFileSync(versionPath, NODE_VERSION);
     console.log(`[fetch-node] Staged verified Node ${NODE_VERSION} -> ${destPath}`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
