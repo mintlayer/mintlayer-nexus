@@ -459,7 +459,8 @@ generates random secrets, for that). Delete `.env.dev` to re-roll the secret.
 > `docker login ghcr.io` (a GitHub PAT with `read:packages`), or build them locally with
 > `./build-core-images.sh` and run `make dev-local` instead.
 
-To run the Astro app directly on the host against a running daemon:
+To run the Astro app directly against a running daemon, use Node 22.23.4 or newer. The dev
+server listens on loopback by default; keep it off untrusted networks.
 
 ```bash
 cd app
