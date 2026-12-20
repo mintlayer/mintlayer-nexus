@@ -2,7 +2,7 @@
 
 import { useState, useRef, useEffect } from "react";
 import { watchTx } from "@/lib/txWatcher";
-import { submitWithToast } from "@/lib/toastStore";
+import { submitWithToast, toastStore } from "@/lib/toastStore";
 import { rpc } from '@/lib/client-rpc';
 import { stakeTrade, type StakeTradeFailure } from '@/lib/stake-trade-client';
 import { mulDecimal } from '@/lib/decimal';
@@ -22,7 +22,7 @@ async function freshAddress(): Promise<string> {
 
 interface CreatePoolProps {
   initialDecommissionAddress: string;
-  onSuccess?: () => void;
+  onSuccess?: (txId: string) => void;
 }
 
 export function CreatePoolForm({ initialDecommissionAddress, onSuccess }: CreatePoolProps) {
@@ -65,7 +65,7 @@ export function CreatePoolForm({ initialDecommissionAddress, onSuccess }: Create
         throw new Error('Margin ratio must be a percentage between 0 (exclusive) and 100.');
       }
       const marginRatio = mulDecimal(marginPct, '10');
-      await submitWithToast(
+      const txId = await submitWithToast(
         async () => {
           // Pool creation burns a large network fee (~1000 ML) and is
           // TOTP-gated server-side via /api/stake-trade.
@@ -98,7 +98,7 @@ export function CreatePoolForm({ initialDecommissionAddress, onSuccess }: Create
       );
       setSuccess(true);
       setAmount(""); setMarginPct(""); setCostPerBlock("0"); setTotp("");
-      onSuccess?.();
+      onSuccess?.(txId);
       // Refresh decommission address for the next pool. Best-effort: the
       // create already succeeded and the modal is closed - a stale error here
       // would resurface as "failed" the next time the form is opened.
@@ -202,6 +202,29 @@ interface CreatePoolModalProps {
 
 export function CreatePoolModal({ initialDecommissionAddress }: CreatePoolModalProps) {
   const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState('');
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!pending) return;
+    const update = () => {
+      const toast = toastStore.getSnapshot().find(item => item.id === pending);
+      if (toast?.status === 'pending') {
+        if (toast.stale) setNotice('Still pending. Check the explorer or wallet history for confirmation.');
+        return;
+      }
+      setPending('');
+      if (toast?.status === 'confirmed') {
+        setNotice('Pool confirmed. Refresh to see the updated pool list.');
+        const dialog = document.querySelector('dialog[open], [role="dialog"]:not(.hidden):not([hidden]):not([aria-hidden="true"])');
+        if (!dialog && !document.querySelector('form:focus-within')) window.location.reload();
+      } else {
+        setNotice(toast?.status === 'failed' ? 'Pool creation failed.' : 'Confirmation tracking stopped. Check wallet history before trying again.');
+      }
+    };
+    const unsubscribe = toastStore.subscribe(update);
+    update();
+    return () => { unsubscribe(); };
+  }, [pending]);
 
   return (
     <>
@@ -216,6 +239,7 @@ export function CreatePoolModal({ initialDecommissionAddress }: CreatePoolModalP
         </svg>
         Create Pool
       </button>
+      {(pending || notice) && <span role="status" className="text-xs text-amber-300">{notice || 'Pool submitted. Awaiting confirmation.'}</span>}
 
       {open && (
         <div
@@ -238,7 +262,7 @@ export function CreatePoolModal({ initialDecommissionAddress }: CreatePoolModalP
             </div>
             <CreatePoolForm
               initialDecommissionAddress={initialDecommissionAddress}
-              onSuccess={() => setOpen(false)}
+              onSuccess={id => { setOpen(false); setNotice(''); setPending(id); }}
             />
           </div>
         </div>

@@ -4,6 +4,7 @@ import { CopyButton } from '@/components/CopyButton';
 import TokenManagePanel from '@/components/TokenManagePanel';
 import { TokenIdTooltip } from '@/components/TokenIdTooltip';
 import { rpc } from '@/lib/client-rpc';
+import { issuedTokensKey, walletHeaders } from '@/lib/wallet-client';
 import { getTokensInfoByIds } from '@/lib/token-info-client';
 import { explorerBase as explorerBaseFn } from '@/lib/explorer-base';
 
@@ -41,15 +42,15 @@ interface Props {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-const LS_KEY = 'ml_issued_tokens';
-
 function loadStored(): StoredToken[] {
+  const key = issuedTokensKey();
+  if (!key) return [];
   try {
     // Array.isArray guards against legacy shapes: JSON.parse('null') and
     // JSON.parse('5') do not throw but are not token lists either. The
     // element filter keeps junk entries from crashing the render below
     // (each card dereferences tokenId) - drop, don't trust.
-    const parsed: unknown = JSON.parse(localStorage.getItem(LS_KEY) ?? '[]');
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
     if (!Array.isArray(parsed)) return [];
     // Token ids are bech32 token addresses from the wallet daemon (mmltk1…,
     // the RPC post-process dehexifies them), not 64-hex - the old hex-only
@@ -72,7 +73,8 @@ function saveStored(list: StoredToken[]) {
   // Deduplicate by tokenId before persisting
   const seen = new Set<string>();
   const deduped = list.filter(t => !seen.has(t.tokenId) && seen.add(t.tokenId));
-  localStorage.setItem(LS_KEY, JSON.stringify(deduped));
+  const key = issuedTokensKey();
+  if (key) localStorage.setItem(key, JSON.stringify(deduped));
 }
 
 function atomsToDecimal(atoms: string, decimals: number): string {
@@ -238,7 +240,7 @@ export default function IssuedTokensPanel({ network }: Props) {
    */
   async function augmentFromWallet(current: StoredToken[]) {
     try {
-      const res = await fetch('/api/scan-issued-tokens');
+      const res = await fetch('/api/scan-issued-tokens', { headers: walletHeaders() });
       const data = await res.json() as {
         ok: boolean;
         error?: string;

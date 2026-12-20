@@ -23,16 +23,25 @@ const UPLOAD_TIMEOUT_MS = 120_000;
 const MAX_UPLOAD_SIZE = 50 * 1024 * 1024;
 const MAX_FORM_SIZE = MAX_UPLOAD_SIZE + 64 * 1024;
 
-export const POST: APIRoute = async ({ request }) => {
-  // Read per-request so settings changes take effect without restart
-  const provider = getStringPref('ipfs.provider');
-  // Backward compat: no provider set but pinata_jwt present → treat as pinata
-  const effectiveProvider = provider || (getStringPref('ipfs.pinata_jwt') ? 'pinata' : '');
-
-  if (!effectiveProvider) {
-    return json({ ok: false, error: { message: 'IPFS upload not configured. Set up a provider in Settings.' } }, 503);
+// Reserve a full upload slot before buffering. Hold it until the provider
+// finishes so concurrent requests cannot grow the worker's memory unbounded.
+let activeUploads = 0;
+const MAX_IN_FLIGHT = 2;
+export async function withUploadSlot(run: () => Promise<Response>): Promise<Response> {
+  if (activeUploads >= MAX_IN_FLIGHT) {
+    return json({ ok: false, error: { message: 'Uploads busy. Wait for another upload to finish.' } }, 429);
   }
+  activeUploads++;
+  try {
+    return await run();
+  } finally {
+    activeUploads--;
+  }
+}
 
+export const POST: APIRoute = async ({ request }) => withUploadSlot(() => upload(request));
+
+async function upload(request: Request) {
   if (Number(request.headers.get('content-length')) > MAX_FORM_SIZE) {
     return json({ ok: false, error: { message: 'Upload too large (max 50 MB per file)' } }, 413);
   }
@@ -44,11 +53,31 @@ export const POST: APIRoute = async ({ request }) => {
     return json({ ok: false, error: { message: 'Missing file field' } }, 400);
   }
 
-  // Reject oversized uploads early (matches the plugin-install cap)
+  return publishFile(file);
+}
+
+// A fresh worker starts a fresh budget. Provider quotas remain the hard
+// account-wide limit across processes and restarts.
+let budgetStart = Date.now();
+let publishedBytes = 0;
+export async function publishFile(file: File): Promise<Response> {
+  const provider = getStringPref('ipfs.provider');
+  const effectiveProvider = provider || (getStringPref('ipfs.pinata_jwt') ? 'pinata' : '');
+  if (!effectiveProvider) {
+    return json({ ok: false, error: { message: 'IPFS upload not configured. Set up a provider in Settings.' } }, 503);
+  }
   if (file.size > MAX_UPLOAD_SIZE) {
     return json({ ok: false, error: { message: 'File too large (max 50 MB)' } }, 413);
   }
 
+  if (Date.now() - budgetStart >= 600_000) {
+    budgetStart = Date.now();
+    publishedBytes = 0;
+  }
+  if (publishedBytes + file.size > 256 * 1024 * 1024) {
+    return json({ ok: false, error: { message: 'Upload limit reached. Try again in ten minutes.' } }, 429);
+  }
+  publishedBytes += file.size;
   switch (effectiveProvider) {
     case 'filebase':
       return uploadToFilebase(file, getStringPref('ipfs.filebase_token'));
@@ -64,7 +93,7 @@ export const POST: APIRoute = async ({ request }) => {
     default:
       return json({ ok: false, error: { message: `Unknown IPFS provider: ${effectiveProvider}` } }, 503);
   }
-};
+}
 
 // ── Filebase (IPFS RPC API) ───────────────────────────────────────────────────
 

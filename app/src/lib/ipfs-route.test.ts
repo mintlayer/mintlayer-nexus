@@ -67,7 +67,7 @@ describe('GET /ipfs/[...path]', () => {
     );
     const res = await GET(ctx(CID_V0));
     expect(res.status).toBe(200);
-    expect(res.headers.get('cache-control')).toContain('max-age');
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(res.headers.get('content-security-policy')).toContain("sandbox");
     expect(await res.text()).toBe('{"name":"mlPEPE"}');

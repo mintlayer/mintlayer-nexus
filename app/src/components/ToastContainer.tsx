@@ -68,7 +68,7 @@ function TxToastItem({ toast }: { toast: TxToast }) {
 
       {/* Dismiss */}
       <button
-        onClick={() => toastStore.dismiss(toast.txId)}
+        onClick={() => isPending ? toastStore.update(toast.txId, { hidden: true }) : toastStore.dismiss(toast.txId)}
         className="shrink-0 text-gray-600 hover:text-gray-300 transition-colors"
         aria-label="Dismiss"
       >
@@ -81,7 +81,8 @@ function TxToastItem({ toast }: { toast: TxToast }) {
 }
 
 export default function ToastContainer() {
-  const toasts = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot, () => EMPTY_TOASTS);
+  const toasts = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot, () => EMPTY_TOASTS)
+    .filter(toast => !toast.hidden || toast.status !== 'pending');
 
   if (toasts.length === 0) return null;
 

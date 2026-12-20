@@ -1,3 +1,6 @@
+import { walletHeaders } from './wallet-client';
+import { expiredWriteSession, unknownWrite } from './write-outcome';
+
 /**
  * Browser-side helper for the TOTP-gated /api/token-manage endpoint.
  *
@@ -14,6 +17,7 @@ export type TokenManageFailure = {
   error: string;
   status: number;
   code_consumed?: boolean;
+  outcome_unknown?: boolean;
   sessionExpired?: boolean;
 };
 
@@ -23,47 +27,36 @@ export async function tokenManage(
   action: string,
   params: Record<string, unknown>,
   totpCode: string,
+  publication?: FormData,
 ): Promise<TokenManageResponse> {
+  const operation = JSON.stringify({ action, params, totp_code: totpCode });
+  if (publication) {
+    publication.set('operation', operation);
+    publication.set('publish', 'yes');
+  }
   let res: Response;
   try {
     res = await fetch('/api/token-manage', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, params, totp_code: totpCode }),
+      headers: publication ? walletHeaders() : { ...walletHeaders(), 'Content-Type': 'application/json' },
+      body: publication ?? operation,
     });
   } catch {
-    return {
-      ok: false,
-      error: 'Could not reach the server. Check your connection and try again.',
-      status: 0,
-    };
+    return unknownWrite(0);
   }
 
-  // The auth middleware answers an expired session with a 302 to /login;
-  // fetch follows it transparently (res.redirected) and lands on HTML.
-  if (res.redirected || (res.status === 401 && !(res.headers.get('content-type') ?? '').includes('application/json'))) {
-    window.setTimeout(() => window.location.assign('/login'), 800);
-    return {
-      ok: false,
-      error: 'Your session expired - redirecting to login…',
-      status: 401,
-      sessionExpired: true,
-    };
-  }
-
-  let data: { ok?: boolean; result?: Record<string, unknown>; error?: string; code_consumed?: boolean } | null = null;
+  let data: { ok?: boolean; result?: Record<string, unknown>; error?: string | { message?: string }; code_consumed?: boolean; outcome_unknown?: boolean } | null = null;
   try {
     data = await res.json();
   } catch {
     data = null;
   }
 
-  if (!data) {
-    return {
-      ok: false,
-      error: `Token operation failed (HTTP ${res.status}) - nothing was submitted.`,
-      status: res.status,
-    };
+  const message = typeof data?.error === 'string' ? data.error : data?.error?.message;
+  const expired = expiredWriteSession(res, message);
+  if (expired) return expired;
+  if (typeof data?.ok !== 'boolean' || data.outcome_unknown || (res.status >= 500 && !data.code_consumed)) {
+    return unknownWrite(res.status);
   }
 
   if (data.ok) {
@@ -72,7 +65,7 @@ export async function tokenManage(
 
   return {
     ok: false,
-    error: data.error ?? `Token operation failed (HTTP ${res.status}).`,
+    error: message ?? `Token operation failed (HTTP ${res.status}).`,
     status: res.status,
     code_consumed: data.code_consumed === true,
   };

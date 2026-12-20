@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { watchTx } from "@/lib/txWatcher";
 import { submitWithToast } from "@/lib/toastStore";
 import { hexToText } from "@/lib/token-utils";
-import { safeImageUri } from "@/lib/safe-uri";
+import { nftImageUri as resolveUri } from "@/lib/safe-uri";
 import type { TokenCurrency, OrderInfo } from "@/lib/wallet-rpc";
 import { rpc } from '@/lib/client-rpc';
 import { stakeTrade } from '@/lib/stake-trade-client';
@@ -50,14 +50,6 @@ interface NFTListing {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-function resolveUri(raw: string | null): string | null {
-  if (!raw) return null;
-  // Chain-controlled URIs are whitelist-filtered (https/ipfs/data:image) -
-  // never rendered raw into <img src>.
-  const mapped = raw.startsWith("ipfs://") ? "https://ipfs.io/ipfs/" + raw.slice(7) : raw;
-  return safeImageUri(mapped);
-}
 
 function friendlyError(err: unknown): string {
   const raw = (err as Error)?.message ?? String(err);

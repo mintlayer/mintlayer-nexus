@@ -1,3 +1,6 @@
+import { walletHeaders } from './wallet-client';
+import { expiredWriteSession, unknownWrite } from './write-outcome';
+
 /**
  * Browser-side helper for the TOTP-gated /api/stake-trade endpoint.
  *
@@ -16,6 +19,7 @@ export type StakeTradeFailure = {
   error: string;
   status: number;
   code_consumed?: boolean;
+  outcome_unknown?: boolean;
   completed?: number;
   sessionExpired?: boolean;
 };
@@ -31,27 +35,11 @@ export async function stakeTrade(
   try {
     res = await fetch('/api/stake-trade', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...walletHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ actions: batch, totp_code: totpCode }),
     });
   } catch {
-    return {
-      ok: false,
-      error: 'Could not reach the server. Check your connection and try again.',
-      status: 0,
-    };
-  }
-
-  // The auth middleware answers an expired session with a 302 to /login;
-  // fetch follows it transparently (res.redirected) and lands on HTML.
-  if (res.redirected || (res.status === 401 && !(res.headers.get('content-type') ?? '').includes('application/json'))) {
-    window.setTimeout(() => window.location.assign('/login'), 800);
-    return {
-      ok: false,
-      error: 'Your session expired - redirecting to login…',
-      status: 401,
-      sessionExpired: true,
-    };
+    return unknownWrite(0);
   }
 
   let data: {
@@ -59,6 +47,7 @@ export async function stakeTrade(
     results?: Record<string, unknown>[];
     error?: string;
     code_consumed?: boolean;
+    outcome_unknown?: boolean;
     completed?: number;
   } | null = null;
   try {
@@ -67,12 +56,10 @@ export async function stakeTrade(
     data = null;
   }
 
-  if (!data) {
-    return {
-      ok: false,
-      error: `Operation failed (HTTP ${res.status}) - nothing was submitted.`,
-      status: res.status,
-    };
+  const expired = expiredWriteSession(res, data?.error);
+  if (expired) return expired;
+  if (typeof data?.ok !== 'boolean' || data.outcome_unknown || (res.status >= 500 && !data.code_consumed)) {
+    return unknownWrite(res.status, data?.completed);
   }
 
   if (data.ok) {
