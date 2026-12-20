@@ -6,7 +6,7 @@ import {
   getBitcoinStatus,
 } from '@/lib/bitcoin-wallet';
 import { isDesktopRuntime } from '@/lib/paths';
-import { getPref } from '@/lib/prefs-db';
+import { walletPreference } from '@/lib/wallet-selection';
 import { requireStepUp, totpFromBody } from '@/lib/step-up';
 import {
   walletShowSeedPhrase,
@@ -63,8 +63,8 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     scanFrom = nowUnix;
   } else {
     try {
-      const origin = getPref<string>('wallet.origin');
-      const createdAt = Number(getPref<number | string>('wallet.created_at') ?? 0);
+      const origin = walletPreference<string>('origin');
+      const createdAt = Number(walletPreference<number | string>('created_at') ?? 0);
       if (
         origin === 'create' &&
         Number.isFinite(createdAt) &&
@@ -108,8 +108,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
       if (/password|passphrase/i.test((err as Error).message)) {
         return json({ ok: false, error: 'Wrong wallet password' }, 403);
       }
-      // Already-unlocked and similar states are not fatal here - the
-      // reveal below is the authority on whether the keys are readable.
+      return json({ ok: false, error: 'Could not verify the wallet password. Lock the wallet before linking.' }, 409);
     }
 
     try {
@@ -134,7 +133,11 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   } finally {
     // Re-lock no matter which path we take - keep the unlocked window
     // as short as possible even on the failure paths.
-    await walletLockPrivateKeys().catch(() => {});
+    try {
+      await walletLockPrivateKeys();
+    } catch {
+      return json({ ok: false, error: 'Could not confirm the wallet was locked. Check and lock your wallet before continuing. Linking stopped.' }, 503);
+    }
   }
 
   try {

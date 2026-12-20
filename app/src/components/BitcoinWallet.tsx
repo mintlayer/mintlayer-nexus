@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { walletHeaders } from '@/lib/wallet-client';
 import { QRCodeSVG } from 'qrcode.react';
+import { normalizeSeedInput } from '@/lib/validation';
 import { CopyButton } from '@/components/CopyButton';
 import AddressSuggestion from '@/components/AddressSuggestion';
 import SeedBackupStep from '@/components/SeedBackupStep';
@@ -26,18 +28,20 @@ interface Overview {
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
-    headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: init?.body ? { ...(path === '/api/bitcoin/link-seed' ? walletHeaders() : {}), 'Content-Type': 'application/json' } : undefined,
   });
-  // Auth expiry returns the login HTML (or a plain-text 403), never JSON.
-  // Only a REAL auth signal bounces to /login: a 5xx rendered as an Astro
-  // error page is a server outage, and telling the user their session
-  // expired masks it.
-  const contentType = res.headers.get('content-type') ?? '';
-  if (res.redirected || res.status === 401 || res.status === 403 || (!res.ok && !contentType.includes('application/json'))) {
+  if (!res.headers.get('content-type')?.includes('application/json')) {
+    throw new Error(`Unexpected wallet response (HTTP ${res.status}). Check wallet activity before retrying.`);
+  }
+  const data = (await res.json()) as T & { ok?: boolean; error?: string; outcome_unknown?: boolean; txid?: string };
+  if (data.outcome_unknown) {
+    throw new Error(`${data.error ?? 'Check transaction history before sending again.'}${data.txid ? ` Transaction ID: ${data.txid}` : ''}`);
+  }
+  // Step-up failures also use 401/403. Keep those errors on the form.
+  if (res.status === 401 && data.error === 'session_expired') {
     window.location.assign('/login');
     throw new Error('Your session expired - redirecting to login…');
   }
-  const data = (await res.json()) as T & { ok?: boolean; error?: string };
   if (!res.ok || data.ok === false) {
     // Carry the HTTP status: callers distinguish 409 "already exists"
     // (recovery: refresh + show the wallet) from real failures.
@@ -56,11 +60,6 @@ function satsToBtc(sats: string | bigint): string {
   const whole = abs / 100_000_000n;
   const frac = (abs % 100_000_000n).toString().padStart(8, '0').replace(/0+$/, '');
   return `${neg ? '-' : ''}${whole.toString()}${frac ? `.${frac}` : ''}`;
-}
-
-/** Clean a pasted seed: strip list numbering ("1. word") + collapse spaces. */
-function cleanSeed(val: string): string {
-  return val.replace(/\b\d+[.\s]\s*/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 const card = 'bg-gray-900 border border-gray-800 rounded-xl p-6';
@@ -90,6 +89,7 @@ export default function BitcoinWallet({
 
   // Create / restore (2FA-gated)
   const [setupTotp, setSetupTotp] = useState('');
+  const [createTotp, setCreateTotp] = useState('');
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [restoreSeed, setRestoreSeed] = useState('');
   // Destructive-action gate: the submit stays disabled until the user types
@@ -109,6 +109,7 @@ export default function BitcoinWallet({
   const [sendAmount, setSendAmount] = useState('');
   const [sendTotp, setSendTotp] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
+  const [checkHistory, setCheckHistory] = useState(false);
   const [sentTxid, setSentTxid] = useState<string | null>(null);
   const [feeSatVb, setFeeSatVb] = useState<number | null>(null);
   const [feeUnavailable, setFeeUnavailable] = useState(false);
@@ -174,12 +175,16 @@ export default function BitcoinWallet({
   // ── Create / restore wallet ─────────────────────────────────────────────────
 
   async function createWallet(seed?: string) {
+    if (busy || switchingNodeMode || newMnemonic) return;
+    const code = seed ? setupTotp : createTotp;
+    if (!/^\d{6}$/.test(code)) return;
+    setCreateTotp('');
     setBusy(true);
     setSetupError(null);
     try {
       const res = await api<{ mnemonic?: string }>('/api/bitcoin/wallet', {
         method: 'POST',
-        body: JSON.stringify({ seed: seed ?? null, totp_code: setupTotp.trim() }),
+        body: JSON.stringify({ seed: seed ?? null, totp_code: code }),
       });
       setRestoreOpen(false);
       setRestoreSeed('');
@@ -188,17 +193,19 @@ export default function BitcoinWallet({
       // Restores return no mnemonic - only a fresh generate shows the backup step.
       setNewMnemonic(res.mnemonic ?? null);
       setSeedVerified(false);
-      await refresh();
+      if (!res.mnemonic) await refresh();
     } catch (err) {
       // The code may already be burned by this attempt - never leave stale
       // six digits in the field for the user to blindly resubmit.
       setSetupTotp('');
       const status = (err as { status?: number }).status;
-      // Only an "already exists" 409 proves the create landed (a dropped
-      // response after success). The pruned-node restore refusal ALSO
-      // 409s - treating that as success would hide a real refusal.
+      // A prior wallet can exist independently of the submitted seed.
       if (status === 409 && /already exists/i.test((err as Error).message)) {
+        setRestoreOpen(false);
+        setRestoreSeed('');
+        setRestoreConfirm('');
         setSetupError(null);
+        showNotice(`A Bitcoin wallet already exists. Nexus could not confirm ${seed ? 'restoration' : 'creation'}. Verify the existing wallet and its recovery phrase before receiving funds.`, true);
         await refresh();
       } else {
         setSetupError((err as Error).message);
@@ -234,11 +241,11 @@ export default function BitcoinWallet({
     } catch (err) {
       setLinkTotp('');
       const status = (err as { status?: number }).status;
-      // Same as the create path: only "already exists" proves the link
-      // landed; the pruned-node refusal is a different 409 and must show.
+      // An existing wallet could have an entirely independent recovery phrase.
       if (status === 409 && /already exists/i.test((err as Error).message)) {
         setLinkError(null);
-        showNotice('BTC wallet already linked - loading it.');
+        setLinkPassword('');
+        showNotice('A Bitcoin wallet already exists. Nexus cannot confirm it is linked to this Mintlayer seed. Keep its separate recovery phrase.', true);
         await refresh();
       } else {
         setLinkError((err as Error).message);
@@ -250,10 +257,7 @@ export default function BitcoinWallet({
 
   /** Desktop 1-click switch between Pruned (~55 GB) and Full Archival (~700 GB) local Bitcoin Core mode. */
   async function switchDesktopBitcoinMode(pruned: boolean) {
-    if (!isDesktop || switchingNodeMode) return;
-    const rawNet = overview?.status?.network;
-    const network: 'mainnet' | 'testnet' | 'regtest' =
-      rawNet === 'testnet' || rawNet === 'regtest' ? rawNet : 'mainnet';
+    if (!isDesktop || switchingNodeMode || busy || newMnemonic) return;
     setSwitchingNodeMode(true);
     setLinkError(null);
     setSetupError(null);
@@ -267,7 +271,7 @@ export default function BitcoinWallet({
       const res = await fetch('/api/features/enable', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ service: 'bitcoin', network, pruned }),
+        body: JSON.stringify({ action: 'mode', service: 'bitcoin', pruned }),
       });
       if (res.status !== 202) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -314,7 +318,7 @@ export default function BitcoinWallet({
     e.preventDefault();
     // Mirror of the disabled-attr gate - requestSubmit() from script bypasses it.
     if (restoreConfirm !== 'I UNDERSTAND') return;
-    const seed = cleanSeed(restoreSeed);
+    const seed = normalizeSeedInput(restoreSeed);
     const words = seed.split(/\s+/).filter(Boolean);
     // BIP39 defines 12/15/18/21/24-word mnemonics; the checksum verdict
     // belongs to the sidecar (Mnemonic::parse_in).
@@ -382,6 +386,7 @@ export default function BitcoinWallet({
 
   async function submitSend(e: React.FormEvent) {
     e.preventDefault();
+    if (busy || checkHistory) return;
     setSendError(null);
     setSentTxid(null);
     if (!sendAmount.trim() || !sendTo.trim()) {
@@ -431,6 +436,7 @@ export default function BitcoinWallet({
           ...(typeof rate === 'number' ? { fee_rate_sat_vb: rate } : {}),
         }),
       });
+      if (!res?.txid) throw new Error('Missing transaction ID.');
       setSentTxid(res.txid);
       setSendTo('');
       setSendAmount('');
@@ -441,7 +447,16 @@ export default function BitcoinWallet({
       api('/api/bitcoin/sync', { method: 'POST' }).catch(() => {});
       later(refresh, 4000);
     } catch (err) {
-      setSendError((err as Error).message);
+      const status = (err as { status?: number }).status;
+      const unknown = !status || status >= 500;
+      setCheckHistory(unknown);
+      setSendError(unknown
+        ? `Broadcast status unknown. Check Bitcoin history before sending again. ${(err as Error).message}`
+        : (err as Error).message);
+      if (unknown) {
+        setOverview(current => current ? { ...current, transactions: null } : null);
+        later(refresh, 2000);
+      }
       // The code that failed (invalid, expired or already burnt) must not be
       // retried - clear it so the next attempt starts from a fresh entry.
       setSendTotp('');
@@ -452,7 +467,7 @@ export default function BitcoinWallet({
 
   // ── Render ──────────────────────────────────────────────────────────────────
 
-  if (loadError) {
+  if (loadError && !newMnemonic) {
     return (
       <div className={card}>
         <h2 className="text-base font-semibold text-gray-100 mb-2">Couldn&apos;t load the Bitcoin wallet</h2>
@@ -674,7 +689,7 @@ export default function BitcoinWallet({
               />
               <p className="mt-1 text-xs text-gray-500">Moving key material requires a fresh authenticator code.</p>
             </div>
-            {linkError && <p className="text-sm text-red-400">{linkError}</p>}
+            {linkError && <p role="alert" className="text-sm text-red-400">{linkError}</p>}
             <button type="submit" disabled={busy || switchingNodeMode || linkTotp.length !== 6 || linkPassword === ''} className={primaryBtn}>
               {busy ? 'Linking…' : 'Link BTC wallet to my Mintlayer seed'}
             </button>
@@ -693,7 +708,7 @@ export default function BitcoinWallet({
             Use a <span className="text-gray-200 font-medium">different seed phrase</span> for the BTC wallet (12, 15, 18, 21 or 24 words).
             The words are then stored by the BTC sidecar on this machine.
           </p>
-          <button onClick={() => { setRestoreOpen(true); setSetupError(null); setRestoreConfirm(''); }} disabled={busy} className={`${primaryBtn} mb-4`}>
+          <button onClick={() => { setCreateTotp(''); setRestoreOpen(true); setSetupError(null); setRestoreConfirm(''); }} disabled={busy || switchingNodeMode} className={`${primaryBtn} mb-4`}>
             Restore from seed
           </button>
           <div className="rounded-lg border border-yellow-700/50 bg-yellow-900/10 px-3 py-2.5">
@@ -701,12 +716,16 @@ export default function BitcoinWallet({
               Or create an independent BTC wallet - this generates a <span className="font-semibold">separate seed phrase,
               not linked to your Mintlayer wallet</span>. Only pick this if you want the two wallets unrelated.
             </p>
-            <button onClick={() => createWallet()} disabled={busy}
+            <label htmlFor="btc-create-totp" className="block text-xs text-gray-400 mb-1">2FA code for new wallet</label>
+            <input id="btc-create-totp" value={createTotp} inputMode="numeric" autoComplete="one-time-code"
+              onChange={e => setCreateTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              maxLength={6} disabled={busy} className={`${totpInput} block mb-3`} />
+            <button onClick={() => createWallet()} disabled={busy || switchingNodeMode || createTotp.length !== 6}
               className="rounded-lg border border-gray-700 px-4 py-2 text-sm text-gray-300 hover:bg-gray-800 transition-colors disabled:opacity-50">
               Create new wallet
             </button>
           </div>
-          {setupError && <p className="mt-2 text-sm text-red-400">{setupError}</p>}
+          {setupError && <p role="alert" className="mt-2 text-sm text-red-400">{setupError}</p>}
         </div>
         )}
         </div>
@@ -722,7 +741,7 @@ export default function BitcoinWallet({
             onVerified={() => setSeedVerified(true)}
           />
           <button
-            onClick={() => { setNewMnemonic(null); setSeedVerified(false); refresh(); }}
+            onClick={() => { setOverview(null); setNewMnemonic(null); setSeedVerified(false); refresh(); }}
             disabled={!seedVerified}
             title={seedVerified ? undefined : 'Verify your phrase to continue - it is never shown again.'}
             className={`${primaryBtn} mt-4 disabled:opacity-40 disabled:cursor-not-allowed`}
@@ -777,7 +796,7 @@ export default function BitcoinWallet({
                 <textarea
                   id="btc-restore-seed"
                   value={restoreSeed}
-                  onChange={(e) => setRestoreSeed(cleanSeed(e.target.value))}
+                  onChange={(e) => setRestoreSeed(e.target.value)}
                   rows={3}
                   autoFocus
                   autoComplete="off"
@@ -815,14 +834,14 @@ export default function BitcoinWallet({
                   className={input}
                 />
               </div>
-              {setupError && <p className="text-sm text-red-400">{setupError}</p>}
+              {setupError && <p role="alert" className="text-sm text-red-400">{setupError}</p>}
               <div className="flex gap-2 pt-1">
-                <button type="submit" disabled={busy || restoreConfirm !== 'I UNDERSTAND'} className={primaryBtn}>
+                <button type="submit" disabled={busy || switchingNodeMode || setupTotp.length !== 6 || restoreConfirm !== 'I UNDERSTAND'} className={primaryBtn}>
                   {busy ? 'Restoring…' : 'Restore wallet'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setRestoreOpen(false); setSetupError(null); setRestoreConfirm(''); }}
+                  onClick={() => { setRestoreOpen(false); setSetupTotp(''); setSetupError(null); setRestoreConfirm(''); }}
                   disabled={busy}
                   className="rounded-lg border border-gray-700 px-4 py-2 text-sm text-gray-300 hover:bg-gray-800 transition-colors disabled:opacity-50"
                 >
@@ -919,6 +938,11 @@ export default function BitcoinWallet({
               {sendError && (
                 <div role="alert" className="mb-4 px-3 py-2 rounded-lg border border-red-800 bg-red-950/50 text-red-300 text-sm">{sendError}</div>
               )}
+              {checkHistory && overview.transactions && !overview.status.syncing && !overview.status.lastSyncError && !offline && node?.synced && (
+                <label className="block mb-3 text-amber-300 text-sm">
+                  <input type="checkbox" onChange={() => setCheckHistory(false)} /> I checked Bitcoin history and verified this payment was not sent.
+                </label>
+              )}
               <form onSubmit={submitSend} className="space-y-3">
                 <div>
                   <label htmlFor="btc-send-to" className="block text-xs text-gray-400 mb-1">To address</label>
@@ -978,7 +1002,7 @@ export default function BitcoinWallet({
                 </div>
                 <button
                   type="submit"
-                  disabled={busy || overview.status?.syncing || offline}
+                  disabled={busy || checkHistory || overview.status?.syncing || offline}
                   title={
                     offline
                       ? 'The bitcoin node is unreachable - start the bitcoin stack and retry.'
@@ -997,7 +1021,9 @@ export default function BitcoinWallet({
           {/* Transactions */}
           <div className={card}>
             <h2 className="text-base font-semibold text-gray-100 mb-4">Transactions</h2>
-            {!overview.transactions || overview.transactions.length === 0 ? (
+            {!overview.transactions ? (
+              <p role="status" className="text-sm text-amber-300">Bitcoin history unavailable. Refresh after syncing. Do not repeat a payment based on missing history.</p>
+            ) : overview.transactions.length === 0 ? (
               overview.status?.syncing ? (
                 <p className="text-sm text-gray-500">Wallet is scanning - history appears as the scan progresses.</p>
               ) : (

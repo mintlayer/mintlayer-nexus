@@ -1,6 +1,7 @@
 FROM node:22.24.0-alpine
 
 WORKDIR /app
+RUN install -d -m 1777 /run/nexus-signing
 
 # Install deps in a cacheable layer - source is mounted at runtime
 COPY package.json package-lock.json ./

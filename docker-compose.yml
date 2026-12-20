@@ -95,13 +95,14 @@ services:
     depends_on:
       - wallet-rpc-daemon
     volumes:
-      # Access to wallet data: backup download (read) and wallet file deletion during seed import (write)
+      # Wallet backups use the active file; recovery keeps the original intact.
       - "./mintlayer-data:/app/mintlayer-data"
       # Shared with wallet-rpc-daemon's /home/mintlayer/ so uploaded wallet files
       # are accessible to the daemon at /home/mintlayer/uploads/<filename>
       - "./mintlayer-data/uploads:/app/uploads"
       # Server-side preferences (SQLite) - persists across browsers and restarts
       - "./mintlayer-data/prefs:/app/prefs"
+      - "bitcoin-signing:/run/nexus-signing:ro"
       # Installed plugins - persists across restarts
       - "./mintlayer-data/plugins:/app/plugins"
       # Optional-service enable/disable requests handed to the feature-enabler
@@ -115,6 +116,7 @@ services:
     ports:
       - "${WEB_GUI_BIND:-127.0.0.1}:${WEB_GUI_PORT:-4321}:4321"  # loopback by default; opt in via WEB_GUI_BIND
     environment:
+      PLUGINS_UI_ENABLED: "${PLUGINS_UI_ENABLED:-false}"
       WALLET_RPC_URL: "http://wallet-rpc-daemon:3034"
       WALLET_RPC_USERNAME: "${WALLET_RPC_USERNAME}"
       WALLET_RPC_PASSWORD: "${WALLET_RPC_PASSWORD}"
@@ -134,7 +136,7 @@ services:
       INDEXER_ENABLED: "${INDEXER_ENABLED:-false}"
       BITCOIN_ENABLED: "${BITCOIN_ENABLED:-false}"
       BITCOIN_NETWORK: "${BITCOIN_NETWORK:-}"
-      BITCOIN_WALLET_URL: "http://bdk-wallet:8080"
+      BITCOIN_WALLET_SOCKET: "/run/nexus-signing/wallet.sock"
       BITCOIN_WALLET_USERNAME: "${BITCOIN_WALLET_HTTP_USERNAME:-}"
       BITCOIN_WALLET_PASSWORD: "${BITCOIN_WALLET_HTTP_PASSWORD:-}"
       BITCOIN_EXPLORER_URL: "${BITCOIN_EXPLORER_URL:-}"
@@ -180,6 +182,9 @@ services:
       - "-rpcallowip=0.0.0.0/0"
       - "-rpcuser=${BITCOIN_RPC_USERNAME}"
       - "-rpcpassword=${BITCOIN_RPC_PASSWORD}"
+      - "-rpcauth=nexus_explorer:${BTC_EXPLORER_SALT:-disabled}$$${BTC_EXPLORER_HASH:-disabled}"
+      - "-rpcwhitelistdefault=0"
+      - "-rpcwhitelist=nexus_explorer:getblockchaininfo,getnetworkinfo,getblockcount,getbestblockhash,getblockhash,getblock,getblockheader,getblockstats,getchaintips,getdifficulty,getmempoolinfo,getrawmempool,getmempoolentry,getrawtransaction,gettxout,gettxoutsetinfo,getchaintxstats,getnetworkhashps,getmininginfo,getpeerinfo,getnettotals,getindexinfo,estimatesmartfee,decoderawtransaction,validateaddress,uptime,help"
       # Full node (BITCOIN_PRUNE=0, BITCOIN_TXINDEX=1): complete history -
       # restoring an old seed rescans everything. Pruned mode (BITCOIN_PRUNE=550,
       # BITCOIN_TXINDEX=0) serves fresh wallets normally (balance/receive/send)
@@ -212,8 +217,8 @@ services:
     depends_on:
       - bitcoind
     environment:
-      BTCEXP_BITCOIND_USER: "${BITCOIN_RPC_USERNAME}"
-      BTCEXP_BITCOIND_PASSWORD: "${BITCOIN_RPC_PASSWORD}"
+      BTCEXP_BITCOIND_USER: "nexus_explorer"
+      BTCEXP_BITCOIND_PASSWORD: "${BTC_EXPLORER_PASSWORD:-}"
       BTCEXP_BITCOIND_HOST: "bitcoind"
       BTCEXP_BITCOIND_PORT: "8332"
       BTCEXP_HOST: "0.0.0.0"
@@ -228,20 +233,21 @@ services:
   # Optional: BDK Bitcoin wallet sidecar  (profile: bitcoin)
   #
   # Light wallet (BIP84) holding the BTC keys; talks to bitcoind for chain
-  # data and broadcasting. The web-gui proxies all requests to its HTTP API.
-  # Secrets never leave this container; only the compose network can reach it.
+  # data and broadcasting. Only the GUI shares its owner-only Unix socket.
   # ─────────────────────────────────────────
   bdk-wallet:
     build: ./bdk-wallet
     image: "${BDK_WALLET_IMAGE:-ghcr.io/mintlayer/web-gui/bdk-wallet:latest}"
     # Match the bind-mount owner (init.sh pre-creates ./bitcoin-wallet-data
     # as the host user; ML_USER_ID/GROUP_ID follow the host user like web-gui).
-    user: "${ML_USER_ID:-1000}:${ML_GROUP_ID:-1000}"
+    user: "${ML_USER_ID:-10001}:${ML_GROUP_ID:-10001}"
     depends_on:
       - bitcoind
     volumes:
       - "./bitcoin-wallet-data:/data"
+      - "bitcoin-signing:/run/nexus-signing"
     environment:
+      BITCOIN_WALLET_SOCKET: "/run/nexus-signing/wallet.sock"
       BITCOIN_NETWORK: "${BITCOIN_NETWORK:-mainnet}"
       BITCOIN_RPC_URL: "http://bitcoind:8332"
       BITCOIN_RPC_USERNAME: "${BITCOIN_RPC_USERNAME}"
@@ -563,6 +569,7 @@ volumes:
   caddy-data:
   caddy-config:
   ca-public:
+  bitcoin-signing:
   feature-requests:
   # BEGIN installer:tailscale-state
   tailscale-state:

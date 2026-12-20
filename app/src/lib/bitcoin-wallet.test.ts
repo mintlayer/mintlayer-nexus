@@ -146,6 +146,12 @@ describe('bitcoin-wallet client', () => {
     });
   });
 
+  it('preserves the structured pre-broadcast sync refusal', async () => {
+    mockFetch.mockResolvedValueOnce(Response.json({ ok: false, syncing: true, error: 'busy' }, { status: 503 }));
+    const { sendBitcoin } = await import('@/lib/bitcoin-wallet');
+    await expect(sendBitcoin({ address: 'bc1qxyz', amountBtc: '0.5' })).rejects.toMatchObject({ status: 503, syncing: true });
+  });
+
   it('throws BitcoinWalletError with sidecar error message', async () => {
     mockFetch
       .mockResolvedValueOnce(
@@ -157,6 +163,32 @@ describe('bitcoin-wallet client', () => {
     const { createBitcoinWallet, BitcoinWalletError } = await import('@/lib/bitcoin-wallet');
     await expect(createBitcoinWallet()).rejects.toThrow(BitcoinWalletError);
     await expect(createBitcoinWallet()).rejects.toThrow('wallet already exists');
+  });
+
+  it.skipIf(process.platform === 'win32')('uses the dedicated signing socket with no HTTP fallback', async () => {
+    const { createServer } = await import('node:http');
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const dir = mkdtempSync(join(tmpdir(), 'nexus-ipc-'));
+    const path = join(dir, 'test.sock');
+    const server = createServer((req, res) => {
+      res.end(JSON.stringify({ ok: true, network: 'testnet', route: req.url }));
+    });
+    try {
+      await new Promise<void>(resolve => server.listen(path, resolve));
+      vi.stubEnv('BITCOIN_WALLET_SOCKET', path);
+      vi.stubGlobal('fetch', vi.fn());
+      const { getBitcoinStatus } = await import('@/lib/bitcoin-wallet');
+      expect(await getBitcoinStatus()).toMatchObject({ network: 'testnet', route: '/status' });
+      vi.stubEnv('BITCOIN_WALLET_SOCKET', join(dir, 'absent.sock'));
+      await expect(getBitcoinStatus()).rejects.toMatchObject({ status: 503 });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('wraps network failures in a 503 BitcoinWalletError', async () => {

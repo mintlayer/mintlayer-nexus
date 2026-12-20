@@ -47,7 +47,7 @@ COPY --from=prod-deps --chown=app:app /app/node_modules ./node_modules
 # uid (ML_USER_ID), so build-time ownership can never be guaranteed to match;
 # the files themselves land 0600 and the sidecar reads them as root.
 USER root
-RUN install -d -m 0777 /config/feature-requests
+RUN install -d -m 0777 /config/feature-requests && install -d -m 1777 /run/nexus-signing
 USER app
 
 ENV HOST=0.0.0.0

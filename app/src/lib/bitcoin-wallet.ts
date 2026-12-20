@@ -4,15 +4,16 @@
  * Talks to the BDK wallet sidecar (optional Docker Compose profile "bitcoin"),
  * which holds the BTC keys and uses bitcoind for chain data + broadcast.
  *
- * Base URL is configured via BITCOIN_WALLET_URL env var
- * (default http://bdk-wallet:8080, the internal Docker network name).
+ * Compose uses BITCOIN_WALLET_SOCKET. Desktop uses an explicit loopback
+ * BITCOIN_WALLET_URL; socket failures never fall back to network requests.
  * All amounts are satoshi strings - never floats.
  */
 
+import { request as httpRequest } from 'node:http';
 import { isDesktopRuntime } from '@/lib/paths';
 
 const BITCOIN_WALLET_URL =
-  process.env.BITCOIN_WALLET_URL ?? 'http://bdk-wallet:8080';
+  process.env.BITCOIN_WALLET_URL ?? 'http://127.0.0.1:8080';
 
 const BITCOIN_WALLET_USERNAME =
   process.env.BITCOIN_WALLET_USERNAME ?? '';
@@ -109,7 +110,7 @@ export interface BitcoinCreateResult {
 
 export class BitcoinWalletError extends Error {
   readonly status: number;
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, readonly txid?: string, readonly syncing = false) {
     super(message);
     this.name = 'BitcoinWalletError';
     this.status = status;
@@ -126,6 +127,36 @@ function sanitizeSidecarError(message: string): string {
   );
 }
 
+/** Compose shares a dedicated socket volume, not the wallet data directory.
+ * Never retry a failed socket request on the network. */
+function requestSocket(socketPath: string, path: string, init: RequestInit): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = {};
+    new Headers(init.headers).forEach((value, key) => { headers[key] = value; });
+    const request = httpRequest({ socketPath, path, method: init.method ?? 'GET',
+      headers, signal: init.signal ?? undefined }, response => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      response.on('data', (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > 8 * 1024 * 1024) response.destroy(new Error('Oversized wallet response'));
+        else chunks.push(chunk);
+      });
+      response.once('error', reject);
+      response.once('end', () => {
+        const status = response.statusCode ?? 502;
+        if (status < 200 || status >= 600 || [204, 205, 304].includes(status)) {
+          reject(new Error('Invalid wallet response'));
+          return;
+        }
+        resolve(new Response(new Uint8Array(Buffer.concat(chunks)), { status }));
+      });
+    });
+    request.once('error', reject);
+    request.end(init.body ?? undefined);
+  });
+}
+
 async function sidecarRequest<T>(
   path: string,
   init: RequestInit & { timeoutMs?: number } = {},
@@ -134,17 +165,16 @@ async function sidecarRequest<T>(
   const auth = Buffer.from(`${BITCOIN_WALLET_USERNAME}:${BITCOIN_WALLET_PASSWORD}`).toString('base64');
   let res: Response;
   try {
-    res = await fetch(`${BITCOIN_WALLET_URL}${path}`, {
-      ...rest,
-      headers: { Authorization: `Basic ${auth}`, ...(rest.headers ?? {}) },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const options = { ...rest, headers: { Authorization: `Basic ${auth}`, ...(rest.headers ?? {}) },
+      signal: AbortSignal.timeout(timeoutMs) };
+    const socket = process.env.BITCOIN_WALLET_SOCKET;
+    res = socket ? await requestSocket(socket, path, options) : await fetch(`${BITCOIN_WALLET_URL}${path}`, options);
   } catch (err) {
     console.error('[bitcoin-wallet] sidecar request failed:', path, err);
     // A timeout on /send is NOT the same as "unreachable": the request may
     // have reached the sidecar and broadcast before we gave up. Callers must
     // be able to distinguish the two so the UI can warn about double-send.
-    const timedOut = (err as { name?: string }).name === 'TimeoutError';
+    const timedOut = ['TimeoutError', 'AbortError'].includes((err as Error).name);
     throw new BitcoinWalletError(
       timedOut
         ? 'BTC wallet service timed out - the operation may or may not have completed'
@@ -160,7 +190,9 @@ async function sidecarRequest<T>(
   if (!res.ok || !body || body.ok === false) {
     throw new BitcoinWalletError(
       sanitizeSidecarError(body?.error ?? `BTC wallet error ${res.status}`),
-      res.status,
+      res.ok && !body ? 502 : res.status,
+      typeof body?.txid === 'string' && /^[a-f0-9]{64}$/i.test(body.txid) ? body.txid : undefined,
+      res.status === 503 && body?.syncing === true,
     );
   }
   return body as T;

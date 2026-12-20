@@ -586,9 +586,7 @@ hint "  Tailnet (Tailscale) - the GUI joins your tailnet; any device logged"
 hint "    into it opens https://<name>.<tailnet>.ts.net with valid HTTPS."
 hint "    Nothing is published to the LAN or the internet. Needs a (free)"
 hint "    Tailscale account with MagicDNS + HTTPS certificates enabled."
-hint "  LAN plain HTTP - not recommended: traffic is unencrypted and the"
-hint "    session cookie is refused on non-localhost origins, so sign-in only"
-hint "    works from this machine anyway."
+hint "  For access from other devices, use HTTPS. Plain HTTP is local only."
 if [[ "$TAILSCALE_AVAILABLE" != "true" ]]; then
   hint "Tailnet (Tailscale) is unavailable on this host: /dev/net/tun is"
   hint "  missing, so the sidecar cannot start."
@@ -600,7 +598,6 @@ ACCESS_MODE_OPTIONS=("localhost only (SSH tunnel)" "LAN over HTTPS (Caddy local 
 if [[ "$TAILSCALE_AVAILABLE" == "true" ]]; then
   ACCESS_MODE_OPTIONS+=("Tailnet (Tailscale - remote access)")
 fi
-ACCESS_MODE_OPTIONS+=("LAN plain HTTP (not recommended)")
 
 ACCESS_CHOICE=""
 choose ACCESS_CHOICE "Access mode:" "${ACCESS_MODE_OPTIONS[@]}"
@@ -681,12 +678,6 @@ case "$ACCESS_CHOICE" in
     hint "/dev/net/tun device but deny its configuration - the sidecar then"
     hint "restart-loops. If that happens: docker compose logs tailscale, and"
     hint "re-run ./init.sh to pick a different access mode."
-    ;;
-  *"LAN plain HTTP"*)
-    WEB_GUI_BIND="0.0.0.0"
-    warn "GUI will be reachable from other machines (plain HTTP)."
-    warn "Login requires a Secure session cookie, which browsers refuse on"
-    warn "plain HTTP for non-localhost origins - sign-in works only locally."
     ;;
   *)
     ;;
@@ -778,6 +769,10 @@ if [[ -e bitcoin-wallet-data || -e bitcoin-data || -f mintlayer-data/prefs/mintl
 fi
 confirm ENABLE_BITCOIN "Enable the Bitcoin node + BTC wallet?" "$bitcoin_default"
 
+# Bitcoin Core rpcauth: HMAC-SHA256 with the hex salt as the ASCII key.
+BTC_EXPLORER_PASSWORD=$(rand_pass)
+BTC_EXPLORER_SALT=$(node -p "require('node:crypto').randomBytes(16).toString('hex')")
+BTC_EXPLORER_HASH=$(PW="$BTC_EXPLORER_PASSWORD" SALT="$BTC_EXPLORER_SALT" node -p "require('node:crypto').createHmac('sha256', process.env.SALT).update(process.env.PW).digest('hex')")
 BITCOIN_RPC_USERNAME="bitcoin_user"
 BITCOIN_RPC_PASSWORD=""
 # Random per-install username: a fixed one confirms the username to anyone
@@ -1146,7 +1141,7 @@ WALLET_RPC_PASSWORD=${WALLET_RPC_PASSWORD}
 # Web GUI
 WEB_GUI_PORT=${WEB_GUI_PORT}
 WEB_GUI_HOST=${WEB_GUI_HOST}
-# Bind address for the GUI port: 127.0.0.1 (default) or 0.0.0.0 (opted in above)
+# Keep plain HTTP on loopback. Use the HTTPS gateway for remote access.
 WEB_GUI_BIND=${WEB_GUI_BIND}
 
 # LAN HTTPS gateway (Caddy local CA, profile: web)
@@ -1201,6 +1196,9 @@ BITCOIN_NETWORK=${BITCOIN_NETWORK}
 BITCOIN_CORE_CHAIN=${BITCOIN_CORE_CHAIN}
 BITCOIN_RPC_USERNAME=${BITCOIN_RPC_USERNAME}
 BITCOIN_RPC_PASSWORD=${BITCOIN_RPC_PASSWORD}
+BTC_EXPLORER_PASSWORD=${BTC_EXPLORER_PASSWORD}
+BTC_EXPLORER_SALT=${BTC_EXPLORER_SALT}
+BTC_EXPLORER_HASH=${BTC_EXPLORER_HASH}
 BITCOIN_WALLET_HTTP_USERNAME=${BITCOIN_WALLET_HTTP_USERNAME}
 BITCOIN_WALLET_HTTP_PASSWORD=${BITCOIN_WALLET_HTTP_PASSWORD}
 BITCOIN_WALLET_SEED_KEY=${BITCOIN_WALLET_SEED_KEY}

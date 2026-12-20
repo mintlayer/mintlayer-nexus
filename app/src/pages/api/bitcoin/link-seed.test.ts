@@ -162,6 +162,21 @@ describe('POST /api/bitcoin/link-seed', () => {
     expect(lockPrivateKeys).toHaveBeenCalledTimes(1);
   });
 
+  it('does not reveal a seed without successful password verification', async () => {
+    unlockPrivateKeys.mockRejectedValueOnce(new Error('already unlocked'));
+    expect((await POST(req({ password: 'test', totp_code: '123456' }))).status).toBe(409);
+    expect(showSeedPhrase).not.toHaveBeenCalled();
+    expect(createFromSeed).not.toHaveBeenCalled();
+  });
+
+  it('stops linking and warns if relocking failed', async () => {
+    lockPrivateKeys.mockRejectedValueOnce(new Error('offline'));
+    const response = await POST(req({ password: 'test', totp_code: '123456' }));
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain('lock your wallet');
+    expect(createFromSeed).not.toHaveBeenCalled();
+  });
+
   it('maps a wrong password to 403 and never reaches the reveal', async () => {
     unlockPrivateKeys.mockRejectedValue(new Error('Invalid password or passphrase'));
     await POST(req({ password: 'nope', totp_code: '123456' }));
