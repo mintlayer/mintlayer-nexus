@@ -14,6 +14,7 @@ vi.mock('@/lib/prefs-db', () => ({
 import {
   resolvePasswordChange,
   applyPasswordChange,
+  withWalletPasswordLimit,
   isPasswordChangeThrottled,
   resetPasswordChangeThrottle,
 } from '@/lib/password-change';
@@ -32,6 +33,16 @@ beforeEach(() => {
   mockGetPref.mockReset();
   vi.mocked(setPref).mockReset();
   resetPasswordChangeThrottle();
+});
+
+it('shares the wallet attempt limit without counting transport errors or blocking other clients', async () => {
+  const open = vi.fn().mockRejectedValueOnce(new Error('offline')).mockRejectedValue(new Error('Wrong password'));
+  await expect(withWalletPasswordLimit('a', open)).rejects.toThrow('offline');
+  for (let i = 0; i < 5; i++) await expect(withWalletPasswordLimit('a', open)).rejects.toThrow('Wrong password');
+  const unlock = vi.fn().mockResolvedValue(true);
+  await expect(withWalletPasswordLimit('a', unlock)).rejects.toThrow('Too many');
+  expect(unlock).not.toHaveBeenCalled();
+  await expect(withWalletPasswordLimit('b', unlock)).resolves.toBe(true);
 });
 
 describe('resolvePasswordChange', () => {

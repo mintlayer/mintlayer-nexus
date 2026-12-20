@@ -23,6 +23,17 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('first-time authentication', () => {
+  it('requires a desktop launch grant and original enrollment cookie', async () => {
+    vi.stubEnv('ML_RUNTIME', 'desktop');
+    vi.stubEnv('ML_ENROLLMENT_GRANT', 'a'.repeat(64));
+    expect((await stageBootstrap('fixture-password', null)).ok).toBe(false);
+    const staged = await stageBootstrap('fixture-password', 'a'.repeat(64));
+    expect(staged.ok).toBe(true);
+    expect(restartBootstrap('other-cookie')).toBe(false);
+    if (staged.ok) expect(finishBootstrap(staged.token, '123456')).toBe(1);
+    expect(process.env.ML_ENROLLMENT_GRANT).toBeUndefined();
+  });
+
   it('requires proof from the server operator before reserving enrollment', async () => {
     expect(await stageBootstrap('fixture-password', '00'.repeat(32))).toMatchObject({ ok: false });
     expect(pendingBootstrap()).toBeNull();

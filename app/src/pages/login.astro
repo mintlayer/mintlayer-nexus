@@ -8,6 +8,7 @@ import {
   makeSessionCookieHeader,
   cookieSecureAttr,
   checkLoginRateLimit,
+  reserveLogin,
   recordLoginFailure,
   clearLoginRateLimits,
   checkBootstrapRateLimit,
@@ -16,6 +17,7 @@ import {
   verifySessionToken, getClientAddress } from '@/lib/auth';
 import { BOOTSTRAP_COOKIE, BOOTSTRAP_TTL_MS, finishBootstrap, pendingBootstrap, restartBootstrap, stageBootstrap } from '@/lib/bootstrap';
 import { isDesktopRuntime } from '@/lib/paths';
+import NetworkSwitchNotice from '@/components/NetworkSwitchNotice.astro';
 import { clearTotpRateLimits, verifyAndBurnTotpCode } from '@/lib/step-up';
 import { safeRelativePath } from '@/lib/safe-uri';
 import { getStringPref, getPref, setPref, withPrefsTransaction } from '@/lib/prefs-db';
@@ -81,9 +83,7 @@ if (Astro.request.method === 'POST' && unconfigured) {
     } else if (form.get('restart') === '1') {
       // "Start over" discards the staged state, but only for the browser
       // that staged it - an unauthenticated POST would let anyone on the
-      // network keep resetting the owner's in-progress setup. In loopback-only
-      // desktop mode (`HOST=127.0.0.1`), restartBootstrap also permits resetting
-      // a stranded setup if the user switched windows.
+      // network keep resetting the owner's in-progress setup.
       if (restartBootstrap(bootCookie)) {
         const clear = new Headers({ Location: '/login' });
         clear.append(
@@ -157,9 +157,10 @@ if (Astro.request.method === 'POST' && !unconfigured) {
   // Socket address first; x-forwarded-for only when TRUST_PROXY=true.
   const ip = getClientAddress(Astro.request, Astro.clientAddress as string | undefined);
 
-  if (!checkLoginRateLimit(ip)) {
-    errorMessage = 'Too many login attempts. Try again in 15 minutes.';
-  } else {
+  const release = reserveLogin(ip);
+  if (!release) {
+    errorMessage = checkLoginRateLimit(ip) ? 'Sign-in is busy. Please wait a moment.' : 'Too many login attempts. Try again in 15 minutes.';
+  } else try {
     const form = await readFormWithinLimit(Astro.request, LOGIN_BODY_LIMIT);
     if (!form) {
       errorMessage = 'Invalid form submission. Try again.';
@@ -209,6 +210,8 @@ if (Astro.request.method === 'POST' && !unconfigured) {
       }
     }
     }
+  } finally {
+    release();
   }
 }
 ---
@@ -224,6 +227,7 @@ if (Astro.request.method === 'POST' && !unconfigured) {
 
   <body class="h-full flex items-center justify-center text-gray-100 font-sans">
     <div class="w-full max-w-sm px-4">
+      <NetworkSwitchNotice />
 
       <!-- Logo / branding -->
       <div class="flex flex-col items-center mb-8 gap-3">
@@ -252,7 +256,7 @@ if (Astro.request.method === 'POST' && !unconfigured) {
           class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-xl space-y-4"
         >
           <p class="text-xs text-gray-500">Choose a password of at least 8 characters; you'll enroll two-factor authentication next.</p>
-          {!isDesktop && (
+          {isDesktop ? <input type="hidden" name="setup_code" id="desktop-enrollment" /> : (
             <div>
               <label for="setup_code" class="block text-sm font-medium text-gray-400 mb-1.5">Setup code</label>
               <input id="setup_code" name="setup_code" type="password" required minlength="64" maxlength="64"
@@ -327,18 +331,6 @@ if (Astro.request.method === 'POST' && !unconfigured) {
             For safety the enrollment details are only shown there. It expires
             after 15 minutes, or the other session can start over.
           </p>
-          {isDesktop && (
-            <form method="post">
-              <button
-                type="submit"
-                name="restart"
-                value="1"
-                class="w-full py-2 px-4 rounded-lg border border-gray-700 hover:bg-gray-800 text-gray-200 text-xs font-medium transition-colors"
-              >
-                Reset &amp; start over on this desktop
-              </button>
-            </form>
-          )}
         </div>
       )}
 

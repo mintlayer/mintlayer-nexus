@@ -54,6 +54,21 @@ describe('requireStepUp', () => {
     expect(requireStepUp('445566', REQ)).toMatchObject({ ok: false, status: 401 });
   });
 
+  it('keeps accepted codes spent throughout the clock-skew window', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(30_000_000);
+      mocks.verifyTOTP.mockReturnValue(true);
+      expect(requireStepUp('448899', REQ).ok).toBe(true);
+      vi.advanceTimersByTime(60_000);
+      expect(requireStepUp('448899', REQ).ok).toBe(false);
+      vi.advanceTimersByTime(30_000);
+      expect(requireStepUp('448899', REQ).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('allows different codes after a replay rejection', () => {
     mocks.verifyTOTP.mockReturnValue(true);
     expect(requireStepUp('111111', REQ)).toEqual({ ok: true });
@@ -78,7 +93,7 @@ describe('verifyAndBurnTotpCode failure throttle', () => {
     if (locked.ok) throw new Error('expected failure');
     expect(locked.error).toMatch(/15 minutes/);
     // ...and verifyTOTP was NOT called for the locked attempt
-    expect(mocks.verifyTOTP).not.toHaveBeenCalledWith('123456', 'S');
+    expect(mocks.verifyTOTP).not.toHaveBeenCalledWith('123456', 'S', expect.any(Number));
   });
 
   it('clears the failure counter on success', () => {

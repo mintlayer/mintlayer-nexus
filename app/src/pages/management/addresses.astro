@@ -51,6 +51,7 @@ try {
     <div class="flex items-center gap-2">
       <!-- Consolidate button -->
       <form method="POST" class="space-y-2">
+        <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
         <input type="hidden" name="action" value="consolidate" />
         <AuthenticatorCode id="consolidate-addresses-code" />
         <button
@@ -63,6 +64,7 @@ try {
       </form>
       <!-- Generate new address button -->
       <form method="POST">
+        <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
         <input type="hidden" name="action" value="new_address" />
         <button
           type="submit"

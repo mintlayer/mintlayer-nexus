@@ -18,6 +18,7 @@ import {
 
 const ENV_KEYS = [
   'ML_RUNTIME',
+  'NETWORK',
   'ML_LOCAL_DATA_DIR',
   'ML_DAEMON_DATA_DIR',
   'ML_LOCAL_UPLOADS_DIR',
@@ -45,6 +46,16 @@ describe('paths', () => {
     expect(getDaemonUploadedWalletPath()).toBe('/home/mintlayer/uploads/mintlayer.wallet');
   });
 
+  it('isolates both desktop defaults without moving or adopting the legacy file', () => {
+    process.env.ML_RUNTIME = 'desktop';
+    process.env.ML_LOCAL_DATA_DIR = process.env.ML_DAEMON_DATA_DIR = '/shared';
+    for (const network of ['mainnet', 'testnet']) {
+      process.env.NETWORK = network;
+      expect(getLocalWalletPath()).toBe(`/shared/mintlayer-${network}.wallet`);
+      expect(getDaemonWalletPath()).toBe(getLocalWalletPath());
+    }
+  });
+
   it('resolves POSIX desktop paths when env overrides are provided', () => {
     process.env.ML_RUNTIME = 'desktop';
     process.env.ML_LOCAL_DATA_DIR = '/Users/alice/Library/Application Support/org.mintlayer.nexus/data';
@@ -53,10 +64,10 @@ describe('paths', () => {
 
     expect(isDesktopRuntime()).toBe(true);
     expect(getLocalWalletPath()).toBe(
-      '/Users/alice/Library/Application Support/org.mintlayer.nexus/data/mintlayer.wallet',
+      '/Users/alice/Library/Application Support/org.mintlayer.nexus/data/mintlayer-mainnet.wallet',
     );
     expect(getDaemonWalletPath()).toBe(
-      '/Users/alice/Library/Application Support/org.mintlayer.nexus/data/mintlayer.wallet',
+      '/Users/alice/Library/Application Support/org.mintlayer.nexus/data/mintlayer-mainnet.wallet',
     );
     expect(getLocalUploadedWalletPath()).toBe(
       '/Users/alice/Library/Application Support/org.mintlayer.nexus/data/uploads/mintlayer.wallet',
@@ -73,10 +84,10 @@ describe('paths', () => {
     process.env.ML_LOCAL_UPLOADS_DIR = 'C:\\Users\\alice\\AppData\\Roaming\\org.mintlayer.nexus\\data\\uploads';
 
     expect(getLocalWalletPath()).toBe(
-      'C:\\Users\\alice\\AppData\\Roaming\\org.mintlayer.nexus\\data\\mintlayer.wallet',
+      'C:\\Users\\alice\\AppData\\Roaming\\org.mintlayer.nexus\\data\\mintlayer-mainnet.wallet',
     );
     expect(getDaemonWalletPath()).toBe(
-      'C:\\Users\\alice\\AppData\\Roaming\\org.mintlayer.nexus\\data\\mintlayer.wallet',
+      'C:\\Users\\alice\\AppData\\Roaming\\org.mintlayer.nexus\\data\\mintlayer-mainnet.wallet',
     );
     expect(getDaemonUploadedWalletPath()).toBe(
       'C:\\Users\\alice\\AppData\\Roaming\\org.mintlayer.nexus\\data\\uploads\\mintlayer.wallet',
@@ -101,8 +112,8 @@ describe('paths', () => {
       writeFileSync(join(btcDir, 'blocks', 'blk00000.dat'), Buffer.alloc(250_000));
       writeFileSync(join(bdkDir, 'wallet.sqlite'), Buffer.alloc(50_000));
       const bytes = getBitcoinDiskUsageBytes();
-      expect(bytes).toBeGreaterThanOrEqual(300_000);
-      expect(formatDiskBytes(bytes)).toBe('300 KB');
+      expect(bytes).toBe(250_000);
+      expect(formatDiskBytes(bytes)).toBe('250 KB');
       expect(formatDiskBytes(18_400_000_000)).toBe('18.4 GB');
       expect(formatDiskBytes(0)).toBe('0 B');
     } finally {

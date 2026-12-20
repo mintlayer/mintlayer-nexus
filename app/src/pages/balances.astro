@@ -1,7 +1,8 @@
 ---
 import Layout from '@/layouts/Layout.astro';
 import ReceiveModal from '@/components/ReceiveModal';
-import { getBalance, getTokensInfo, isWalletNotOpenError, type TokenInfo } from '@/lib/wallet-rpc';
+import { selectedWallet, withWalletLifecycle } from '@/lib/wallet-selection';
+import { walletInfo, getBalance, getTokensInfo, isWalletNotOpenError, type TokenInfo } from '@/lib/wallet-rpc';
 import { hexToText } from '@/lib/token-utils';
 import { safeImageUri } from '@/lib/safe-uri';
 import IndexerOfflineBanner from '@/components/IndexerOfflineBanner.astro';
@@ -17,11 +18,15 @@ let tokenLocked: Record<string, { atoms: string; decimal: string }> = {};
 let tokenInfos: Map<string, TokenInfo> = new Map();
 let loadError: string | null = null;
 
+let displayedWallet = '';
 try {
-  const [balance, locked] = await Promise.all([
-    getBalance(0, 'Unlocked'),
-    getBalance(0, 'Locked'),
-  ]);
+  const [balance, locked] = await withWalletLifecycle(async () => {
+    const selected = selectedWallet();
+    const { wallet_id } = await walletInfo();
+    if (!wallet_id || wallet_id !== selected.id) throw new Error('Wallet selection changed. Verify the open wallet.');
+    displayedWallet = wallet_id;
+    return Promise.all([getBalance(0, 'Unlocked'), getBalance(0, 'Locked')]);
+  });
   mlBalance = balance.coins.decimal;
   mlLocked = locked.coins.decimal;
   tokenBalances = balance.tokens ?? {};
@@ -76,7 +81,7 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
 <Layout title="Balances" activeNav="balances">
   <div class="flex items-center justify-between mb-6">
     <h1 class="text-2xl font-bold text-gray-100">Balances</h1>
-    <ReceiveModal client:load />
+    {displayedWallet && <ReceiveModal client:load />}
   </div>
 
   <IndexerOfflineBanner description="Token information may be incomplete." />
@@ -132,7 +137,7 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
             )}
           </td>
           <td class="px-4 py-3 text-right">
-            <button type="button"
+            <button type="button" disabled={!displayedWallet}
               class="send-btn rounded-lg bg-gray-800 hover:bg-mint-700 border border-gray-700 hover:border-mint-600
                      px-3 py-1.5 text-xs font-semibold text-gray-300 hover:text-white transition-colors"
               data-asset-type="ml"
@@ -265,7 +270,7 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
                       Sell
                     </a>
                   )}
-                  <button type="button"
+                  <button type="button" disabled={!displayedWallet}
                     class="send-btn rounded-lg bg-gray-800 hover:bg-mint-700 border border-gray-700 hover:border-mint-600
                            px-3 py-1.5 text-xs font-semibold text-gray-300 hover:text-white transition-colors"
                     data-asset-type="token"
@@ -285,9 +290,9 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
   </div>
 
   <!-- ── Send modal ────────────────────────────────────────────────────────── -->
-  <div id="send-modal"
-       class="fixed inset-0 z-50 hidden items-center justify-center bg-black/70 backdrop-blur-xs">
-    <div class="relative bg-gray-900 border border-gray-800 rounded-2xl p-6 w-full max-w-md mx-4 shadow-2xl">
+  <dialog id="send-modal" data-wallet-id={displayedWallet} aria-labelledby="send-modal-title"
+       class="m-auto w-full max-w-lg bg-transparent text-inherit backdrop:bg-black/70 backdrop:backdrop-blur-xs">
+    <div class="relative bg-gray-900 border border-gray-800 rounded-2xl p-6 max-w-md mx-auto shadow-2xl">
       <div class="flex items-center justify-between mb-5">
         <h2 id="send-modal-title" class="text-base font-semibold text-gray-100">Send</h2>
         <button id="send-modal-close"
@@ -343,7 +348,7 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
           <p class="text-xs text-gray-500 mt-1">Required to authorize the send. Each code works once.</p>
         </div>
 
-        <div id="send-result" class="hidden rounded-lg border border-mint-700 bg-mint-900/30 p-4">
+        <div id="send-result" role="status" aria-live="polite" class="hidden rounded-lg border border-mint-700 bg-mint-900/30 p-4">
           <p class="text-mint-400 font-semibold text-sm mb-1">Transaction submitted!</p>
           <p class="text-xs text-gray-500 mb-0.5">Transaction ID</p>
           <span class="inline-flex items-center gap-1 flex-wrap">
@@ -359,7 +364,7 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
           </span>
         </div>
 
-        <div id="send-error"
+        <div id="send-error" role="alert"
           class="hidden rounded-lg border border-red-700 bg-red-900/30 p-3 text-red-300 text-sm">
         </div>
 
@@ -370,10 +375,11 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
         </button>
       </div>
     </div>
-  </div>
+  </dialog>
 </Layout>
 
 <script>
+import { UNKNOWN_WRITE } from '@/lib/write-outcome';
 import { watchTx } from '@/lib/txWatcher';
 import { submitWithToast } from '@/lib/toastStore';
 import { suggestAddressCorrection } from '@/lib/bech32-correct';
@@ -397,7 +403,11 @@ let activeAssetType: 'ml' | 'token' = 'ml';
 let activeAssetId = '';
 let activeIsNft   = false;
 
-const modal      = document.getElementById('send-modal')!;
+const modal = document.getElementById('send-modal') as HTMLDialogElement;
+const historyUrl = `/management/transactions?wallet=${encodeURIComponent(modal.dataset.walletId ?? '')}`;
+let opener: HTMLButtonElement | null = null;
+let sending = false;
+let uncertain = false;
 const modalTitle = document.getElementById('send-modal-title')!;
 const tickerEl   = document.getElementById('send-ticker')!;
 const amtRow     = document.getElementById('send-amount-row')!;
@@ -436,19 +446,20 @@ function openSendModal(assetType: 'ml' | 'token', assetId: string, ticker: strin
   amtRow.style.display = isNft ? 'none' : '';
 
   hideSuggestion();
-  modal.classList.remove('hidden');
-  modal.classList.add('flex');
+  modal.showModal();
   addrInput.focus();
 }
 
 function closeModal() {
-  modal.classList.add('hidden');
-  modal.classList.remove('flex');
+  if (!sending) modal.close();
 }
 
 // Open on Send button click
 document.querySelectorAll<HTMLButtonElement>('.send-btn').forEach(btn => {
   btn.addEventListener('click', () => {
+    if (sending) return;
+    if (uncertain) { window.location.assign(historyUrl); return; }
+    opener = btn;
     openSendModal(
       btn.dataset.assetType as 'ml' | 'token',
       btn.dataset.assetId ?? '',
@@ -461,7 +472,8 @@ document.querySelectorAll<HTMLButtonElement>('.send-btn').forEach(btn => {
 // Close modal
 document.getElementById('send-modal-close')!.addEventListener('click', closeModal);
 modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+modal.addEventListener('cancel', e => { if (sending) e.preventDefault(); });
+modal.addEventListener('close', () => opener?.focus());
 
 // Copy tx ID
 document.getElementById('send-txid-copy')!.addEventListener('click', () => {
@@ -548,7 +560,8 @@ submitBtn.addEventListener('click', async () => {
   resultBox.classList.add('hidden');
   submitBtn.disabled    = true;
   submitBtn.textContent = 'Submitting…';
-  const gen = sendModalGen; // discard stale continuations if the modal reopened
+  const gen = sendModalGen;
+  sending = true;
 
   try {
     const txId = await submitWithToast(
@@ -559,22 +572,18 @@ submitBtn.addEventListener('click', async () => {
           body: JSON.stringify({
             address,
             amount,
+            wallet_id: modal.dataset.walletId,
             asset_type: activeAssetType === 'ml' ? 'ml' : 'token',
             token_id: activeAssetId,
             totp_code: totpCode,
           }),
-        });
-        // Session expiry and proxy errors return HTML/plain text, not JSON.
-        // Parsing that would surface a raw SyntaxError instead of the cause.
-        if (res.redirected || !(res.headers.get('content-type') ?? '').includes('application/json')) {
-          if (res.redirected || res.status === 401 || res.status === 302) {
-            throw new SendExpiredError();
-          }
-          throw new Error(`Send failed (HTTP ${res.status}) - no transaction was broadcast`);
-        }
-        const body = await res.json().catch(() => null) as { ok: boolean; tx_id?: string; error?: string; code_consumed?: boolean } | null;
-        if (!body) {
-          throw new Error(`Send failed (HTTP ${res.status}) - no transaction was broadcast`);
+        }).catch(() => null);
+        const body = await res?.json().catch(() => null) as { ok?: boolean; tx_id?: string; error?: string; code_consumed?: boolean; outcome_unknown?: boolean } | null;
+        if (res?.status === 401 && body?.error === 'session_expired') throw new SendExpiredError();
+        if (!res || !body || typeof body.ok !== 'boolean' || body.outcome_unknown ||
+            (body.ok && (!res.ok || !body.tx_id)) || (res.status >= 500 && !body.code_consumed)) {
+          uncertain = true;
+          throw new Error(UNKNOWN_WRITE);
         }
         if (!res.ok || !body.ok || !body.tx_id) {
           if (body.code_consumed) {
@@ -610,9 +619,22 @@ submitBtn.addEventListener('click', async () => {
     // A failed step-up means the code is dead (burned or stale) - never let
     // the user retry the same six digits.
     totpInput.value = '';
+    if (uncertain) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Check transaction history';
+      const history = document.createElement('a');
+      history.href = historyUrl;
+      history.textContent = ' Review transactions';
+      history.className = 'underline';
+      errBox.append(history);
+      history.focus();
+      return;
+    }
     totpInput.focus();
     submitBtn.disabled    = false;
     submitBtn.textContent = `Send ${tickerEl.textContent}`;
+  } finally {
+    sending = false;
   }
 });
 </script>

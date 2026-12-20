@@ -61,7 +61,7 @@ const PRINT_STYLE = `
     font-family: serif;
   }
 }
-#seed-print-area { display: none; }
+@media screen { #seed-print-area { display: none; } }
 `;
 
 // ── Sub-components ────────────────────────────────────────────────────────────
@@ -293,8 +293,7 @@ function SeedSuccessPanel({
         <p className="text-xs text-gray-500 mb-5">
           {recoverHint === 'one-time-only' ? (
             <>
-              These words <strong className="text-gray-400">cannot be shown again</strong>. If you
-              have not written them down, go back now - this was your only copy.
+              These words <strong className="text-gray-400">cannot be shown again</strong>. Keep your verified paper backup in a safe place.
             </>
           ) : (
             <>

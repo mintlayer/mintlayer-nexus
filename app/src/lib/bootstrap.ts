@@ -31,8 +31,12 @@ export function pendingBootstrap() {
 }
 
 export async function stageBootstrap(password: string, code: unknown): Promise<{ ok: true; token: string } | { ok: false; error: string }> {
-  if (!isDesktopRuntime() && !setupCodeMatches(code)) {
-    return { ok: false, error: 'Invalid setup code. See the first-time setup instructions.' };
+  const desktop = isDesktopRuntime();
+  const allowed = desktop
+    ? process.uptime() < BOOTSTRAP_TTL_MS / 1000 && typeof code === 'string' && code.length === 64 && code === process.env.ML_ENROLLMENT_GRANT
+    : setupCodeMatches(code);
+  if (!allowed) {
+    return { ok: false, error: desktop ? 'Complete setup in the Nexus desktop window. If it has been open for more than 15 minutes, quit Nexus and reopen it.' : 'Invalid setup code. See the first-time setup instructions.' };
   }
   const hash = await hashPassword(password);
   return withPrefsTransaction(() => {
@@ -51,7 +55,7 @@ export function restartBootstrap(token: string): boolean {
     if (isConfigured()) return false;
     const pending = readPendingBootstrap();
     if (!pending) return false;
-    if (!isDesktopRuntime() && (!token || pending.token !== token)) return false;
+    if (!token || pending.token !== token) return false;
     clearPending();
     return true;
   });
@@ -65,6 +69,7 @@ export function finishBootstrap(token: string, code: string): number | null {
     setPref('auth.password_hash', pending.hash);
     setPref('auth.totp_secret', pending.secret);
     setPref('auth.session_version', version);
+    if (isDesktopRuntime()) delete process.env.ML_ENROLLMENT_GRANT;
     clearPending();
     return version;
   });

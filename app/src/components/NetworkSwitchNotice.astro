@@ -1,0 +1,8 @@
+---
+import { isDesktopRuntime } from '@/lib/paths';
+const target = isDesktopRuntime() ? Astro.url.searchParams.get('switchFailed') : null;
+const current = (process.env.NETWORK ?? 'mainnet').toLowerCase();
+---
+{(target === 'mainnet' || target === 'testnet') && target !== current && (
+  <p role="alert" class="mb-4 text-amber-300">Switch to {target} failed. Nexus restored {current}. Check the desktop logs before retrying.</p>
+)}

@@ -1,6 +1,6 @@
 /**
  * POST /api/wallet-open
- * Attempts to open /home/mintlayer/mintlayer.wallet (no password).
+ * Attempts to open the selected wallet (no password).
  * Returns { ok, status } where status is one of:
  *   'opened'         - wallet opened successfully
  *   'needs_password' - wallet file exists but is encrypted
@@ -18,11 +18,13 @@ import {
   WalletRpcError,
 } from '@/lib/wallet-rpc';
 import { json } from '@/lib/api-utils';
+import { confirmOpenedWallet, SelectionRequired, selectedWallet, verifySelectedWallet, withWalletLifecycle } from '@/lib/wallet-selection';
 
 /** Redaction parity with /api/rpc: transport-band codes (-32000/-32001) and
  * HTTP-status errors carry the daemon URL / internal details, so they become
  * the generic unavailable copy instead of being forwarded to the browser. */
 function browserSafeOpenError(err: unknown): string {
+  if (err instanceof SelectionRequired) return err.message;
   const code = err instanceof WalletRpcError ? err.code : undefined;
   const forwardable =
     err instanceof WalletRpcError &&
@@ -41,7 +43,11 @@ export const POST: APIRoute = async () => {
   // quickly lets the dashboard show a live "Syncing wallet blocks…" state
   // instead of hanging 30s on "Opening wallet…".
   try {
-    await walletInfo({ timeoutMs: 4_000 });
+    await withWalletLifecycle(async () => {
+      const wallet = selectedWallet();
+      const info = await walletInfo({ timeoutMs: 4_000 });
+      await verifySelectedWallet(wallet.id, async () => info);
+    });
     console.log('[wallet] wallet already open');
     return json({ ok: true, status: 'already_open' });
   } catch (alreadyErr) {
@@ -62,7 +68,12 @@ export const POST: APIRoute = async () => {
     console.log('[wallet] no wallet open, attempting auto-open...');
   }
 
-  const result = await ensureWalletOpen();
+  const result = await withWalletLifecycle(async () => {
+    const wallet = selectedWallet();
+    const opened = await ensureWalletOpen(wallet.rpc);
+    if (opened.status === 'ok') await confirmOpenedWallet(wallet.id, walletInfo);
+    return opened;
+  }).catch((error: Error) => ({ status: 'error' as const, error }));
   if (result.status === 'ok') {
     return json({ ok: true, status: 'opened' });
   }

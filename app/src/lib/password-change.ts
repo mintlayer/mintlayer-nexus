@@ -58,6 +58,20 @@ export function recordThrottledFailure(key: string, now: number = Date.now()): v
   recordPasswordFailure(key, now);
 }
 
+// Opening an encrypted wallet and unlocking its keys share one attempt budget.
+export async function withWalletPasswordLimit<T>(ip: string, attempt: () => Promise<T>): Promise<T> {
+  const key = `wallet-unlock:${ip}`;
+  if (isPasswordChangeThrottled(key)) {
+    throw new Error('Too many failed attempts. Try again in 15 minutes.');
+  }
+  try {
+    return await attempt();
+  } catch (err) {
+    if (err instanceof Error && /password|passphrase/i.test(err.message)) recordThrottledFailure(key);
+    throw err;
+  }
+}
+
 function recordPasswordFailure(key: string, now: number): void {
   const entry = passwordFailures.get(key);
   if (!entry || now >= entry.firstAt + PASSWORD_FAILURE_WINDOW_MS) {

@@ -1,3 +1,9 @@
+// RPCs that allocate, change or display wallet-specific destinations or settings.
+export const BOUND_WALLET_METHODS = new Set([
+  'address_show', 'address_new', 'staking_start', 'staking_stop',
+  'wallet_lock_private_keys', 'wallet_set_lookahead_size',
+]);
+
 export const ALLOWED_RPC_METHODS = new Set([
   // Node info
   'node_best_block_height',

@@ -1,0 +1,101 @@
+import { describe, expect, it, vi } from 'vitest';
+import { walletReturnPath, withWalletRequest } from './wallet-request';
+import { withWalletLifecycle } from './wallet-selection';
+
+vi.mock('./prefs-db', () => ({ getPref: (key: string) => key === 'wallet.selection' ? { file: 'mintlayer.wallet', id: 'B' } : null }));
+const probe = { walletInfo: async () => ({ wallet_id: 'B' }), isWalletNotOpenError: () => false };
+const next = vi.fn(async () => new Response());
+
+describe('rendered wallet identity', () => {
+  it('preserves the history identity and rollback notice across navigation', () => {
+    expect(walletReturnPath(new URL('http://localhost/management/transactions?wallet=A&junk=1'))).toBe('/management/transactions?wallet=A');
+    expect(walletReturnPath(new URL('http://localhost/?switchFailed=testnet'), '/setup')).toBe('/setup?switchFailed=testnet');
+    expect(walletReturnPath(new URL('http://localhost/?switchFailed=other'), '/setup')).toBe('/setup');
+  });
+
+  it('does not pass the wallet object to Astro next as a rewrite payload', async () => {
+    next.mockClear();
+    await withWalletRequest(new Request('http://localhost/api/stake-trade', { method: 'POST', headers: { 'X-Nexus-Wallet': 'B' } }), probe, next);
+    expect(next).toHaveBeenCalledWith();
+  });
+
+  it('refuses to show a different wallet history after an uncertain send', async () => {
+    next.mockClear();
+    const request = new Request('http://localhost/management/transactions?wallet=A');
+    expect((await withWalletRequest(request, probe, next)).status).toBe(409);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('does not populate an old token list from a new wallet', async () => {
+    next.mockClear();
+    const request = new Request('http://localhost/api/scan-issued-tokens', { headers: { 'X-Nexus-Wallet': 'A' } });
+    expect((await withWalletRequest(request, probe, next)).status).toBe(409);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stale Telegram approval but does not gate unrelated settings', async () => {
+    const post = (section: string) => withWalletRequest(new Request('http://localhost/management/settings', {
+      method: 'POST', body: new URLSearchParams({ section, wallet_id: 'A' }),
+    }), probe, next);
+    expect((await post('telegram_approve')).status).toBe(409);
+    expect((await post('telegram_notifications')).status).toBe(200);
+  });
+
+  it('keeps recovery possible without allowing stale closed-wallet imports', async () => {
+    const closed = { walletInfo: async () => { throw new Error('closed'); }, isWalletNotOpenError: () => true };
+    const post = (wallet_id: string) => withWalletRequest(new Request('http://localhost/management/wallet', {
+      method: 'POST', body: new URLSearchParams({ action: 'import_seed', wallet_id, closed: '1' }),
+    }), closed, next);
+    expect((await post('A')).status).toBe(409);
+    expect((await post('B')).status).toBe(200);
+  });
+
+  it('lets issued-token scans overlap without letting a switch interrupt them', async () => {
+    const request = new Request('http://localhost/api/scan-issued-tokens', { headers: { 'X-Nexus-Wallet': 'B' } });
+    const result = await withWalletRequest(request, probe, async () => {
+      await expect(withWalletLifecycle(async () => {})).rejects.toThrow('in progress');
+      return withWalletRequest(request, probe, next);
+    });
+    expect(result.status).toBe(200);
+  });
+
+  it('returns to the dashboard for a closed wallet instead of rendering a conflict page', async () => {
+    const closed = { walletInfo: async () => { throw new Error('closed'); }, isWalletNotOpenError: () => true };
+    const res = await withWalletRequest(new Request('http://localhost/staking'), closed, next);
+    expect(res.status).toBe(302);
+    expect(res.headers.get('Location')).toBe('/');
+  });
+
+  it.each(['/staking', '/management/addresses', '/management/utxos', '/management/transactions', '/trading', '/token-management'])('keeps %s reads bound from verification through rendering', async page => {
+    const request = new Request('http://localhost' + page);
+    next.mockClear();
+    const other = { ...probe, walletInfo: async () => ({ wallet_id: 'external' }) };
+    expect((await withWalletRequest(request, other, next)).status).toBe(409);
+    expect(next).not.toHaveBeenCalled();
+    const result = await withWalletRequest(request, probe, async () => {
+      await expect(withWalletLifecycle(async () => {})).rejects.toThrow('in progress');
+      return new Response();
+    });
+    expect(result.status).toBe(200);
+  });
+
+  it.each(['/api/ipfs-upload', '/api/stake-trade', '/api/token-manage', '/api/bitcoin/link-seed', '/api/bridge/ml-intent-tx', '/api/transaction-abandon'])('rejects a stale or absent identity before %s', async path => {
+    for (const wallet of ['A', '', 'B']) {
+      next.mockClear();
+      const request = new Request('http://localhost' + path, { method: 'POST', headers: { 'X-Nexus-Wallet': wallet }, body: new FormData() });
+      const res = await withWalletRequest(request, probe, next);
+      expect(res.status).toBe(wallet === 'B' ? 200 : 409);
+      expect(next).toHaveBeenCalledTimes(wallet === 'B' ? 1 : 0);
+    }
+  });
+  it.each([['addresses','consolidate'], ['utxos','consolidate'], ['wallet','show_seed'], ['wallet','close_wallet'], ['wallet','import_seed'], ['wallet','unlock']])('guards %s %s before step-up', async (page, action) => {
+    const post = (wallet_id: string) => withWalletRequest(new Request('http://localhost/management/' + page, {
+      method: 'POST', body: new URLSearchParams({ action, wallet_id }),
+    }), probe, next);
+    next.mockClear();
+    expect((await post('A')).status).toBe(409);
+    expect((await withWalletLifecycle(() => post('B'))).status).toBe(409);
+    expect(next).not.toHaveBeenCalled();
+    expect((await post('B')).status).toBe(200);
+  });
+});

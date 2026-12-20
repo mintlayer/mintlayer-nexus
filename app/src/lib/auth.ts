@@ -197,10 +197,10 @@ function hotpCode(key: Buffer, counter: bigint): string {
   return code.toString().padStart(6, '0');
 }
 
-export function verifyTOTP(code: string, secret: string): boolean {
+export function verifyTOTP(code: string, secret: string, now = Date.now()): boolean {
   if (!code || !secret || code.length !== 6 || !/^\d{6}$/.test(code)) return false;
   const key = decodeBase32(secret);
-  const T = BigInt(Math.floor(Date.now() / 1000 / 30));
+  const T = BigInt(Math.floor(now / 1000 / 30));
 
   // Check T-1, T, T+1 for clock skew tolerance
   for (const delta of [-1n, 0n, 1n]) {
@@ -261,6 +261,22 @@ interface RateEntry {
 }
 
 const loginAttempts = new Map<string, RateEntry>();
+const verifying = new Map<string, number>();
+let inFlight = 0;
+
+/** Reserve before reading the form; always release in a finally block. */
+export function reserveLogin(ip: string): (() => void) | null {
+  const count = verifying.get(ip) ?? 0;
+  if (inFlight >= 8 || count >= 2 || !checkLoginRateLimit(ip)) return null;
+  verifying.set(ip, count + 1);
+  inFlight++;
+  return () => {
+    const remaining = (verifying.get(ip) ?? 1) - 1;
+    if (remaining) verifying.set(ip, remaining);
+    else verifying.delete(ip);
+    inFlight--;
+  };
+}
 
 function pruneExpired(map: Map<string, RateEntry>, now: number): void {
   for (const [key, entry] of map) {

@@ -2,20 +2,22 @@
 import Layout from '@/layouts/Layout.astro';
 import { UPLOAD_BODY_LIMIT, WALLET_UPLOAD_MAX_BYTES, readFormWithinLimit } from '@/lib/api-utils';
 import { requireStepUp } from '@/lib/step-up';
-import { openWallet, createWallet, recoverWallet, walletInfo, isWalletNotOpenError } from '@/lib/wallet-rpc';
+import { normalizeSeedInput } from '@/lib/validation';
+import { walletClose, openWallet, createWallet, recoverWallet, walletInfo, isWalletNotOpenError, isWalletRpcTimeoutError } from '@/lib/wallet-rpc';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import {
   getDaemonWalletPath,
+  legacyDesktopWalletPath,
   getLocalUploadsDir,
   getLocalUploadFilePath,
-  getDaemonUploadFilePath,
   isDesktopRuntime,
 } from '@/lib/paths';
 import { isBitcoinEnabled, createBitcoinWalletFromSeedWithRetry } from '@/lib/bitcoin-wallet';
 import { isFeatureEnablerAvailable } from '@/lib/feature-requests';
-import { deletePref, setPref } from '@/lib/prefs-db';
+import { selectionMatchesForm, walletNetwork, setupDefaultWallet, openUploadedWallet, walletPassword } from '@/lib/wallet-selection';
 import SeedBackupStep from '@/components/SeedBackupStep';
 import PostWalletServicesStep from '@/components/PostWalletServicesStep';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
@@ -41,17 +43,19 @@ function validateMnemonic(words: string): boolean {
 }
 
 const WALLET_PATH = getDaemonWalletPath();
+const legacyFile = isDesktopRuntime() && existsSync(legacyDesktopWalletPath()) ? legacyDesktopWalletPath() : null;
 
 // ── Server result discriminated union ─────────────────────────────────────────
 
 type SetupResult =
   | { action: 'none' }
   | { action: 'error'; message: string }
-  | { action: 'create_success'; mnemonic: string; walletPath: string; btcNote?: string }
-  | { action: 'import_success'; btcNote?: string }
+  | { action: 'create_success'; mnemonic: string; seedStored: boolean; walletPath: string; btcNote?: string; selectionUnconfirmed: boolean }
+  | { action: 'import_success'; btcNote?: string; selectionUnconfirmed: boolean }
   | { action: 'upload_success' };
 
 let result: SetupResult = { action: 'none' };
+const probe = { walletInfo, isWalletNotOpenError };
 
 // One seed for both chains: when the optional bitcoin profile is enabled,
 // initialize the BTC wallet from the same mnemonic the ML wallet was created
@@ -74,7 +78,7 @@ async function initBtcWalletFromSeed(
     const msg = (err as Error).message;
     if (/already exists/i.test(msg)) {
       console.warn('[setup] BTC wallet already configured - skipping seed init');
-      return 'BTC wallet already configured.';
+      return 'An existing Bitcoin wallet was not replaced. Its link to the Mintlayer seed is unconfirmed. Keep its separate recovery phrase.';
     }
     console.error(`[setup] BTC wallet init failed: ${msg}`);
     return `BTC wallet setup failed: ${msg} - use "Restore from seed" on the Bitcoin page with this same seed phrase.`;
@@ -111,6 +115,8 @@ if (Astro.request.method === 'POST') {
           ? 'Wallet file too large (max 150 MB).'
           : 'Invalid form submission — please try again.',
     };
+  } else if (!selectionMatchesForm(form)) {
+    result = { action: 'error', message: 'Network or wallet changed. Check the active network and reload Setup before continuing.' };
   } else {
   const step = requireStepUp(form.get('totp_code'), Astro.request, Astro.clientAddress);
   if (!step.ok) {
@@ -122,7 +128,7 @@ if (Astro.request.method === 'POST') {
   if (action === 'create') {
     const storeSeed         = form.get('store_seed') !== null;
     const noPassword        = form.get('no_password') === 'yes';
-    const passphrase        = form.get('passphrase')?.toString() || undefined;
+    const passphrase        = walletPassword(form, 'passphrase');
     const passphraseConfirm = form.get('passphrase_confirm')?.toString() || undefined;
 
     if (!noPassword && !passphrase) {
@@ -131,17 +137,19 @@ if (Astro.request.method === 'POST') {
       result = { action: 'error', message: 'Passwords do not match.' };
     } else {
       try {
-        const res = await createWallet(WALLET_PATH, storeSeed, undefined, noPassword ? undefined : passphrase);
         const createdAtUnix = Math.floor(Date.now() / 1000);
-        setPref('wallet.origin', 'create');
-        setPref('wallet.created_at', createdAtUnix);
+        const { value: res, saved } = await setupDefaultWallet(probe, 'create',
+          () => createWallet(WALLET_PATH, storeSeed, undefined, noPassword ? undefined : passphrase), createdAtUnix);
         const mnemonicStr =
           res.mnemonic.type === 'NewlyGenerated' ? res.mnemonic.content.mnemonic : '';
-        const btcNote = await initBtcWalletFromSeed(
-          mnemonicStr,
-          createdAtUnix,
-        );
-        result = { action: 'create_success', mnemonic: mnemonicStr, walletPath: WALLET_PATH, btcNote };
+        // From here on the wallet exists. Optional setup failures must never
+        // replace the only backup screen with a misleading creation error.
+        result = { action: 'create_success', mnemonic: mnemonicStr, seedStored: storeSeed, walletPath: WALLET_PATH, selectionUnconfirmed: !saved };
+        try {
+          if (saved) result.btcNote = await initBtcWalletFromSeed(mnemonicStr, createdAtUnix);
+        } catch {
+          result.btcNote = 'Wallet created. Back up your recovery phrase now. Additional setup did not finish; check your wallet settings before continuing.';
+        }
       } catch (err) {
         result = { action: 'error', message: friendlyWalletError((err as Error).message) };
       }
@@ -149,9 +157,9 @@ if (Astro.request.method === 'POST') {
 
   // ── Import from existing seed phrase ────────────────────────────────────────
   } else if (action === 'import') {
-    const mnemonic   = form.get('mnemonic')?.toString().trim() || '';
+    const mnemonic = normalizeSeedInput(form.get('mnemonic')?.toString() ?? '');
     const storeSeed  = form.get('store_seed') !== null;
-    const passphrase = form.get('passphrase')?.toString().trim() || undefined;
+    const passphrase = walletPassword(form, 'passphrase');
 
     if (!mnemonic) {
       result = { action: 'error', message: 'Seed phrase is required.' };
@@ -159,11 +167,10 @@ if (Astro.request.method === 'POST') {
       result = { action: 'error', message: 'Invalid seed phrase - check that all words are valid BIP39 words and the checksum is correct.' };
     } else {
       try {
-        await recoverWallet(WALLET_PATH, mnemonic, storeSeed, passphrase);
-        setPref('wallet.origin', 'import');
-        deletePref('wallet.created_at');
-        const btcNote = await initBtcWalletFromSeed(mnemonic);
-        result = { action: 'import_success', btcNote };
+        const { saved } = await setupDefaultWallet(probe, 'import',
+          () => recoverWallet(WALLET_PATH, mnemonic, storeSeed, passphrase));
+        const btcNote = saved ? await initBtcWalletFromSeed(mnemonic) : undefined;
+        result = { action: 'import_success', btcNote, selectionUnconfirmed: !saved };
       } catch (err) {
         result = { action: 'error', message: friendlyWalletError((err as Error).message) };
       }
@@ -172,7 +179,7 @@ if (Astro.request.method === 'POST') {
   // ── Upload existing wallet file ─────────────────────────────────────────────
   } else if (action === 'upload') {
     const fileField = form.get('wallet_file');
-    const password  = form.get('wallet_encryption_key')?.toString().trim() || undefined;
+    const password = walletPassword(form, 'wallet_encryption_key');
 
     if (!(fileField instanceof File) || fileField.size === 0) {
       result = { action: 'error', message: 'Please select a wallet file.' };
@@ -180,33 +187,27 @@ if (Astro.request.method === 'POST') {
       result = { action: 'error', message: 'Wallet file too large (max 150 MB).' };
     } else {
       try {
-        const active = await walletInfo().then(() => true).catch((err: unknown) => {
-          if (isWalletNotOpenError(err)) return false;
-          throw err;
-        });
-        if (active) throw new Error('Close the current wallet before opening a backup.');
-        const fileName = `upload-${crypto.randomUUID()}.wallet`;
-        const dest = getLocalUploadFilePath(fileName);
-        const { mkdir, open, unlink } = await import('node:fs/promises');
-        await mkdir(getLocalUploadsDir(), { recursive: true });
-        const bytes = Buffer.from(await fileField.arrayBuffer());
-        const handle = await open(dest, 'wx', 0o600);
-        try {
+        await openUploadedWallet({ ...probe, openWallet, walletClose, isTimeout: isWalletRpcTimeoutError }, async () => {
+          const fileName = `upload-${crypto.randomUUID()}.wallet`;
+          const dest = getLocalUploadFilePath(fileName);
+          const { mkdir, open, unlink } = await import('node:fs/promises');
+          await mkdir(getLocalUploadsDir(), { recursive: true });
+          const bytes = Buffer.from(await fileField.arrayBuffer());
+          const handle = await open(dest, 'wx', 0o600);
           try {
-            await handle.writeFile(bytes);
-            await handle.sync();
-          } finally {
-            await handle.close();
+            try {
+              await handle.writeFile(bytes);
+              await handle.sync();
+            } finally {
+              await handle.close();
+            }
+          } catch (err) {
+            await unlink(dest).catch(() => {});
+            throw err;
           }
-        } catch (err) {
-          await unlink(dest).catch(() => {});
-          throw err;
-        }
-        // Keep this copy once handed to the daemon: a timeout does not mean
-        // the daemon failed to open it. No upload replaces an existing file.
-        await openWallet(getDaemonUploadFilePath(fileName), password);
-        setPref('wallet.origin', 'upload');
-        deletePref('wallet.created_at');
+          // Never remove a copy after handoff: a timeout can follow a successful open.
+          return fileName;
+        }, password);
         result = { action: 'upload_success' };
       } catch (err) {
         result = { action: 'error', message: friendlyWalletError((err as Error).message) };
@@ -239,6 +240,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       walletPath={result.walletPath}
       postServices={{
         walletOrigin: 'create',
+        selectionUnconfirmed: result.selectionUnconfirmed,
+        seedStored: result.seedStored,
         walletPath: result.walletPath,
         btcNote: result.btcNote,
         indexerAlreadyEnabled,
@@ -252,6 +255,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
     <PostWalletServicesStep
       client:load
       walletOrigin="import"
+      selectionUnconfirmed={result.selectionUnconfirmed}
       walletPath={WALLET_PATH}
       btcNote={result.btcNote}
       indexerAlreadyEnabled={indexerAlreadyEnabled}
@@ -274,6 +278,10 @@ Astro.response.headers.set('Cache-Control', 'no-store');
     <>
       <div class="flex items-center justify-between mb-6 max-w-5xl">
         <h1 class="text-2xl font-bold text-gray-100">Wallet Setup</h1>
+        <p class="text-sm text-gray-400">Active network: <strong>{walletNetwork()}</strong></p>
+        {legacyFile && <p role="status" class="mt-3 break-words text-sm text-amber-300">
+          An older wallet exists at <code>{legacyFile}</code>. Its network is unknown. Select the matching network and use Upload to open a backup copy. The original file stays in place.
+        </p>}
         <button
           type="button"
           onclick="document.getElementById('upload-modal').showModal()"
@@ -312,6 +320,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             class="space-y-4 flex flex-col flex-1"
             onsubmit="if (this.dataset.submitted === '1') { event.preventDefault(); return false; } this.dataset.submitted = '1'; const b = this.querySelector('button[type=submit]'); if (b) b.disabled = true;"
           >
+            <input type="hidden" name="network" value={walletNetwork()} />
+            <input type="hidden" name="wallet_id" value={Astro.locals.walletId ?? ''} />
             <input type="hidden" name="action" value="create" />
             <AuthenticatorCode id="create-wallet-code" />
 
@@ -423,6 +433,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             class="space-y-4 flex flex-col flex-1"
             onsubmit="if (this.dataset.submitted === '1') { event.preventDefault(); return false; } this.dataset.submitted = '1'; const b = this.querySelector('button[type=submit]'); if (b) b.disabled = true;"
           >
+            <input type="hidden" name="network" value={walletNetwork()} />
+            <input type="hidden" name="wallet_id" value={Astro.locals.walletId ?? ''} />
             <input type="hidden" name="action" value="import" />
             <AuthenticatorCode id="import-wallet-code" />
 
@@ -515,6 +527,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </div>
 
         <form method="POST" enctype="multipart/form-data" class="px-6 py-5 space-y-4">
+          <input type="hidden" name="network" value={walletNetwork()} />
+          <input type="hidden" name="wallet_id" value={Astro.locals.walletId ?? ''} />
           <input type="hidden" name="action" value="upload" />
           <AuthenticatorCode id="upload-wallet-code" />
 
@@ -583,26 +597,6 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       </style>
 
       <script>
-        // ── Seed textarea: auto-clean numbered prefixes ───────────────────────
-        const mnemonicInput = document.getElementById('import-mnemonic') as HTMLTextAreaElement | null;
-
-        function cleanSeed(val: string): string {
-          return val.replace(/\b\d+[.\s]\s*/g, ' ').replace(/\s+/g, ' ').trim();
-        }
-
-        mnemonicInput?.addEventListener('input', () => {
-          if (!mnemonicInput) return;
-          const cleaned = cleanSeed(mnemonicInput.value);
-          if (cleaned !== mnemonicInput.value) mnemonicInput.value = cleaned;
-        });
-
-        mnemonicInput?.addEventListener('paste', () => {
-          setTimeout(() => {
-            if (!mnemonicInput) return;
-            const cleaned = cleanSeed(mnemonicInput.value);
-            if (cleaned !== mnemonicInput.value) mnemonicInput.value = cleaned;
-          }, 0);
-        });
 
         // ── Upload modal ──────────────────────────────────────────────────────
         const uploadModal = document.getElementById('upload-modal') as HTMLDialogElement | null;

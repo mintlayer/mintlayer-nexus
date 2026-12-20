@@ -11,6 +11,22 @@ afterEach(() => {
 });
 
 describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
+  it('does not present an unconfirmed wallet as ready or offer automatic setup', () => {
+    render(<PostWalletServicesStep walletOrigin="import" selectionUnconfirmed walletPath="/data/fixture.wallet"
+      indexerAlreadyEnabled={false} bitcoinAlreadyEnabled={false} featureEnablerAvailable={true}
+      isDesktop={true} defaultNetwork="mainnet" />);
+    expect(screen.getByRole('alert')).toHaveTextContent('selection could not be saved');
+    expect(screen.queryByTestId('onboarding-bitcoin-switch')).toBeNull();
+  });
+
+  it.each([true, false])('reflects seed storage choice: %s', (seedStored) => {
+    render(<PostWalletServicesStep walletOrigin="create" seedStored={seedStored} walletPath="/data/wallet"
+      indexerAlreadyEnabled={false} bitcoinAlreadyEnabled={false} featureEnablerAvailable={true}
+      isDesktop={true} defaultNetwork="mainnet" />);
+    expect(Boolean(screen.queryByText(/view your seed phrase later/i))).toBe(seedStored);
+    expect(Boolean(screen.queryByText(/cannot show your seed phrase again/i))).toBe(!seedStored);
+  });
+
   it('renders Indexer ON and Bitcoin OFF by default, revealing Pruned storage mode when Bitcoin is toggled ON', () => {
     render(
       <PostWalletServicesStep

@@ -33,14 +33,26 @@ export function getDaemonUploadsDir(): string {
   return process.env.ML_DAEMON_UPLOADS_DIR?.trim() || joinPath(getDaemonDataDir(), 'uploads');
 }
 
-/** Full path to mintlayer.wallet as seen by this Node process. */
-export function getLocalWalletPath(): string {
+// Keep the old desktop file untouched. It has no trustworthy network label.
+export function defaultWalletFilename(): string {
+  if (!isDesktopRuntime()) return WALLET_FILENAME;
+  const network = process.env.NETWORK || 'mainnet';
+  if (network !== 'mainnet' && network !== 'testnet') throw new Error('Unsupported desktop wallet network');
+  return `mintlayer-${network}.wallet`;
+}
+
+export function legacyDesktopWalletPath() {
   return joinPath(getLocalDataDir(), WALLET_FILENAME);
 }
 
-/** Full path to mintlayer.wallet as seen by wallet-rpc-daemon. */
+/** Full default path as seen by this Node process. */
+export function getLocalWalletPath(): string {
+  return joinPath(getLocalDataDir(), defaultWalletFilename());
+}
+
+/** Full default path as seen by wallet-rpc-daemon. */
 export function getDaemonWalletPath(): string {
-  return joinPath(getDaemonDataDir(), WALLET_FILENAME);
+  return joinPath(getDaemonDataDir(), defaultWalletFilename());
 }
 
 /** Full path to an uploaded wallet file `<fileName>` as seen by this Node process. */
@@ -97,15 +109,17 @@ export function getDirectorySizeBytes(dir: string | undefined, maxFiles = 50_000
   return total;
 }
 
-/**
- * Total bytes stored on disk by the local Bitcoin Core node (`ML_BITCOIN_DATA_DIR`)
- * and BDK wallet cache (`ML_BITCOIN_WALLET_DATA_DIR`), ignoring the 6-byte `.nexus-prune-mode` marker.
- */
+/** Count only the Core directories removed by chain cleanup. */
 export function getBitcoinDiskUsageBytes(): number {
-  const chainBytes = getDirectorySizeBytes(process.env.ML_BITCOIN_DATA_DIR);
-  const walletBytes = getDirectorySizeBytes(process.env.ML_BITCOIN_WALLET_DATA_DIR);
-  const sum = chainBytes + walletBytes;
-  return sum > 64 ? sum : 0;
+  const root = process.env.ML_BITCOIN_DATA_DIR?.trim();
+  if (!root) return 0;
+  let bytes = 0;
+  for (const network of ['', 'testnet3', 'regtest', 'signet', 'testnet4']) {
+    for (const name of ['blocks', 'chainstate', 'indexes']) {
+      bytes += getDirectorySizeBytes(fsJoin(root, network, name));
+    }
+  }
+  return bytes;
 }
 
 /** Human-readable decimal byte size (`18.4 GB`, `512 MB`, `420 KB`). */

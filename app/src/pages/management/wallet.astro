@@ -15,11 +15,12 @@ import {
   type WalletInfo,
   type SeedPhraseResult,
 } from '@/lib/wallet-rpc';
-import { recoverThenSwapWallet } from '@/lib/wallet-recovery';
-import { getDaemonWalletPath, getLocalWalletPath } from '@/lib/paths';
+import { recoverUnderLease } from '@/lib/wallet-recovery';
+import { resumePreviousSelection, selectedWallet, confirmOpenedWallet } from '@/lib/wallet-selection';
 import { requireStepUp, verifyAndBurnTotpCode } from '@/lib/step-up';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
-import { isPasswordChangeThrottled, recordThrottledFailure } from '@/lib/password-change';
+import { withWalletPasswordLimit } from '@/lib/password-change';
+import { normalizeSeedInput } from '@/lib/validation';
 import { getClientAddress } from '@/lib/auth';
 import { getStringPref, getPref, setPref } from '@/lib/prefs-db';
 import { createRequire } from 'node:module';
@@ -53,8 +54,6 @@ function validateMnemonic(words: string): boolean {
 
 // ── State ──────────────────────────────────────────────────────────────────────
 
-const WALLET_RPC_PATH = getDaemonWalletPath();
-const WALLET_LOCAL_PATH = getLocalWalletPath();
 
 let info: WalletInfo | null = null;
 let infoError: string | null = null;
@@ -131,27 +130,11 @@ if (Astro.request.method === 'POST') {
       actionSuccess = 'Private keys locked.';
     }
   } else if (action === 'unlock') {
-      // The unlock password guards sends: guessing it online at RPC speed
-      // must be as expensive as guessing the web password. Own key
-      // namespace so unlock failures do not lock out password changes.
-      const unlockKey = `wallet-unlock:${getClientAddress(Astro.request, Astro.clientAddress)}`;
-      if (isPasswordChangeThrottled(unlockKey)) {
-        actionError = 'Too many failed attempts. Try again in 15 minutes.';
-      } else {
-        try {
-          const password = form.get('password');
-          await walletUnlockPrivateKeys(typeof password === 'string' ? password : '');
-          isLocked = false;
-          actionSuccess = 'Private keys unlocked.';
-        } catch (err) {
-          // Count only wrong-password failures (daemon-down / transport
-          // errors would lock the form for everyone sharing the IP).
-          if (/password|passphrase/i.test((err as Error).message)) {
-            recordThrottledFailure(unlockKey);
-          }
-          throw err;
-        }
-      }
+      const password = form.get('password');
+      await withWalletPasswordLimit(getClientAddress(Astro.request, Astro.clientAddress),
+        () => walletUnlockPrivateKeys(typeof password === 'string' ? password : ''));
+      isLocked = false;
+      actionSuccess = 'Private keys unlocked.';
     } else if (action === 'set_lookahead') {
       // Client-side min/max are not enforcement - validate here before the
       // RPC call and the pref write.
@@ -175,7 +158,10 @@ if (Astro.request.method === 'POST') {
         actionSuccess = 'Wallet closed.';
       }
     } else if (action === 'reopen_wallet') {
-      await openWallet(WALLET_RPC_PATH);
+      await resumePreviousSelection({ walletInfo, isWalletNotOpenError });
+      const wallet = selectedWallet();
+      await openWallet(wallet.rpc);
+      await confirmOpenedWallet(wallet.id, walletInfo);
       info = await walletInfo().catch(() => null);
       sessionState = info ? 'open' : 'unknown';
       actionSuccess = 'Wallet reopened.';
@@ -185,7 +171,7 @@ if (Astro.request.method === 'POST') {
       // cast so the error is our message, not "(intermediate value).trim is
       // not a function".
       const mnemonicRaw = form.get('mnemonic');
-      const mnemonic = (typeof mnemonicRaw === 'string' ? mnemonicRaw : '').trim();
+      const mnemonic = normalizeSeedInput(typeof mnemonicRaw === 'string' ? mnemonicRaw : '');
       const totpCode = (form.get('totp_code') as string | null) ?? '';
       const totpSecret = getStringPref('auth.totp_secret');
       if (confirm !== 'I CONFIRM') {
@@ -205,13 +191,8 @@ if (Astro.request.method === 'POST') {
         if (!burn.ok) {
           actionError = burn.error;
         } else {
-        // Recover to a temp path first and swap only after a successful scan -
-        // never destroy the wallet file before recovery has succeeded.
-        const { unlink, rename } = await import('node:fs/promises');
-        await recoverThenSwapWallet(
-          { walletClose, recoverWallet, openWallet, unlink, rename },
-          { rpcPath: WALLET_RPC_PATH, localPath: WALLET_LOCAL_PATH, mnemonic },
-        );
+        // Keep the original file and change selection only after verified reopen.
+        await recoverUnderLease({ walletClose, recoverWallet, openWallet, walletInfo, isWalletNotOpenError }, mnemonic);
         info = await walletInfo().catch(() => null);
         // Recompute the session state from the re-probe: a successful
         // import on a previously closed wallet would otherwise keep
@@ -229,8 +210,26 @@ if (Astro.request.method === 'POST') {
       }
     }
   } catch (err) {
+    if (action === 'import_seed' || action === 'reopen_wallet') {
+      info = null;
+      isStaking = false;
+      sessionState = 'unknown';
+      try {
+        info = await walletInfo();
+        sessionState = 'open';
+        isStaking = await getStakingStatus(0).then(s => s === 'Staking').catch(() => false);
+      } catch (probe) {
+        if (isWalletNotOpenError(probe)) sessionState = 'closed';
+      }
+    }
     actionError = err instanceof WalletRpcError ? err.message : (err as Error).message;
   }
+}
+
+// A successful switch changes the identity of this POST response, not the
+// identity of other tabs that were rendered for the previous wallet.
+if (Astro.request.method === 'POST') {
+  try { Astro.locals.walletId = selectedWallet().id ?? ''; } catch { Astro.locals.walletId = ''; }
 }
 
 // Probe lock state on initial GET (or if an action didn't resolve it).
@@ -396,6 +395,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       <h2 class="text-sm font-medium text-gray-200 mb-1">Seed Phrase</h2>
       <p class="text-xs text-gray-500 mb-4">Requires your authenticator code to reveal.</p>
       <form method="POST" class="space-y-3">
+        <input type="hidden" name="wallet_id" value={info?.wallet_id} />
         <input type="hidden" name="action" value="show_seed" />
         <div>
           <label for="totp_code" class="block text-xs text-gray-500 mb-1">Authenticator Code</label>
@@ -440,8 +440,9 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </p>
       </div>
       <form method="POST" action="/api/wallet-download" class="space-y-3">
+        <input type="hidden" name="wallet_id" value={info?.wallet_id ?? ''} />
         <AuthenticatorCode id="wallet-download-code" />
-        <button type="submit" class="rounded-lg bg-gray-700 hover:bg-gray-600 px-4 py-2 text-sm font-medium text-gray-100 transition-colors">
+        <button type="submit" disabled={!info || info.wallet_id !== Astro.locals.walletId} class="rounded-lg bg-gray-700 hover:bg-gray-600 px-4 py-2 text-sm font-medium text-gray-100 transition-colors disabled:opacity-50">
           Download backup
         </button>
       </form>
@@ -473,6 +474,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       <div class="flex gap-2 flex-wrap">
         {sessionState !== 'closed' && (
           <form method="POST" class="space-y-3">
+            <input type="hidden" name="wallet_id" value={info?.wallet_id} />
             <input type="hidden" name="action" value="close_wallet" />
             <AuthenticatorCode id="wallet-close-code" />
             <button
@@ -485,6 +487,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         )}
         {sessionState !== 'open' && (
           <form method="POST">
+            <input type="hidden" name="wallet_id" value={Astro.locals.walletId ?? ''} />
             <input type="hidden" name="action" value="reopen_wallet" />
             <button
               type="submit"
@@ -512,6 +515,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       </p>
       {sessionState === 'closed' || isLocked === null ? null : isLocked ? (
         <form method="POST" class="flex items-center gap-2">
+          <input type="hidden" name="wallet_id" value={info?.wallet_id} />
           <input type="hidden" name="action" value="unlock" />
           <input
             type="password"
@@ -533,6 +537,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </p>
       ) : (
         <form method="POST" class="flex items-center gap-2">
+          <input type="hidden" name="wallet_id" value={info?.wallet_id} />
           <input type="hidden" name="action" value="lock" />
           <button
             type="submit"
@@ -553,6 +558,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         Number of addresses to monitor past the last used one (gap limit). Default is 20.
       </p>
       <form method="POST" class="flex items-center gap-2">
+        <input type="hidden" name="wallet_id" value={info?.wallet_id} />
         <input type="hidden" name="action" value="set_lookahead" />
         <input
           type="number"
@@ -586,18 +592,10 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
     <!-- Red danger warning -->
     <div role="alert" class="rounded-lg border border-red-700 bg-red-950/60 p-4 mb-5">
-      <p class="text-sm font-semibold text-red-300 mb-2">⚠ DANGER - This operation is irreversible</p>
-      <p class="text-xs text-red-400 leading-relaxed mb-2">
-        Importing a new seed phrase will perform three destructive steps in sequence:
-      </p>
-      <ol class="text-xs text-red-400 leading-relaxed list-decimal list-inside space-y-1 mb-2">
-        <li>Close the currently open wallet.</li>
-        <li>Permanently delete the current wallet file from disk.</li>
-        <li>Create a new wallet file from the seed phrase you provide.</li>
-      </ol>
+      <p class="text-sm font-semibold text-red-300 mb-2">This switches your active wallet.</p>
       <p class="text-xs text-red-300 font-medium">
-        The current wallet will be gone forever unless you have a backup.
-        Make sure you have downloaded a backup or know its seed phrase before continuing.
+        Nexus closes your current wallet, recovers to a separate file and verifies that it can reopen it.
+        The original file stays on disk. Keep an independent backup before switching wallets.
       </p>
       <p class="text-xs text-red-400 mt-2">
         The page will appear to hang while the full blockchain is scanned for your wallet's transactions.
@@ -606,6 +604,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
     </div>
 
     <form method="POST" class="space-y-4" id="import-seed-form">
+      <input type="hidden" name="wallet_id" value={info?.wallet_id ?? Astro.locals.walletId ?? ''} />
+      {sessionState === 'closed' && <input type="hidden" name="closed" value="1" />}
       <input type="hidden" name="action" value="import_seed" />
 
       <div>
@@ -668,7 +668,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         class="rounded-lg bg-red-800 hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed
                px-5 py-2 text-sm text-white font-semibold transition-colors"
       >
-        Delete wallet &amp; import seed
+        Recover and switch wallet
       </button>
     </form>
   </div>
@@ -690,36 +690,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
     if (e.key === 'Escape') closeSeedModal();
   });
 
-  // ── Seed input: auto-clean numbered prefixes ────────────────────────────────
-  const seedInput = document.getElementById('seed-input') as HTMLTextAreaElement | null;
   const confirmInput = document.getElementById('confirm-input') as HTMLInputElement | null;
   const importBtn = document.getElementById('import-seed-btn') as HTMLButtonElement | null;
-
-  function cleanSeed(val: string): string {
-    // Strip pasted list markers: "1. alpha 2. bravo" or "1 alpha 2 bravo
-    // 3charlie" → "alpha bravo charlie". The separator after the digits is
-    // optional - BIP39 words contain no digits, so every digit run here is
-    // marker noise (a glued "3charlie" must clean like "3 charlie").
-    return val
-      .replace(/\b\d+[.\s]*/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  seedInput?.addEventListener('input', () => {
-    if (!seedInput) return;
-    const cleaned = cleanSeed(seedInput.value);
-    if (cleaned !== seedInput.value) seedInput.value = cleaned;
-  });
-
-  // Paste: clean after the browser inserts the pasted text
-  seedInput?.addEventListener('paste', () => {
-    setTimeout(() => {
-      if (!seedInput) return;
-      const cleaned = cleanSeed(seedInput.value);
-      if (cleaned !== seedInput.value) seedInput.value = cleaned;
-    }, 0);
-  });
 
   // ── Enable import button only when confirmation text matches ────────────────
   function updateImportBtn() {

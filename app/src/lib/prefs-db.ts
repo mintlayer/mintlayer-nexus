@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const DB_PATH = process.env.PREFS_DB_PATH ?? join('/app/prefs', 'mintlayer_prefs.sqlite');
@@ -9,7 +9,11 @@ let _db: DatabaseSync | null = null;
 function db(): DatabaseSync {
   if (!_db) {
     if (DB_PATH !== ':memory:') {
-      mkdirSync(dirname(DB_PATH), { recursive: true });
+      mkdirSync(dirname(DB_PATH), { recursive: true, mode: 0o700 });
+      // SQLite derives side-file permissions from the database file.
+      if (process.env.ML_RUNTIME === 'desktop' && process.platform !== 'win32') {
+        closeSync(openSync(DB_PATH, 'a', 0o600));
+      }
     }
     _db = new DatabaseSync(DB_PATH);
     _db.exec(`CREATE TABLE IF NOT EXISTS prefs (
@@ -45,9 +49,10 @@ let _txDepth = 0;
 
 export function withPrefsTransaction<T>(fn: () => T): T {
   const database = db();
-  const depth = _txDepth++;
+  const depth = _txDepth;
   const sp = `sp_${depth}`;
   database.exec(depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`);
+  _txDepth++;
   try {
     const result = fn();
     database.exec(depth === 0 ? 'COMMIT' : `RELEASE SAVEPOINT ${sp}`);
