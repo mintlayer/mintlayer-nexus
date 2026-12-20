@@ -55,13 +55,12 @@ export const GET: APIRoute = async () => {
   if (update.available && isAutoInstallEnabled() && update.latest) {
     try {
       const lastResult = await readFeatureResult('web-gui');
-      // No auto-retry: once an upgrade has failed on this install, auto
-      // stays quiet until someone acts (a manual upgrade from the settings
-      // card always remains possible).
+      // A missing manifest stops preflight before any deployment work.
+      // Retry only that wait, never a failed pull, restart or rollback.
       if (
         (await isFeatureEnablerAvailable()) &&
         !(await isRequestPending('web-gui')) &&
-        lastResult?.ok !== false
+        (lastResult?.ok !== false || lastResult.awaitingApproval)
       ) {
         autoQueued = await queueFeatureRequest({
           action: 'upgrade',

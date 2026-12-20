@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# uninstall.sh - Remove all Mintlayer containers, images, and data
+# uninstall.sh - Remove this Compose project's services and selected data
 #
 # Usage:
 #   ./tools/uninstall.sh           # interactive, asks before each destructive step
@@ -63,34 +63,32 @@ divider
 step "Stop and remove containers"
 
 COMPOSE_FILE="$PROJECT_DIR/docker-compose.yml"
-if [[ -f "$COMPOSE_FILE" ]]; then
-  if confirm "Stop all containers and remove networks?"; then
-    docker compose -f "$COMPOSE_FILE" down --remove-orphans 2>/dev/null || true
-    ok "Containers stopped and removed."
-  else
-    warn "Skipped - containers still running."
-  fi
-else
-  warn "No docker-compose.yml found at $COMPOSE_FILE - trying to stop by container name."
-  if confirm "Stop containers named mintlayer-*?"; then
-    docker ps --filter "name=mintlayer-" -q | xargs -r docker stop
-    docker ps -a --filter "name=mintlayer-" -q | xargs -r docker rm
-    ok "Containers removed."
-  fi
+[[ -f "$COMPOSE_FILE" ]] || { err "Missing $COMPOSE_FILE; cannot identify this installation."; exit 1; }
+cd "$PROJECT_DIR"
+compose=(docker compose --project-directory "$PROJECT_DIR" -f "$COMPOSE_FILE" --profile '*')
+project=$("${compose[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
+[[ -n "$project" ]] || { err 'Unable to resolve Compose project.'; exit 1; }
+printf 'Compose project: %s\n' "$project"
+if ! confirm "Stop this project's containers and remove its networks?"; then
+  warn "Cancelled. No resources removed."
+  exit 0
 fi
+"${compose[@]}" down
+ok "Project containers stopped and removed."
 
 # ── Step 2: Remove named volumes ──────────────────────────────────────────────
-step "Remove Docker volumes (PostgreSQL data)"
-
-if confirm "Remove named volumes? ${RED}This deletes all indexed blockchain data.${RESET}"; then
-  if [[ -f "$COMPOSE_FILE" ]]; then
-    docker compose -f "$COMPOSE_FILE" down -v 2>/dev/null || true
+step "Review project volumes"
+volumes=$(docker volume ls --filter "label=com.docker.compose.project=$project" --format '{{.Name}}')
+if [[ -n "$volumes" ]]; then
+  printf '%s\n' "$volumes"
+  warn 'These may contain index data, HTTPS certificates, Tailscale identity and IPFS pins.'
+  if confirm "Permanently remove only the volumes listed above?"; then
+    while IFS= read -r volume; do
+      owner=$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$volume")
+      [[ "$owner" == "$project" ]] || { err "Project ownership changed for $volume"; exit 1; }
+      docker volume rm "$volume"
+    done <<< "$volumes"
   fi
-  # Remove any lingering mintlayer-prefixed volumes
-  docker volume ls --filter "name=mintlayer" -q | xargs -r docker volume rm
-  ok "Volumes removed."
-else
-  warn "Skipped - volumes kept."
 fi
 
 # ── Step 3: Remove Docker images ──────────────────────────────────────────────
@@ -112,12 +110,10 @@ IMAGES=(
 if confirm "Remove all Mintlayer-related Docker images?"; then
   for img in "${IMAGES[@]}"; do
     if docker image inspect "$img" &>/dev/null; then
-      docker rmi -f "$img" && ok "Removed $img" || warn "Could not remove $img (may be in use)"
+      docker rmi "$img" && ok "Removed $img" || warn "Could not remove $img (may be in use)"
     fi
   done
-  # Also remove any locally built web-gui image
-  docker images --filter "reference=web-gui" -q | xargs -r docker rmi -f
-  ok "Images removed."
+  ok "Finished checking images."
 else
   warn "Skipped - images kept."
 fi
@@ -140,7 +136,9 @@ else
   ok "No data directory found - already clean."
 fi
 
-if [[ -f "$ENV_FILE" ]]; then
+if [[ -f "$ENV_FILE" && -d "$PROJECT_DIR/bitcoin-wallet-data" ]]; then
+  warn 'Keeping .env: it can contain the storage key required by your Bitcoin wallet. Back up both together.'
+elif [[ -f "$ENV_FILE" ]]; then
   if confirm "Delete .env file?"; then
     rm -f "$ENV_FILE"
     ok "Deleted $ENV_FILE"

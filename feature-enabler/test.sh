@@ -19,6 +19,12 @@ pass() { printf 'ok: %s\n' "$*"; }
 cat > "$PATH_DIR/docker" << 'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "$DOCKER_LOG"
+if [ "$1 $2" = 'image inspect' ]; then
+    for ref do :; done
+    printf '%s@sha256:%064d\n' "${ref%:*}" 1
+    exit 0
+fi
+case "$*" in *"up -d node-daemon"*) [ "${FAIL_RESTART:-}" != yes ] || exit 1 ;; esac
 if [ -n "${DOCKER_FAIL:-}" ] && [ -e "$DOCKER_FAIL" ]; then printf '%b' "${DOCKER_FAIL_MSG:-boom: compose failed}" | tr -d '\r\n' >&2; printf '\n' >&2; exit 1; fi
 exit 0
 EOF
@@ -31,6 +37,9 @@ cat > "$PROJ/.env" << 'EOF'
 NETWORK=mainnet
 SESSION_SECRET=secret-do-not-touch
 BITCOIN_ENABLED=false
+BITCOIN_RPC_PASSWORD=
+BITCOIN_WALLET_HTTP_PASSWORD=
+BITCOIN_WALLET_SEED_KEY=unchanged-fixture
 EOF
 
 export PROJECT_DIR="$PROJ" ENV_FILE="$PROJ/.env" REQUESTS_DIR="$REQ" COMPOSE_FILES=docker-compose.yml
@@ -48,6 +57,12 @@ run_enabler() { PATH="$PATH_DIR:$PATH" sh "$HERE/enabler.sh" --once; }
 req bitcoin.req '{"action":"enable","service":"bitcoin","network":"mainnet"}'
 run_enabler || fail "enabler exited non-zero (case 1)"
 envhas BITCOIN_ENABLED true || fail "BITCOIN_ENABLED not set (case 1)"
+for key in BITCOIN_RPC_PASSWORD BITCOIN_WALLET_HTTP_PASSWORD; do
+    grep -Eq "^$key=[a-zA-Z0-9]{32}$" "$ENV_FILE" || fail "first enable missing $key"
+done
+credentials=$(grep '^BITCOIN_.*PASSWORD=' "$ENV_FILE")
+[ "$(printf '%s\n' "$credentials" | cut -d= -f2 | sort -u | wc -l)" -eq 2 ] || fail 'shared Bitcoin credentials'
+envhas BITCOIN_WALLET_SEED_KEY unchanged-fixture || fail 'wallet storage key changed'
 envhas BITCOIN_NETWORK mainnet || fail "BITCOIN_NETWORK not set (case 1)"
 envhas BITCOIN_PRUNE 550 || fail "BITCOIN_PRUNE not pruned-default (case 1)"
 envhas BITCOIN_TXINDEX 0 || fail "BITCOIN_TXINDEX not pruned-default (case 1)"
@@ -55,7 +70,7 @@ grep -q 'up -d' "$DOCKER_LOG" || fail "compose up not called (case 1)"
 grep -q -- '--profile bitcoin' "$DOCKER_LOG" || fail "profile flag missing (case 1)"
 grep -q -- 'up -d bitcoind btc-explorer bdk-wallet' "$DOCKER_LOG" || fail "explicit bitcoin service list missing (case 1)"
 grep -q 'mkdir -p /pd/bitcoin-data /pd/bitcoin-wallet-data' "$DOCKER_LOG" || fail "bind-mount dirs not pre-created (case 1)"
-grep -q 'chown -R "1000:1000"' "$DOCKER_LOG" || fail "bitcoin dirs not owned by ML_USER_ID (case 1)"
+grep -q 'chown -R "10001:10001"' "$DOCKER_LOG" || fail "wallet directories must default to the GUI and signing sidecar UID (case 1)"
 grep -q '"ok":true' "$REQ/bitcoin.result" || fail "ok result missing (case 1)"
 [ ! -e "$REQ/bitcoin.req" ] && [ ! -e "$REQ/bitcoin.req.lock" ] || fail "request not consumed (case 1)"
 # 1b. pretty-printed / hostile pruned values must not silently default true
@@ -63,6 +78,7 @@ grep -q '"ok":true' "$REQ/bitcoin.result" || fail "ok result missing (case 1)"
 req bitcoin.req '{"action":"enable","service":"bitcoin","network":"mainnet","pruned":false}'
 run_enabler >/dev/null || fail "enabler exited non-zero (case 1b)"
 envhas BITCOIN_PRUNE 0 || fail "explicit pruned=false not honored (case 1b)"
+[ "$(grep '^BITCOIN_.*PASSWORD=' "$ENV_FILE")" = "$credentials" ] || fail 'existing Bitcoin credentials changed'
 req bitcoin.req '{"action":"enable","service":"bitcoin","network":"mainnet","pruned":" True"}'
 run_enabler >/dev/null || fail "enabler exited non-zero (case 1b hostile)"
 grep -q '"ok":false' "$REQ/bitcoin.result" || fail "hostile pruned value not rejected (case 1b)"
@@ -70,6 +86,12 @@ grep -q '^BITCOIN_PRUNE=0$' "$PROJ/.env" || fail "hostile pruned value changed f
 
 grep -q 'SESSION_SECRET=secret-do-not-touch' "$PROJ/.env" || fail ".env secrets damaged (case 1)"
 pass "enable bitcoin pruned default"
+
+req bitcoin.req '{"action":"enable","service":"bitcoin","network":"testnet"}'
+run_enabler || fail "testnet enable failed"
+envhas BITCOIN_NETWORK testnet || fail "wallet network must be testnet"
+envhas BITCOIN_CORE_CHAIN test || fail "Core chain must be test"
+pass "testnet Core chain name"
 
 # 2. enable bitcoin, explicit pruned=false replaces existing keys
 : > "$DOCKER_LOG"
@@ -198,6 +220,32 @@ run_enabler || fail "enabler exited non-zero (case 12)"
 [ -s "$DOCKER_LOG" ] && fail "docker called on directory request (case 12)"
 pass "non-regular request ignored"
 
+printf 'keep' > "$WORK/sentinel"
+ln -s "$WORK/sentinel" "$REQ/bitcoin.result.tmp"
+req bitcoin.req '{"action":"disable","service":"bitcoin"}'
+run_enabler
+[ "$(cat "$WORK/sentinel")" = keep ] || fail "result touched a pre-existing path"
+[ "$(stat -c %a "$REQ/.claimed")" = 711 ] || fail "claim directory is writable by other users"
+pass "private request staging and atomic result publication"
+
+approve_fixture() {
+    mkdir -p "$1/approved-releases"
+    for tag in v1.0.0-rc3 v1.0.0-rc4 v1.0.0-rc5 v1.0.0-rc6 v1.0.0-rc99; do
+        {
+            for svc in node-daemon wallet-rpc-daemon web-gui bdk-wallet btc-explorer api-blockchain-scanner-daemon api-web-server; do
+                printf 'ghcr.io/mintlayer/web-gui/%s:%s@sha256:%064d\n' "$svc" "$tag" 2
+            done
+            printf 'bitcoin/bitcoin:26@sha256:%064d\n' 3
+        } > "$1/approved-releases/$tag.images"
+    done
+}
+approve_fixture "$PROJ"
+req web-gui.req '{"action":"upgrade","service":"web-gui","tag":"v1.0.0-rc88"}'
+run_enabler
+grep -q '"ok":false' "$REQ/web-gui.result" || fail "unapproved upgrade accepted"
+grep -q 'Awaiting host approval' "$REQ/web-gui.result" || fail "missing approval instructions"
+pass "unapproved release is rejected"
+
 # 12. upgrade web-gui: pulls first, then flips pins, saves PREVIOUS_*, moves core
 : > "$DOCKER_LOG"
 cat > "$PROJ/.env" << EOF
@@ -211,11 +259,11 @@ run_enabler || fail "enabler exited non-zero (case 13)"
 grep -q '"ok":true' "$REQ/web-gui.result" || fail "upgrade result not ok (case 13)"
 pulls=$(grep -c '^pull ghcr.io/' "$DOCKER_LOG")
 [ "$pulls" -eq 7 ] || fail "expected 7 pulls, got $pulls (case 13)"
-grep -q '^pull bitcoin/bitcoin:26$' "$DOCKER_LOG" || fail "declared core not pulled (case 13)"
-grep -q '^WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:v1.0.0-rc3$' "$PROJ/.env" || fail "web pin not updated (case 13)"
-grep -q '^PREVIOUS_WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:v1.0.0-rc2$' "$PROJ/.env" || fail "previous web pin not saved (case 13)"
-grep -q '^BITCOIND_IMAGE=bitcoin/bitcoin:26$' "$PROJ/.env" || fail "core pin not set (case 13)"
-grep -q '^MANAGED_BITCOIND_IMAGE=bitcoin/bitcoin:26$' "$PROJ/.env" || fail "managed core mirror not set (case 13)"
+grep -q '^pull bitcoin/bitcoin:26@sha256:' "$DOCKER_LOG" || fail "declared core not pulled (case 13)"
+grep -q '^WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:v1.0.0-rc3@sha256:' "$PROJ/.env" || fail "web pin not updated (case 13)"
+grep -q '^PREVIOUS_WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:v1.0.0-rc2@sha256:' "$PROJ/.env" || fail "previous web pin not saved (case 13)"
+grep -q '^BITCOIND_IMAGE=bitcoin/bitcoin:26@sha256:' "$PROJ/.env" || fail "core pin not set (case 13)"
+grep -q '^MANAGED_BITCOIND_IMAGE=bitcoin/bitcoin:26@sha256:' "$PROJ/.env" || fail "managed core mirror not set (case 13)"
 grep -q 'up -d web-gui' "$DOCKER_LOG" || fail "web-gui not recreated (case 13)"
 grep -q 'SESSION_SECRET=secret-do-not-touch' "$PROJ/.env" || fail ".env secrets damaged (case 13)"
 pass "upgrade pulls first, pins moved, core bumped"
@@ -244,7 +292,7 @@ sed -i 's|^BITCOIND_IMAGE=.*|BITCOIND_IMAGE=bitcoin/bitcoin:27|' "$PROJ/.env"
 req web-gui.req '{"action":"upgrade","service":"web-gui","tag":"v1.0.0-rc4","bitcoind":"28"}'
 run_enabler || fail "enabler exited non-zero (case 15)"
 grep -q '^BITCOIND_IMAGE=bitcoin/bitcoin:27$' "$PROJ/.env" || fail "user core pin overwritten (case 15)"
-grep -q '^MANAGED_BITCOIND_IMAGE=bitcoin/bitcoin:26$' "$PROJ/.env" || fail "managed mirror clobbered (case 15)"
+grep -q '^MANAGED_BITCOIND_IMAGE=bitcoin/bitcoin:26@sha256:' "$PROJ/.env" || fail "managed mirror clobbered (case 15)"
 grep -q '^PREVIOUS_BITCOIN_IMAGE=' "$PROJ/.env" && fail "stale core anchor kept past a no-bump upgrade (case 15)"
 pass "user-pinned core respected"
 
@@ -253,7 +301,7 @@ pass "user-pinned core respected"
 req web-gui.req '{"action":"rollback","service":"web-gui"}'
 run_enabler || fail "enabler exited non-zero (case 16)"
 grep -q '"ok":true' "$REQ/web-gui.result" || fail "rollback result not ok (case 16)"
-grep -q '^WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:v1.0.0-rc3$' "$PROJ/.env" || fail "rollback did not restore web pin (case 16)"
+grep -q '^WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:v1.0.0-rc3@sha256:' "$PROJ/.env" || fail "rollback did not restore web pin (case 16)"
 grep -q '^PREVIOUS_WEB_GUI_IMAGE=' "$PROJ/.env" && fail "rollback left stale anchor (case 16)"
 grep -q '^BITCOIND_IMAGE=bitcoin/bitcoin:27$' "$PROJ/.env" || fail "rollback lost user core pin (case 16)"
 grep -q '^PREVIOUS_BITCOIN_IMAGE=' "$PROJ/.env" && fail "rollback left core anchor (case 16)"
@@ -303,6 +351,26 @@ grep -q 'up -d' "$DOCKER_LOG" && fail "same-target rerun restarted services (cas
 diff -q "$PROJ/.env" "$WORK/env.before.18" >/dev/null || fail "same-target rerun rewrote .env (case 19)"
 pass "same-target upgrade is a clean no-op"
 
+export FAIL_RESTART=yes
+req web-gui.req '{"action":"upgrade","service":"web-gui","tag":"v1.0.0-rc99"}'
+run_enabler
+grep -q '"ok":false' "$REQ/web-gui.result" || fail "daemon restart failure masked"
+envhas NEXUS_RESTART_PENDING true || fail "restart retry not recorded"
+unset FAIL_RESTART
+req web-gui.req '{"action":"upgrade","service":"web-gui","tag":"v1.0.0-rc99"}'
+run_enabler
+grep -q '"ok":true' "$REQ/web-gui.result" || fail "restart retry failed"
+export FAIL_RESTART=yes
+req web-gui.req '{"action":"rollback","service":"web-gui"}'
+run_enabler
+grep -q '"ok":false' "$REQ/web-gui.result" || fail "rollback failure masked"
+grep -q '^PREVIOUS_WEB_GUI_IMAGE=' "$PROJ/.env" || fail "lost rollback anchor"
+unset FAIL_RESTART
+req web-gui.req '{"action":"rollback","service":"web-gui"}'
+run_enabler
+grep -q '"ok":true' "$REQ/web-gui.result" || fail "rollback retry failed"
+pass "failed restart and rollback are retryable"
+
 # 19. a declared core version that survives extraction but breaks policy is rejected
 : > "$DOCKER_LOG"
 req web-gui.req '{"action":"upgrade","service":"web-gui","tag":"v1.0.0-rc5","bitcoind":"26.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0"}'
@@ -317,7 +385,6 @@ pass "invalid declared core version rejects"
 : > "$DOCKER_LOG"
 req web-gui.req '{"action":"upgrade","service":"web-gui","tag":"v1.0.0-rc5","bitcoind":"26; touch /tmp/pwned"}'
 run_enabler || fail "enabler exited non-zero (case 20b)"
-rm -f /tmp/pwned
 grep -q 'pull bitcoin' "$DOCKER_LOG" && fail "core pulled from hostile payload (case 20b)"
 ! grep -q 'touch\|;' "$DOCKER_LOG" || fail "metacharacters reached docker (case 20b)"
 pass "hostile core payload degrades safely"
@@ -359,21 +426,28 @@ pass "pf_add seeds missing profiles key; indexer enable generates POSTGRES_PASSW
 # anchor must carry the RESOLVED compose default (an empty anchor made
 # rollback a silent no-op while the stack already ran the new tags).
 W="$WORK/case24"; mkdir -p "$W/bin" "$W/proj" "$W/req"
-printf '#!/bin/sh\nexit 0\n' > "$W/bin/docker"; chmod +x "$W/bin/docker"
+approve_fixture "$W/proj"
+cp "$PATH_DIR/docker" "$W/bin/docker"
 touch "$W/proj/docker-compose.yml"
 printf 'NETWORK=mainnet\nSESSION_SECRET=x\n' > "$W/proj/.env"
 req24() { printf '%s\n' "$2" > "$W/req/$1"; }
 run24() { PATH="$W/bin:$PATH" PROJECT_DIR="$W/proj" ENV_FILE="$W/proj/.env" COMPOSE_FILES=docker-compose.yml REQUESTS_DIR="$W/req" sh "$HERE/enabler.sh" --once >/dev/null; }
 req24 web-gui.req '{"action":"upgrade","service":"web-gui","tag":"v1.0.0-rc6"}'
 run24 || fail "enabler exited non-zero (case 24 upgrade)"
-grep -q '^PREVIOUS_WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:latest$' "$W/proj/.env" || fail "anchor missing resolved compose default (case 24)"
-grep -q '^WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:v1.0.0-rc6$' "$W/proj/.env" || fail "upgrade pin missing (case 24)"
+grep -q '^PREVIOUS_WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:latest@sha256:' "$W/proj/.env" || fail "anchor missing resolved compose default (case 24)"
+grep -q '^WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:v1.0.0-rc6@sha256:' "$W/proj/.env" || fail "upgrade pin missing (case 24)"
 req24 web-gui.req '{"action":"rollback","service":"web-gui"}'
 run24 || fail "enabler exited non-zero (case 24 rollback)"
-grep -q '^WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:latest$' "$W/proj/.env" || fail "rollback did not restore the compose default (case 24)"
+grep -q '^WEB_GUI_IMAGE=ghcr.io/mintlayer/web-gui/web-gui:latest@sha256:' "$W/proj/.env" || fail "rollback did not restore the compose default (case 24)"
 grep -q '^PREVIOUS_WEB_GUI_IMAGE=' "$W/proj/.env" && fail "anchor not consumed (case 24)"
+req24 web-gui.req '{"action":"upgrade","service":"web-gui","tag":"v1.0.0-rc6"}'
+run24 || fail 'upgrade after rollback exited non-zero'
+grep -q '"ok":true' "$W/req/web-gui.result" || fail 'managed latest digest blocked re-upgrade'
+req24 web-gui.req '{"action":"upgrade","service":"web-gui","tag":"v9.9.9"}'
+run24 || fail 'missing approval exited non-zero'
+grep -q '"awaitingApproval":true' "$W/req/web-gui.result" || fail 'approval wait must not look like deployment failure'
 rm -rf "$W"
-pass "no-pin install upgrades and rolls back through the compose default"
+pass "no-pin install upgrades again after rollback and reports pending approvals"
 
 # 25. purge:bitcoin stops bitcoin containers, disables BITCOIN_ENABLED, drops profile, and runs alpine wipe
 W="$WORK/case25"; mkdir -p "$W/bin" "$W/proj" "$W/req"
@@ -385,14 +459,18 @@ EOF
 chmod +x "$W/bin/docker"
 touch "$W/proj/docker-compose.yml"
 printf 'NETWORK=mainnet\nSESSION_SECRET=keep-me\nBITCOIN_ENABLED=true\nCOMPOSE_PROFILES=bitcoin,indexer\n' > "$W/proj/.env"
-printf '{"action":"purge","service":"bitcoin"}\n' > "$W/req/bitcoin.req"
+printf '{"action":"purgechain","service":"bitcoin"}\n' > "$W/req/bitcoin.req"
 DOCKER_25_LOG="$W/docker.log" PATH="$W/bin:$PATH" PROJECT_DIR="$W/proj" ENV_FILE="$W/proj/.env" COMPOSE_FILES=docker-compose.yml REQUESTS_DIR="$W/req" sh "$HERE/enabler.sh" --once >/dev/null || fail "enabler exited non-zero (case 25)"
 grep -q '"ok":true' "$W/req/bitcoin.result" || fail "purge bitcoin did not report ok (case 25)"
 grep -q '^BITCOIN_ENABLED=false$' "$W/proj/.env" || fail "purge bitcoin did not set BITCOIN_ENABLED=false (case 25)"
 grep -q '^COMPOSE_PROFILES=indexer$' "$W/proj/.env" || fail "purge bitcoin did not remove bitcoin profile (case 25)"
 grep -q '^SESSION_SECRET=keep-me$' "$W/proj/.env" || fail "purge bitcoin damaged .env secrets (case 25)"
 grep -q 'stop bitcoind btc-explorer bdk-wallet' "$W/docker.log" || fail "purge bitcoin did not stop bitcoin containers (case 25)"
-grep -q '/pd/bitcoin-data/' "$W/docker.log" || fail "purge bitcoin did not wipe bitcoin-data (case 25)"
+grep -q '/bitcoin-data:/chain' "$W/docker.log" || fail "purge helper must mount only chain data"
+if grep -q 'bitcoin-wallet-data\|:/pd' "$W/docker.log"; then fail "wallet accessible to purge helper"; fi
+for dir in blocks chainstate indexes; do
+  grep -q "/$dir" "$W/docker.log" || fail "chain data allowlist missing $dir"
+done
 rm -rf "$W"
 pass "purge:bitcoin stops containers and wipes downloaded bitcoin data"
 
