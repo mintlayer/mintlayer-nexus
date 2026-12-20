@@ -67,9 +67,7 @@ describe('sanitizeTokenMetadata', () => {
     expect(sanitizeTokenMetadata({ logo_uri: 'ipfs://bafyLogo' })?.icon).toBe(
       '/ipfs/bafyLogo',
     );
-    expect(sanitizeTokenMetadata({ icon: 'https://cdn.example/i.png' })?.icon).toBe(
-      'https://cdn.example/i.png',
-    );
+    expect(sanitizeTokenMetadata({ icon: 'https://cdn.example/i.png' })?.icon).toBeUndefined();
     expect(sanitizeTokenMetadata({ icon: '//evil.example/i.png' })?.icon).toBeUndefined();
     expect(sanitizeTokenMetadata({ icon: 'javascript:alert(1)' })?.icon).toBeUndefined();
   });
@@ -124,6 +122,12 @@ describe('resolveTokenMetadata', () => {
       { method: 'GET', headers: {}, signal: expect.any(AbortSignal) },
     );
     expect(meta?.name).toBe('Bridged Token');
+  });
+
+  it('does not contact an issuer-selected HTTPS server by default', async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(json({ metadata_uri: { string: 'https://example.org/meta' } }));
+    expect(await resolveTokenMetadata('tid', { fetchImpl })).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it('returns null when the token info fetch fails', async () => {

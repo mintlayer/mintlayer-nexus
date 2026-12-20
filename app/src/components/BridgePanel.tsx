@@ -33,6 +33,7 @@ import {
 } from '@/lib/evm';
 import { suggestAddressCorrection, hrpForNetwork } from '@/lib/bech32-correct';
 import { rpc } from '@/lib/client-rpc';
+import { walletHeaders } from '@/lib/wallet-client';
 import { isPositiveDecimal } from '@/lib/validation';
 import { validateEvmAddress } from '@/lib/bridge-sdk/addresses';
 import {
@@ -47,6 +48,7 @@ import { CopyButton } from '@/components/CopyButton';
 import type { TokenInfo as WalletRpcTokenInfo } from '@/lib/wallet-rpc';
 import BridgeTokenPicker, { type PickerAsset } from '@/components/BridgeTokenPicker';
 import BridgeHistorySection from '@/components/BridgeHistorySection';
+import { useBridgeSubmission } from './useBridgeSubmission';
 import { appendHistory, updateHistoryStatus } from '@/lib/bridge-sdk/bridge-history';
 import { ethExplorerBase, mlExplorerBase } from '@/lib/bridge-sdk/explorers';
 import AddressSuggestion from '@/components/AddressSuggestion';
@@ -146,7 +148,9 @@ interface IndexerStatus {
 export default function BridgePanel({
   indexerEnabled = false,
   isDesktop: isDesktopProp = false,
+  readOnly = false,
 }: {
+  readOnly?: boolean;
   indexerEnabled?: boolean;
   isDesktop?: boolean;
 }) {
@@ -197,6 +201,7 @@ export default function BridgePanel({
   // setPhase the async submits leave `busy` false, so the button alone can't
   // stop a double click from creating two deposits.
   const submittingRef = useRef(false);
+  const submission = useBridgeSubmission();
   // Mirror of `phase` for stable-identity callbacks (pollTracked): lets
   // them read the current submit phase without re-subscribing effects.
   const submitPhaseRef = useRef<Phase>('idle');
@@ -213,6 +218,9 @@ export default function BridgePanel({
       try {
         const [cfg, feeTable] = await Promise.all([sdk.getConfig(), sdk.getFees()]);
         if (cancelled) return;
+        if (cfg.network_type !== 'mainnet' || !cfg.eth_flavor_specific_config?.['']) {
+          throw new Error('Bridge configuration does not match this mainnet wallet. Deposits are disabled.');
+        }
         setConfig(cfg);
         setFees(feeTable);
         const tickers = Object.keys(cfg.ml_tokens ?? {});
@@ -252,12 +260,17 @@ export default function BridgePanel({
   /** Fill the receiver with a fresh receive address from the ML wallet. */
   async function useMlAddress() {
     setAddressLoading(true);
+    setReceiver('');
+    setReceiverSuggestion(null);
+    setMlAddress(null);
+    setError(null);
     try {
       const address = await fetchMlAddress();
       if (address) {
         setMlAddress(address);
         setReceiver(address);
-        setReceiverSuggestion(null);
+      } else {
+        setError('Could not load your receive address. Refresh and verify the active wallet before continuing.');
       }
     } finally {
       setAddressLoading(false);
@@ -294,9 +307,8 @@ export default function BridgePanel({
 
   const assets: Asset[] = useMemo(() => {
     if (!config) return [];
-    const network = config.network_type === 'mainnet' ? 'mainnet' : 'sepolia';
-    const flavors = config.eth_flavor_specific_config ?? {};
-    const flavorCfg = flavors[network] ?? flavors[''] ?? null;
+    const network = config.network_type === 'mainnet' ? '' : 'sepolia';
+    const flavorCfg = config.eth_flavor_specific_config?.[network];
     const tokenConfig = flavorCfg?.token_config ?? {};
     // Union of the ML-side token list and the ETH-side per-token config:
     // native ML appears only in the ETH-side config (wrapped on Ethereum),
@@ -682,6 +694,7 @@ export default function BridgePanel({
   }
 
   async function submit() {
+    if (readOnly || !submission.ready || submission.pending) return;
     setError(null);
     setInfo(null);
     setReceiverSuggestion(null);
@@ -771,7 +784,6 @@ export default function BridgePanel({
     }
     const bridgeContract =
       config?.eth_flavor_specific_config?.[flavor]?.bridge_contract_address ??
-      config?.eth_flavor_specific_config?.['']?.bridge_contract_address ??
       '';
     const feeSummary = directionFees
       ? (() => {
@@ -789,6 +801,7 @@ export default function BridgePanel({
 
     if (submittingRef.current) return;
     submittingRef.current = true;
+    const details = { direction, asset: asset.ticker, amount: amount.trim(), receiver: receiver.trim() };
     try {
       if (direction === 'e2m') {
         // ── Ethereum → Mintlayer ──
@@ -798,18 +811,20 @@ export default function BridgePanel({
         if (!bridgeContract) {
           throw new Error('Bridge contract address is not configured.');
         }
+        let reservation = '';
         const txHash = await depositToBridge(
           bridgeContract,
           asset.ethAddress,
           amount.trim(),
-          18,
           receiver.trim(),
           setPhase,
           // switchChainIfNeeded already verified this resolves before we
           // got here; default to mainnet for the type-level null only.
           Number.parseInt(chainForFlavor(flavor)?.id ?? '0x1', 16),
+          async () => { reservation = await submission.reserve(details); },
         );
         setPhase('submitting');
+        await submission.recordHash(reservation, txHash);
         try {
           const res = await sdk.broadcastBridgeRequest({
             source_chain: sourceChain,
@@ -819,24 +834,24 @@ export default function BridgePanel({
             receiver_address: receiver.trim(),
             deposit_transactions: [{ transaction_hash: txHash }],
           });
+          if (!res.bridge_request_uuid) throw new Error('No bridge request ID received. Do not send another deposit.');
           trackRequest(res.bridge_request_uuid, txHash);
+          await submission.acknowledge(reservation, res.bridge_request_uuid);
         } catch (broadcastErr) {
           // The deposit is already on Ethereum at this point - swallowing
           // the failure would orphan real funds. Record a provisional
           // history entry so the deposit stays visible, then surface the
           // broadcast error with the tx hash for support/contact.
           appendHistory({
-            // The bridge backend never saw this deposit, so no request with
-            // this id can ever resolve: prefix the id so the history rows
-            // render without polling a guaranteed 404 and never offer the
-            // dead Retry button.
+            // A missing acknowledgement cannot tell us whether the bridge
+            // received the deposit. Keep the on-chain hash for reconciliation.
             uuid: `orphan-${txHash}`,
             direction,
             asset: assetTicker,
             amount: amount.trim(),
             receiver: receiver.trim(),
             startedAt: new Date().toISOString(),
-            status: 'Deposit broadcast; bridge request failed to submit',
+            status: 'Deposit broadcast; bridge acknowledgement unavailable',
           });
           setHistoryToken((t) => t + 1);
           throw broadcastErr;
@@ -849,9 +864,11 @@ export default function BridgePanel({
         setPhase('signing');
         const signedRes = await fetch('/api/bridge/ml-intent-tx', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { ...walletHeaders(), 'Content-Type': 'application/json' },
           body: JSON.stringify({
             token_id: asset.mlTokenId,
+            ticker: asset.ticker,
+            destination: config?.eth_flavor_specific_config?.[flavor]?.m2e?.deposit_tx_destination,
             amount: amount.trim(),
             intent: receiver.trim(),
             totp_code: bridgeTotp.trim(),
@@ -885,6 +902,8 @@ export default function BridgePanel({
           throw new Error((signed.error ?? 'Failed to create the bridge transaction.') + consumedHint);
         }
         setPhase('submitting');
+        setBridgeTotp('');
+        const reservation = await submission.reserve(details);
         try {
           const res = await sdk.broadcastBridgeRequest({
             source_chain: sourceChain,
@@ -896,7 +915,9 @@ export default function BridgePanel({
               { raw_transaction: signed.raw_transaction, intent: signed.intent },
             ],
           });
+          if (!res.bridge_request_uuid) throw new Error('No bridge request ID received. Do not send another deposit.');
           trackRequest(res.bridge_request_uuid, '');
+          await submission.acknowledge(reservation, res.bridge_request_uuid);
         } catch (broadcastErr) {
           // The signed transaction was handed to the bridge backend, which
           // broadcasts it itself: a dropped response here can mean the
@@ -966,7 +987,7 @@ export default function BridgePanel({
   }
 
   // ── Gating cards ──────────────────────────────────────────────────────────────
-  if (indexerEnabled && indexerError) {
+  if (!readOnly && indexerEnabled && indexerError) {
     return (
       <div className={card}>
         <div className="flex items-center gap-3 mb-3">
@@ -982,7 +1003,7 @@ export default function BridgePanel({
     );
   }
 
-  if (indexerEnabled && indexerStatus && !indexerStatus.nodeUp) {
+  if (!readOnly && indexerEnabled && indexerStatus && !indexerStatus.nodeUp) {
     return (
       <div className={card}>
         <div className="flex items-center gap-3 mb-3">
@@ -1009,7 +1030,7 @@ export default function BridgePanel({
     );
   }
 
-  if (indexerEnabled && indexerStatus && !indexerStatus.up) {
+  if (!readOnly && indexerEnabled && indexerStatus && !indexerStatus.up) {
     // Distinguish "indexer down" from "still syncing" - both leave synced
     // false, but a down indexer would otherwise render as syncing block #0
     // (0%) forever with no hint that anything is actually wrong.
@@ -1041,7 +1062,7 @@ export default function BridgePanel({
     );
   }
 
-  if (indexerEnabled && indexerStatus && !indexerStatus.synced) {
+  if (!readOnly && indexerEnabled && indexerStatus && !indexerStatus.synced) {
     const height = indexerStatus.height ?? 0;
     const nodeHeight = indexerStatus.nodeHeight ?? 0;
     const pct = nodeHeight > 0 ? Math.min(100, Math.round((height / nodeHeight) * 100)) : 0;
@@ -1089,18 +1110,42 @@ export default function BridgePanel({
 
   return (
     <div className="space-y-6">
+      {submission.warning && <p role="alert" className="break-all text-amber-300">{submission.warning}</p>}
+      {submission.pending && !submittingRef.current && (
+        <section role="alert" className="space-y-2 break-words rounded-lg border border-amber-700 p-4 text-amber-200">
+          <h2 className="font-semibold">Verify the previous deposit before sending again</h2>
+          <p>{submission.pending.amount} {submission.pending.asset} · {submission.pending.direction === 'e2m' ? 'Ethereum → Mintlayer' : 'Mintlayer → Ethereum'} · {new Date(submission.pending.startedAt).toLocaleString()}</p>
+          <p className="break-all">Receiver: {submission.pending.receiver}</p>
+          {submission.pending.hash && <p className="break-all">Ethereum transaction: {submission.pending.hash}</p>}
+          <p>The outcome is unconfirmed. Check the source wallet and contact bridge support if unsure. Clearing this notice does not cancel or reverse a deposit.</p>
+          <form onSubmit={event => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const code = String(new FormData(form).get('code') ?? '');
+            form.reset();
+            void submission.resolve(code);
+          }} className="space-y-2">
+            <label className="block"><input type="checkbox" required /> I have independently verified the outcome.</label>
+            <input name="code" aria-label="Deposit review 2FA code" className={totpInput} inputMode="numeric" required pattern="[0-9]{6}" placeholder="2FA code" />
+            <button type="submit" className="ml-2 underline">Clear hold after verification (minimum five minutes)</button>
+          </form>
+        </section>
+      )}
       {configError && (
         <div className="rounded-lg border border-red-800 bg-red-900/30 px-4 py-3 text-sm text-red-300">
           Bridge service unreachable: {configError}
         </div>
       )}
 
+      {readOnly && <p role="alert">Bridge deposits are disabled: the signing and broadcast endpoints do not match. You can still track previous transfers.</p>}
+      {!readOnly && <>
       {/* ── Direction toggle ── */}
       <div
         role="radiogroup"
         aria-label="Bridge direction"
         className="grid grid-cols-2 gap-3"
         onKeyDown={(e) => {
+          if (addressLoading || busy) return;
           if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'ArrowRight' || e.key === 'ArrowDown') {
             e.preventDefault();
             const next: Direction = direction === 'e2m' ? 'm2e' : 'e2m';
@@ -1121,6 +1166,7 @@ export default function BridgePanel({
             key={key}
             type="button"
             role="radio"
+            disabled={addressLoading || busy}
             aria-checked={direction === key}
             tabIndex={direction === key ? 0 : -1}
             onClick={() => { setDirection(key); setError(null); setInfo(null); setReceiverSuggestion(null); }}
@@ -1171,8 +1217,10 @@ export default function BridgePanel({
         </div>
       )}
 
+      </>}
       {/* ── Bridge form ── */}
-      <div className={card + ' space-y-4'}>
+      <div className={card + ' space-y-4'} hidden={readOnly && !tracked}>
+        {!readOnly && <>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label id="bridge-asset-label" className="block text-xs text-gray-400 mb-1">Asset</label>
@@ -1266,6 +1314,7 @@ export default function BridgePanel({
           <div className="flex gap-2">
             <input
               id="bridge-receiver"
+              disabled={addressLoading}
               value={receiver}
               onChange={e => { setReceiver(e.target.value); setReceiverSuggestion(null); }}
               placeholder={direction === 'e2m' ? (networkType === 'mainnet' ? 'mtc1…' : 'tmt1…') : '0x…'}
@@ -1337,6 +1386,7 @@ export default function BridgePanel({
         {info && (
           <div role="status" className="rounded-lg border border-gray-700 bg-gray-800/60 px-3 py-2 text-gray-300 text-sm">{info}</div>
         )}
+        </>}
         {tracked && trackedProgress && (
           <div
             role="status"
@@ -1452,7 +1502,7 @@ export default function BridgePanel({
                   }}
                   className="underline font-semibold hover:opacity-80 text-gray-200"
                 >
-                  Bridge another
+                  {readOnly ? 'Dismiss' : 'Bridge another'}
                 </button>
               </div>
             ) : (
@@ -1507,7 +1557,7 @@ export default function BridgePanel({
           </div>
         )}
 
-        {direction === 'e2m' && hideEthWalletBlock ? (
+        {readOnly ? null : direction === 'e2m' && hideEthWalletBlock ? (
           <div className="rounded-lg border border-mint-800/70 bg-mint-950/30 p-4 space-y-3">
             <div>
               <p className="text-sm font-semibold text-gray-100">
@@ -1539,7 +1589,7 @@ export default function BridgePanel({
             {connecting ? 'Connecting…' : 'Connect MetaMask'}
           </button>
         ) : (
-          <button onClick={submit} disabled={busy || !config || !indexerReady} className={primaryBtn}>
+          <button onClick={submit} disabled={busy || addressLoading || !submission.ready || !!submission.pending || !config || !indexerReady} className={primaryBtn}>
             {busy
               ? 'Working…'
               : !indexerReady

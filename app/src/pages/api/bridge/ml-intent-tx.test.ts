@@ -25,7 +25,8 @@ import { requireStepUp } from '@/lib/step-up';
 beforeEach(() => {
   mockFetch.mockReset();
   vi.stubGlobal('fetch', mockFetch);
-  process.env.BRIDGE_API_URL = 'https://bridge.test/api/v1/';
+  vi.stubEnv('NETWORK', 'testnet');
+  vi.stubEnv('BRIDGE_API_URL', 'https://api.bridge.mintlayer.org/api/v1/');
   vi.mocked(requireStepUp).mockClear();
   vi.mocked(rpcCall).mockClear();
   vi.mocked(requireStepUp).mockReturnValue({ ok: true });
@@ -34,12 +35,12 @@ beforeEach(() => {
 afterEach(() => {
   mockFetch.mockReset();
   vi.unstubAllGlobals();
-  delete process.env.BRIDGE_API_URL;
+  vi.unstubAllEnvs();
 });
 
 const CONFIG = {
   network_type: 'testnet',
-  ml_tokens: { crv: '0xdeadbeef' },
+  ml_tokens: { CRV: 'crv' },
   eth_flavor_specific_config: {
     sepolia: { m2e: { deposit_tx_destination: 'tmt1deposit' } },
   },
@@ -53,12 +54,26 @@ function makeCtx(body: unknown) {
   return {
     request: new Request('http://localhost/api/bridge/ml-intent-tx', {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ticker: 'CRV', destination: 'tmt1deposit', ...(body as object) }),
     }),
   } as never;
 }
 
 describe('POST /api/bridge/ml-intent-tx', () => {
+  it('stops before signing if the network, endpoint or destination changed', async () => {
+    const { POST } = await import('@/pages/api/bridge/ml-intent-tx');
+    const transfer = { token_id: 'crv', amount: '1', intent: '0x' + '1'.repeat(40) };
+    mockAgentsConfig();
+    expect((await POST(makeCtx({ ...transfer, destination: 'other' }))).status).toBe(409);
+    vi.stubEnv('NETWORK', 'mainnet');
+    mockAgentsConfig();
+    expect((await POST(makeCtx(transfer))).status).toBe(503);
+    vi.stubEnv('BRIDGE_API_URL', 'https://example.org/');
+    expect((await POST(makeCtx(transfer))).status).toBe(503);
+    expect(requireStepUp).not.toHaveBeenCalled();
+    expect(rpcCall).not.toHaveBeenCalled();
+  });
+
   it('returns 400 when required fields are missing', async () => {
     const { POST } = await import('@/pages/api/bridge/ml-intent-tx');
     for (const body of [{}, { token_id: 't' }, { token_id: 't', amount: '1' }, { token_id: 't', amount: '1', intent: 'nothex' }]) {
@@ -129,7 +144,7 @@ describe('POST /api/bridge/ml-intent-tx', () => {
       new Response(
         JSON.stringify({
           network_type: 'testnet',
-          ml_tokens: { crv: '0xdeadbeef' },
+          ml_tokens: { CRV: 'crv' },
           eth_flavor_specific_config: { sepolia: { m2e: null } },
         }),
         { status: 200 },

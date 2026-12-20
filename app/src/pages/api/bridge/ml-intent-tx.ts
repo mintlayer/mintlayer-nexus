@@ -2,7 +2,7 @@ import type { APIRoute } from 'astro';
 import { json } from '@/lib/api-utils';
 import { rpcCall, WalletRpcError } from '@/lib/wallet-rpc';
 import { requireStepUp, totpFromBody } from '@/lib/step-up';
-import { getServerBridgeApiUrl } from '@/lib/bridge-sdk/config';
+import { getBridgeApiUrl, getServerBridgeApiUrl } from '@/lib/bridge-sdk/config';
 import { apiRequest } from '@/lib/bridge-sdk/http';
 import { isPositiveDecimal, isEvmAddress } from '@/lib/validation';
 import { validateEvmAddress } from '@/lib/bridge-sdk/addresses';
@@ -111,13 +111,16 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   // code for an error knowable without the wallet.
   let destination: string;
   try {
-    const config = await apiRequest<AgentsConfig>(
-      `${getServerBridgeApiUrl().replace(/\/+$/, '')}/agents-config`,
-    );
-    if (typeof config.ml_tokens?.[tokenId] !== 'string') {
-      // Not `!config.ml_tokens?.[tokenId]` - truthiness would pass inherited
-      // Object properties (constructor/toString/__proto__) and burn a code
-      // for a request the wallet would reject anyway.
+    const endpoint = getServerBridgeApiUrl().replace(/\/+$/, '');
+    if (endpoint !== getBridgeApiUrl().replace(/\/+$/, '')) {
+      return json({ ok: false, error: 'Bridge signing and broadcast endpoints differ' }, 503);
+    }
+    const config = await apiRequest<AgentsConfig>(`${endpoint}/agents-config`);
+    if (!['mainnet', 'testnet'].includes(config.network_type) || config.network_type !== process.env.NETWORK) {
+      return json({ ok: false, error: 'Bridge network does not match the wallet' }, 503);
+    }
+    // The agents map tickers to token IDs, not the other way around.
+    if (typeof body.ticker !== 'string' || !Object.prototype.hasOwnProperty.call(config.ml_tokens ?? {}, body.ticker) || config.ml_tokens[body.ticker] !== tokenId) {
       return json({ ok: false, error: `token ${tokenId} is not bridged` }, 400);
     }
     const picked = pickFlavorConfig(config);
@@ -129,6 +132,9 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     destination = picked.cfg?.m2e?.deposit_tx_destination ?? '';
     if (!destination) {
       return json({ ok: false, error: 'bridge M2E deposits are not configured' }, 503);
+    }
+    if (destination !== body.destination) {
+      return json({ ok: false, error: 'Bridge destination changed. Reload before signing.' }, 409);
     }
   } catch (err) {
     console.error('[bridge/ml-intent-tx] agents-config unavailable:', err);

@@ -106,7 +106,7 @@ function Row({
           <p className="font-mono break-all">receiver {entry.receiver}</p>
           <p className="font-mono break-all">
             {orphan
-              ? `deposit tx ${entry.uuid.slice('orphan-'.length)} (the bridge request never submitted)`
+              ? `deposit tx ${entry.uuid.slice('orphan-'.length)} (bridge acknowledgement unavailable)`
               : unknownOutcome
                 ? 'outcome unknown - the bridge did not answer after signing; check an explorer before retrying'
                 : `request ${entry.uuid}`}
