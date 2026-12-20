@@ -1,10 +1,13 @@
 ---
 import ManagementLayout from '@/layouts/ManagementLayout.astro';
+import { readFormWithinLimit } from '@/lib/api-utils';
 import TotpQrCode from '@/components/TotpQrCode';
-import { generateTotpSecret, getClientAddress } from '@/lib/auth';
+import { getClientAddress } from '@/lib/auth';
+import { rotateTotp } from '@/lib/totp-rotation';
 import { verifyAndBurnTotpCode } from '@/lib/step-up';
 import { getPref, getStringPref, setPref } from '@/lib/prefs-db';
-import { saveTelegramChannel, setTelegramStakingControls, telegramStakingGrant } from '@/lib/telegram-controls';
+import { saveTelegramChannel, setTelegramStakingControls, telegramStakingGrant, pendingStakingChange, approveStakingChange } from '@/lib/telegram-controls';
+import { startStaking, stopStaking } from '@/lib/wallet-rpc';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import { sendTelegramMessage, getUpdates } from '@/lib/telegram';
 import { getCredentials, saveCredentials, isValidRpId, getRpId } from '@/lib/passkey';
@@ -21,7 +24,7 @@ import { ROOT_CA_PATH, DOWNLOAD_FILENAME } from '@/lib/https-ca';
 type ActionResult =
   | { action: 'none' }
   | { action: 'success'; section: string; message: string; extra?: Record<string, string> }
-  | { action: 'error';   section: string; message: string };
+  | { action: 'error';   section: string; message: string; extra?: Record<string, string> };
 
 let result: ActionResult = { action: 'none' };
 
@@ -30,11 +33,12 @@ let result: ActionResult = { action: 'none' };
 let advancedUi = getPref<boolean>('ml_advanced_ui') === true;
 
 if (Astro.request.method === 'POST') {
-  const form = await Astro.request.formData();
+  const form = await readFormWithinLimit(Astro.request, 128 * 1024);
+  if (!form) return new Response('Invalid or oversized settings form.', { status: 413 });
   // form.get() returns string | File | null; coerce non-strings to '' so a File
   // part can't bypass validation or crash crypto/DB calls downstream.
   const str = (v: FormDataEntryValue | null) => (typeof v === 'string' ? v : '');
-  const section = str(form.get('section'));
+  const section = form.has('detect_chat') ? 'telegram_detect' : str(form.get('section'));
   // Route every remaining field through str() as well (Minor hardening).
 
   if (section === 'ui_mode') {
@@ -66,25 +70,15 @@ if (Astro.request.method === 'POST') {
     }
 
   } else if (section === 'reset_2fa') {
-    const totpCode = str(form.get('totp_code'));
-    const currentSecret = getStringPref('auth.totp_secret');
-
-    if (!currentSecret) {
-      result = { action: 'error', section, message: '2FA is not configured. Complete first-time setup at /setup to enable it.' };
+    const rotation = rotateTotp(Astro.request, getClientAddress(Astro.request, Astro.clientAddress),
+      str(form.get('totp_code')), form.get('confirm') === '1');
+    if (!rotation.ok) {
+      result = { action: 'error', section, message: rotation.error, extra: rotation.retry };
+    } else if (rotation.pending) {
+      result = { action: 'success', section, message: 'Scan the QR code and confirm a code from the new authenticator within five minutes.',
+        extra: { secret: rotation.secret, uri: rotation.uri } };
     } else {
-      const burn = verifyAndBurnTotpCode(totpCode, currentSecret, getClientAddress(Astro.request, Astro.clientAddress));
-      if (!burn.ok) {
-        // Surface the real reason: "already used" (wait ~60s) must not read
-        // as "invalid" (broken authenticator → panic 2FA reset).
-        result = { action: 'error', section, message: burn.error };
-      } else {
-        const newSecret = generateTotpSecret();
-        setPref('auth.totp_secret', newSecret);
-        const label = encodeURIComponent('Mintlayer Nexus');
-        const issuer = encodeURIComponent('Mintlayer');
-        const uri = `otpauth://totp/${label}?secret=${newSecret}&issuer=${issuer}`;
-        result = { action: 'success', section, message: 'New 2FA secret generated. Scan the QR code below.', extra: { secret: newSecret, uri } };
-      }
+      return Astro.redirect('/login?next=/management/settings', 303);
     }
   } else if (section === 'remove_passkey') {
     // Destroying a fallback auth factor is as sensitive as enrolling one:
@@ -153,6 +147,18 @@ if (Astro.request.method === 'POST') {
       }
     }
 
+  } else if (section === 'telegram_approve') {
+    const approval = approveStakingChange(str(form.get('request_id')), form.get('totp_code'), Astro.request, Astro.clientAddress);
+    if (!approval.ok) {
+      result = { action: 'error', section: 'telegram_controls', message: approval.error };
+    } else {
+      try {
+        await (approval.enabled ? startStaking(0) : stopStaking(0));
+        result = { action: 'success', section: 'telegram_controls', message: approval.enabled ? 'Staking started.' : 'Staking stopped.' };
+      } catch {
+        result = { action: 'error', section: 'telegram_controls', message: 'Could not confirm the change. Check staking status before trying again.' };
+      }
+    }
   } else if (section === 'telegram_controls') {
     const enable = form.get('enable') === '1';
     const step = setTelegramStakingControls(enable, form.get('totp_code'), Astro.request, Astro.clientAddress);
@@ -225,18 +231,19 @@ if (Astro.request.method === 'POST') {
   } else if (section === 'telegram_detect') {
     // Onboarding helper: list chat ids the bot has actually received messages
     // from, instead of sending users hunting for @userinfobot.
-    const token = getStringPref('telegram.bot_token');
-    if (!token) {
-      result = { action: 'error', section, message: 'Save a bot token first - detection talks to the Telegram API.' };
+    const token = str(form.get('bot_token')).trim() || getStringPref('telegram.bot_token');
+    if (!/^\d+:[A-Za-z0-9_-]+$/.test(token)) {
+      result = { action: 'error', section, message: 'Enter the bot token from BotFather before detecting the chat ID.' };
     } else {
       try {
         const updates = await getUpdates(token, 0, 0);
-        const ids = [...new Set(updates.map(u => u.message?.chat.id).filter((x): x is number => typeof x === 'number'))];
+        const ids = [...new Set(updates.filter(u => u.message?.chat.type === 'private')
+          .map(u => u.message?.chat.id).filter((x): x is number => typeof x === 'number'))];
         result = ids.length > 0
-          ? { action: 'success', section, message: `Chats seen by your bot: ${ids.join(', ')} - copy yours into the Chat ID field above.` }
+          ? { action: 'success', section, message: `Private chats: ${ids.join(', ')}. Enter your chat ID and re-enter any unsaved bot token before saving.` }
           : { action: 'error', section, message: 'No messages seen yet. Send any message to your bot in Telegram, then click Detect chat ID again.' };
       } catch (err) {
-        result = { action: 'error', section, message: `Detection failed - check the bot token. (${(err as Error).message})` };
+        result = { action: 'error', section, message: 'Detection failed. Check the bot token and try again.' };
       }
     }
 
@@ -284,6 +291,7 @@ const notifLargeSend     = notifPref('large_send',     false);
 const largeSendThreshold = getStringPref('telegram.notify.large_send_threshold') || '100';
 const stakingStatus      = getPref<boolean>('telegram.staking.status')   ?? true;
 const stakingControls    = Boolean(telegramStakingGrant(telegramBotToken, telegramChatId));
+const stakingRequest = pendingStakingChange();
 
 const isDesktop = isDesktopRuntime();
 
@@ -318,8 +326,9 @@ const mcpConfigSnippet = isDesktop
 }`;
 
 // Extract new TOTP data if reset was successful
-const newTotpUri    = result.action === 'success' && result.section === 'reset_2fa' ? (result.extra?.uri ?? '')    : '';
-const newTotpSecret = result.action === 'success' && result.section === 'reset_2fa' ? (result.extra?.secret ?? '') : '';
+const enrollment = result.action !== 'none' && result.section === 'reset_2fa' ? result.extra : undefined;
+const newTotpUri = enrollment?.uri ?? '';
+const newTotpSecret = enrollment?.secret ?? '';
 
 // Passkeys
 const enrolledPasskeys = getCredentials();
@@ -368,6 +377,9 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 ---
 
 <ManagementLayout title="Settings" activeTab="settings">
+  {Astro.url.searchParams.get('plugins') === 'disabled' && process.env.PLUGINS_UI_ENABLED !== 'true' && (
+    <p role="status" class="mb-4 text-amber-300">Plugin management is disabled. Only enable PLUGINS_UI_ENABLED for plugins you trust to run with wallet access.</p>
+  )}
   <div class="space-y-6">
 
     <div class="flex items-center justify-end gap-3">
@@ -454,8 +466,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         <div>
           <h3 id="reset-2fa" class="text-sm font-medium text-gray-300 mb-3">Reset Two-Factor Authentication</h3>
           <p class="text-xs text-gray-500 mb-3">
-            Generates a new TOTP secret. You must confirm with your current authenticator code.
-            After reset, immediately scan the new QR code - your old code will stop working.
+            Use your current code to start. Your current authenticator stays active until you confirm the replacement.
+            Confirmation signs you out on all devices.
           </p>
 
           {result.action === 'success' && result.section === 'reset_2fa' && (
@@ -485,16 +497,9 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
           <form method="post" action="/management/settings#reset-2fa" class="space-y-3">
             <input type="hidden" name="section" value="reset_2fa" />
-            <p class="text-xs text-amber-400/90">
-              Resetting replaces your current secret immediately - every device enrolled with the old secret stops
-              working the moment you save. The new secret is shown only once, right after saving.
-            </p>
-            <label class="flex items-start gap-2 text-xs text-gray-400">
-              <input type="checkbox" required class="mt-0.5 accent-mint-600" />
-              <span>I understand my current 2FA stops working immediately and I'm ready to scan the new secret.</span>
-            </label>
+            {newTotpUri && <input type="hidden" name="confirm" value="1" />}
             <div>
-              <label class="block text-xs text-gray-400 mb-1" for="totp_code_reset">Current Authenticator Code</label>
+              <label class="block text-xs text-gray-400 mb-1" for="totp_code_reset">{newTotpUri ? 'New Authenticator Code' : 'Current Authenticator Code'}</label>
               <input
                 id="totp_code_reset" name="totp_code" type="text" required
                 inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="000000"
@@ -509,7 +514,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               class="w-full py-2 px-4 rounded-lg bg-amber-700 hover:bg-amber-600 text-white text-sm font-medium
                      transition-colors focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 focus:ring-offset-gray-900"
             >
-              Reset 2FA Secret
+              {newTotpUri ? 'Confirm replacement and sign out' : 'Set up replacement authenticator'}
             </button>
           </form>
         </div>
@@ -759,7 +764,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         happen from this instance against public release metadata only - no wallet or usage data
         leaves the host. {isDesktop
           ? 'Desktop updates are delivered as signed native installers via the Tauri updater or GitHub Releases.'
-          : 'An upgrade pulls every container image before changing any setting and restarts the stack; the interface is briefly unreachable at the end.'}
+          : 'First approve the release on the host with bash tools/approve-release.sh followed by the version tag. Nexus then pulls the approved images and restarts the stack.'}
       </p>
 
       <div class="space-y-4 max-w-2xl">
@@ -1135,7 +1140,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             <div class="flex items-start justify-between gap-4">
               <div>
                 <h3 class="text-sm font-medium text-gray-100">{isDesktop ? 'Local Bitcoin Node & Wallet' : 'Bitcoin'}</h3>
-                <p class="text-xs text-gray-500 mt-0.5">A self-sovereign Bitcoin Core node with a BTC wallet derived from your Mintlayer seed.</p>
+                <p class="text-xs text-gray-500 mt-0.5">Bitcoin Core with a wallet that can use its own recovery phrase or be linked to your Mintlayer seed. Keep both backups unless you have verified the link.</p>
               </div>
               {isDesktop ? (
                 <div class="flex items-center gap-3 shrink-0">
@@ -1323,7 +1328,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                         <strong class="text-gray-200 font-mono">{bitcoinDiskLabel}</strong>
                       </>
                     ) : (
-                      <>Free disk space by removing downloaded Bitcoin Core blocks and BTC sync cache.</>
+                      <>Free disk space by removing downloaded Bitcoin Core chain data.</>
                     )}
                   </span>
                   <button
@@ -1333,14 +1338,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                     data-testid="purge-bitcoin"
                     class="rounded-md border border-red-900/70 bg-red-950/30 hover:bg-red-950/60 px-2.5 py-1 text-xs font-medium text-red-300 transition-colors disabled:opacity-50"
                   >
-                    {bitcoinEnabled ? 'Stop & Delete Bitcoin Data…' : 'Delete Downloaded Bitcoin Data…'}
+                    {bitcoinEnabled ? 'Stop & Clear Bitcoin Chain Data…' : 'Clear Bitcoin Chain Data…'}
                   </button>
                 </div>
                 <form id="svc-bitcoin-purge-form" class="hidden mt-3 space-y-3 max-w-md rounded-lg border border-red-900/50 bg-gray-950/60 p-3.5" novalidate>
                   <p class="text-xs text-amber-300/90 leading-relaxed">
-                    Permanently deletes local Bitcoin Core blocks (<code class="font-mono">bitcoin-data</code>) and BTC
-                    wallet sync cache to reclaim SSD space. Your Mintlayer node, Mintlayer wallet, and recovery seed
-                    are not affected.
+                    Stops Bitcoin and removes downloaded blocks, chainstate and indexes for all local Bitcoin networks.
+                    Your Bitcoin and Mintlayer wallets and recovery seeds are kept. Re-enabling Bitcoin requires a full resync.
                   </p>
                   <div>
                     <label class="block text-xs text-gray-400 mb-1" for="svc-bitcoin-totp-purge">2FA code</label>
@@ -1357,7 +1361,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                     <button type="submit"
                       class="py-1.5 px-3.5 rounded-lg bg-red-800 hover:bg-red-700 text-white text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-red-600 focus:ring-offset-2 focus:ring-offset-gray-900"
                     >
-                      Delete Bitcoin Data
+                      Clear Bitcoin Chain Data
                     </button>
                     <button type="button" id="svc-bitcoin-purge-cancel"
                       class="py-1.5 px-3.5 rounded-lg border border-gray-700 text-gray-300 hover:bg-gray-800 text-xs transition-colors"
@@ -1379,7 +1383,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               {isDesktop ? (
                 <div class="flex items-center gap-3 shrink-0">
                   <span class={`text-xs font-medium ${indexerEnabled ? 'text-emerald-300' : 'text-gray-400'}`}>
-                    {indexerEnabled ? 'ON' : 'OFF'}
+                    {indexerEnabled ? 'ON' : isDesktop && process.env.INDEXER_START_FAILED === 'true'
+                      ? 'Startup failed. Turn on to retry.' : 'OFF'}
                   </span>
                   <button
                     id="svc-indexer-switch"
@@ -1641,7 +1646,6 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         if (btcModeBtn) {
           btcModeBtn.addEventListener('click', async () => {
             const targetPruned = btcModeBtn.dataset.targetPruned === 'true';
-            const network = btcModeBtn.dataset.network || 'mainnet';
             if (
               targetPruned &&
               !window.confirm(
@@ -1662,7 +1666,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               const res = await fetch('/api/features/enable', {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ service: 'bitcoin', network, pruned: targetPruned }),
+                body: JSON.stringify({ action: 'mode', service: 'bitcoin', pruned: targetPruned }),
               });
               if (res.status !== 202) {
                 const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -1835,7 +1839,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       <p class="text-sm text-gray-500 mb-5">
         Receive wallet alerts via a Telegram bot. Create a bot with
         <a href="https://t.me/BotFather" target="_blank" rel="noopener" class="text-mint-400 hover:text-mint-300 transition-colors">@BotFather</a>,
-        send any message to your bot from your own account, then click
+        message your bot privately, enter the bot token, then click
         <strong class="text-gray-400">Detect chat ID</strong> below
         (or ask <a href="https://t.me/userinfobot" target="_blank" rel="noopener" class="text-mint-400 hover:text-mint-300 transition-colors">@userinfobot</a>).
       </p>
@@ -1851,7 +1855,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </div>
       )}
 
-      <form method="post" action="/management/settings#telegram" class="space-y-4 max-w-md">
+      <form id="telegram-channel" method="post" action="/management/settings#telegram" class="space-y-4 max-w-md">
         <input type="hidden" name="section" value="telegram" />
 
         <div>
@@ -1901,16 +1905,15 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </div>
       </form>
 
-      <form method="post" action="/management/settings#telegram" class="mt-3 flex items-center gap-2">
-        <input type="hidden" name="section" value="telegram_detect" />
-        <button
+      <div class="mt-3 flex items-center gap-2">
+        <button form="telegram-channel" name="detect_chat" value="1" formnovalidate
           type="submit"
           class="text-xs text-mint-400 hover:text-mint-300 underline focus:outline-none"
         >
           Detect chat ID
         </button>
-        <span class="text-xs text-gray-600">- lists chats your bot has received messages from.</span>
-      </form>
+        <span class="text-xs text-gray-400">Lists private chats without saving the token.</span>
+      </div>
 
       {result.action !== 'none' && result.section === 'telegram_detect' && (
         <div
@@ -1993,7 +1996,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         <input type="hidden" name="section" value="telegram_controls" />
         <input type="hidden" name="enable" value={stakingControls ? '0' : '1'} />
         <h3 class="text-sm font-medium text-gray-300">Telegram Staking Commands</h3>
-        <p class="text-xs text-gray-500">Allow staking changes from the configured chat. Changing the bot or chat disables this permission.</p>
+        <p class="text-xs text-gray-400">The configured chat may request a staking change. Approve here within five minutes. Never send an authenticator code in Telegram.</p>
         {result.action !== 'none' && result.section === 'telegram_controls' && (
           <p role={result.action === 'error' ? 'alert' : 'status'} class={result.action === 'error' ? 'text-red-300 text-sm' : 'text-emerald-300 text-sm'}>{result.message}</p>
         )}
@@ -2002,6 +2005,16 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           {stakingControls ? 'Disable Staking Commands' : 'Enable Staking Commands'}
         </button>
       </form>
+      {stakingRequest && (
+        <form method="post" action="/management/settings#telegram" class="mt-4 space-y-3">
+          <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
+          <input type="hidden" name="section" value="telegram_approve" />
+          <input type="hidden" name="request_id" value={stakingRequest.id} />
+          <p class="break-all">Telegram requests: {stakingRequest.enabled ? 'start' : 'stop'} staking for account 0 on {stakingRequest.network} wallet <code>{stakingRequest.walletId}</code>.</p>
+          <AuthenticatorCode id="telegram-approval-code" />
+          <button type="submit" class="px-4 py-2 rounded-lg bg-mint-700 text-white">Approve {stakingRequest.enabled ? 'start' : 'stop'} staking</button>
+        </form>
+      )}
     </section>
 
     <!-- ── MCP Server (AI assistants) ─────────────────────────────────────────── -->

@@ -22,7 +22,13 @@ pub fn setup_tray(
     initial_net: MlNetwork,
     initial_prevent_sleep: bool,
 ) -> Result<()> {
-    let open_item = MenuItem::with_id(app, ID_OPEN_WINDOW, "Open Mintlayer Nexus", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(
+        app,
+        ID_OPEN_WINDOW,
+        "Open Mintlayer Nexus",
+        true,
+        None::<&str>,
+    )?;
     let browser_item = MenuItem::with_id(
         app,
         ID_OPEN_BROWSER,
@@ -123,7 +129,10 @@ pub fn setup_tray(
                     tauri::async_runtime::spawn(async move {
                         let dir = sup.lock().await.layout.root.clone();
                         if let Err(err) = open::that(&dir) {
-                            error!("failed to open desktop data folder {}: {err}", dir.display());
+                            error!(
+                                "failed to open desktop data folder {}: {err}",
+                                dir.display()
+                            );
                         }
                     });
                 }
@@ -143,16 +152,30 @@ pub fn setup_tray(
                     } else {
                         MlNetwork::Testnet
                     };
-                    let _ = m_item.set_checked(target == MlNetwork::Mainnet);
-                    let _ = t_item.set_checked(target == MlNetwork::Testnet);
                     tauri::async_runtime::spawn(async move {
                         let mut guard = sup.lock().await;
-                        if let Err(err) = guard.switch_network(target).await {
-                            let err_msg = format!("Failed to switch network to {}:\n{err:#}", target.as_str());
+                        let switched = guard.switch_network(target).await;
+                        let _ = m_item.set_checked(guard.config.network == MlNetwork::Mainnet);
+                        let _ = t_item.set_checked(guard.config.network == MlNetwork::Testnet);
+                        if let Err(err) = switched {
+                            let err_msg = format!(
+                                "Failed to switch network to {}:\n{err:#}",
+                                target.as_str()
+                            );
                             let logs_dir = guard.layout.logs_dir.clone();
+                            let restored = guard.web_child_running().then(|| guard.web_url());
+                            crate::supervisor::append_supervisor_log(&logs_dir, &err_msg);
                             error!("{err_msg}");
                             drop(guard);
-                            show_startup_error(&handle, &err_msg, &logs_dir);
+                            if let Some(url) = restored {
+                                navigate_main_window(
+                                    &handle,
+                                    &format!("{url}/?switchFailed={}", target.as_str()),
+                                );
+                                show_main_window(&handle);
+                            } else {
+                                show_startup_error(&handle, &err_msg, &logs_dir);
+                            }
                             return;
                         }
                         let url = guard.web_url();
@@ -204,7 +227,8 @@ pub fn navigate_main_window(app: &AppHandle, url: &str) {
 pub fn show_startup_error(app: &AppHandle, message: &str, logs_dir: &std::path::Path) {
     show_main_window(app);
     if let Some(win) = app.get_webview_window("main") {
-        let msg_json = serde_json::to_string(message).unwrap_or_else(|_| "\"Startup failed\"".to_string());
+        let msg_json =
+            serde_json::to_string(message).unwrap_or_else(|_| "\"Startup failed\"".to_string());
         let dir_json = serde_json::to_string(&logs_dir.display().to_string())
             .unwrap_or_else(|_| "\"\"".to_string());
         let script = format!(

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtemp, rm, stat, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -12,6 +12,12 @@ import {
 } from './feature-requests';
 
 let dir: string;
+
+it('sees a pending Compose claim after it leaves the writable inbox', async () => {
+  await mkdir(join(dir, '.claimed'));
+  await writeFile(join(dir, '.claimed', 'bitcoin.req.lock'), '{}');
+  expect(await isRequestPending('bitcoin')).toBe(true);
+});
 const origDir = process.env.FEATURE_REQUESTS_DIR;
 
 beforeEach(async () => {
