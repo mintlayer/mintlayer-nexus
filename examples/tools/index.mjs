@@ -444,12 +444,19 @@ function renderPage() {
   }
 
   async function api(route, body) {
-    const res = await fetch('/plugins/tools/api/' + route, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+    return new Promise(resolve => {
+      const channel = new MessageChannel();
+      const timer = setTimeout(() => {
+        channel.port1.close();
+        resolve({ ok: false, error: 'No response. Check wallet activity before repeating this operation.' });
+      }, 35000);
+      channel.port1.onmessage = event => {
+        clearTimeout(timer);
+        channel.port1.close();
+        resolve(event.data);
+      };
+      window.parent.postMessage({ type: 'nexus:plugin', route, body }, new URL(document.baseURI).origin, [channel.port2]);
     });
-    return res.json();
   }
 
   function val(id) { return document.getElementById(id)?.value?.trim() ?? ''; }
@@ -697,14 +704,54 @@ function textarea(id, label, placeholder) {
   </div>`;
 }
 
+// Check all prerequisites before exposing a transaction flow: composing
+// change can allocate an address even when signing is unavailable.
+const fullTools = ['challenge_sign_plain', 'challenge_verify_plain', 'transaction_inspect',
+  'transaction_get', 'account_utxos', 'address_new', 'transaction_compose',
+  'account_sign_raw_transaction', 'node_submit_transaction'];
+
+function renderOutputs() {
+  return `<section>
+    <h2>Wallet Tools — spendable ML outputs</h2>
+    <p>Signing and transaction tools are unavailable under this host’s plugin permissions.</p>
+    <button type="button" id="load-outputs">Show account 0 outputs</button>
+    <pre role="status" id="outputs"></pre>
+    <script>
+      const button = document.getElementById('load-outputs');
+      const output = document.getElementById('outputs');
+      button.onclick = () => {
+        button.disabled = true;
+        output.textContent = 'Loading…';
+        const channel = new MessageChannel();
+        function finish(text) {
+          clearTimeout(timer);
+          channel.port1.close();
+          button.disabled = false;
+          output.textContent = text;
+        }
+        const timer = setTimeout(() => finish('Wallet unavailable.'), 35000);
+        channel.port1.onmessage = ({ data }) => finish(data.ok && Array.isArray(data.utxos)
+          ? (data.utxos.map(u => u.decimal + ' ML').join('\\n') || 'No spendable ML outputs.')
+          : 'Could not load outputs. Check that the wallet is open.');
+        parent.postMessage({ type: 'nexus:plugin', route: 'utxos', body: { account: 0 } },
+          new URL(document.baseURI).origin, [channel.port2]);
+      };
+    </script>
+  </section>`;
+}
+
 // ── Main handler ──────────────────────────────────────────────────────────────
 
 export async function handler(request, context) {
   const url = new URL(request.url);
 
+  const supported = fullTools.every(method => context.supportsWalletRpc?.(method));
   if (url.pathname.startsWith('/plugins/tools/api/')) {
+    if (!supported && url.pathname !== '/plugins/tools/api/utxos') {
+      return Response.json({ ok: false, error: 'Tool unavailable on this host.' }, { status: 403 });
+    }
     return handleApi(url.pathname, request, context);
   }
 
-  return { title: 'Wallet Tools', html: renderPage() };
+  return { title: 'Wallet Tools', html: supported ? renderPage() : renderOutputs() };
 }

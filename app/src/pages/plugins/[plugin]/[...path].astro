@@ -101,9 +101,43 @@ const { title, html } = result;
     it cannot reach app cookies, localStorage, or same-origin APIs.
   -->
   <iframe
+    id="plugin-frame" data-plugin={pluginId}
     sandbox="allow-scripts"
     srcdoc={html}
     title={title}
     class="w-full min-h-[75vh] rounded-xl border border-gray-800 bg-gray-900"
   ></iframe>
+  <script>
+    import { walletHeaders } from '@/lib/wallet-client';
+    const frame = document.getElementById('plugin-frame') as HTMLIFrameElement;
+    // Opaque sandbox origins cannot fetch authenticated APIs. Only relay the
+    // bundled examples' named routes, never arbitrary URLs, headers or RPCs.
+    const routes: Record<string, readonly string[]> = {
+      'mlusdt-price': ['price'],
+      tools: ['utxos', 'sign', 'verify', 'decode', 'tx-get', 'compose', 'compose-locked', 'sign-tx', 'broadcast'],
+    };
+    window.addEventListener('message', async event => {
+      if (event.source !== frame.contentWindow || event.origin !== 'null' || event.data?.type !== 'nexus:plugin') return;
+      const port = event.ports[0];
+      if (!port) return;
+      const plugin = frame.dataset.plugin ?? '';
+      const route = event.data.route;
+      try {
+        if (!Object.prototype.hasOwnProperty.call(routes, plugin) || !routes[plugin].includes(route)) {
+          throw new Error('Unsupported plugin route');
+        }
+        const body = plugin === 'tools' ? JSON.stringify(event.data.body) : undefined;
+        if (body && body.length > 256 * 1024) throw new Error('Request too large');
+        const response = await fetch(`/plugins/${plugin}/api/${route}`, {
+          method: plugin === 'tools' ? 'POST' : 'GET', body,
+          headers: body ? { ...walletHeaders(), 'Content-Type': 'application/json' } : walletHeaders(),
+          redirect: 'error', signal: AbortSignal.timeout(30_000),
+        });
+        if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('Not JSON');
+        port.postMessage(await response.json());
+      } catch {
+        port.postMessage({ ok: false, error: 'Plugin response unavailable. Check wallet activity before retrying.' });
+      } finally { port.close(); }
+    });
+  </script>
 </Layout>

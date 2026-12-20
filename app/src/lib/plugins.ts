@@ -21,8 +21,9 @@ import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { getPref, setPref, deletePref } from './prefs-db';
-import { rpcCall } from './wallet-rpc';
-import { ALLOWED_RPC_METHODS } from './rpc-allowlist';
+import { rpcCall, walletInfo } from './wallet-rpc';
+import { selectedWallet, verifySelectedWallet, withWalletLifecycle } from './wallet-selection';
+import { ALLOWED_RPC_METHODS, BOUND_WALLET_METHODS } from './rpc-allowlist';
 import { indexerBaseUrl } from './indexer';
 import { extractTgzArchive } from './tar-extract';
 
@@ -51,6 +52,7 @@ export interface PluginResult {
 }
 
 export interface PluginContext {
+  supportsWalletRpc: (method: string) => boolean;
   walletRpc: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   getPref: (key: string) => unknown;
   setPref: (key: string, value: unknown) => void;
@@ -284,9 +286,18 @@ export async function loadPluginHandler(id: string): Promise<PluginModule> {
 
 export function makePluginContext(pluginId: string, request: Request): PluginContext {
   return {
+    supportsWalletRpc: method => ALLOWED_RPC_METHODS.has(method),
     walletRpc: (method, params = {}) => {
       if (!ALLOWED_RPC_METHODS.has(method)) {
         return Promise.reject(new Error(`Method "${method}" is not permitted for plugins`));
+      }
+      if (BOUND_WALLET_METHODS.has(method)) {
+        return withWalletLifecycle(async () => {
+          const expected = request.headers.get('X-Nexus-Wallet');
+          if (!expected || expected !== selectedWallet().id) throw new Error('Refresh and verify your wallet.');
+          await verifySelectedWallet(expected, walletInfo);
+          return rpcCall(method, params);
+        });
       }
       return rpcCall(method, params);
     },

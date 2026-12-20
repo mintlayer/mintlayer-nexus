@@ -310,6 +310,30 @@ describe('installPlugin', () => {
 // ── makePluginContext ─────────────────────────────────────────────────────────
 
 describe('makePluginContext', () => {
+  it('does not let a plugin allocate an address from a stale wallet tab', async () => {
+    mockGetPref.mockImplementation(key => key === 'wallet.selection' ? { file: 'mintlayer.wallet', id: 'active' } : null);
+    const req = new Request('http://localhost/plugins/tools/api/test', { headers: { 'X-Nexus-Wallet': 'old' } });
+    const ctx = makePluginContext('tools', req);
+    await expect(ctx.walletRpc('address_new')).rejects.toThrow(/wallet/i);
+    expect(rpcCall).not.toHaveBeenCalled();
+  });
+
+  it('bundled Tools exposes only supported actions and never allocates change for disabled composition', async () => {
+    const path = new URL('../../../examples/tools/index.mjs', import.meta.url).href;
+    const { handler } = await import(/* @vite-ignore */ path);
+    const run = (route: string) => {
+      const request = new Request(`http://localhost/plugins/tools/${route}`, { method: 'POST', body: '{}' });
+      return handler(request, makePluginContext('tools', request));
+    };
+    const page = await run('');
+    expect(page.html).toContain('load-outputs');
+    expect(page.html).not.toContain('doCompose');
+    expect((await run('api/compose')).status).toBe(403);
+    expect(rpcCall).not.toHaveBeenCalled();
+    vi.mocked(rpcCall).mockResolvedValueOnce([]);
+    expect(await (await run('api/utxos')).json()).toEqual({ ok: true, utxos: [] });
+    expect(rpcCall).toHaveBeenCalledWith('account_utxos', { account: 0 });
+  });
   it('returns a context with required shape', () => {
     const req = new Request('http://localhost/test');
     const ctx = makePluginContext('my-plugin', req);

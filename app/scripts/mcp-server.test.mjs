@@ -63,6 +63,21 @@ describe('readPerms - fail closed', () => {
   });
 });
 
+describe('shared ML spending cap', () => {
+  it('checks both entry points in atoms before calling the daemon', async () => {
+    prefsDb('cap', { 'mcp.enabled': true, 'mcp.allow_spend': true, 'mcp.allow_actions': true, 'mcp.max_send_amount': '999999.00000000001' });
+    okFetch({ tx_id: 'accepted' });
+    const over = '999999.00000000002';
+    expect((await toolHandlers.send_coins({ account: 0, address: 'test', amount: over })).isError).toBe(true);
+    for (const amount of [{ decimal: over }, { atoms: '99999900000000002' }, {}, { atoms: '1', decimal: over }]) {
+      expect((await toolHandlers.wallet_rpc({ method: 'address_send', params: { amount } })).isError).toBe(true);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    await toolHandlers.wallet_rpc({ method: 'address_send', params: { amount: { decimal: '999999.00000000001' } } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('guarded - permission gate', () => {
   it('denies and never runs the fn when MCP is disabled', async () => {
     prefsDb('off', { 'mcp.enabled': false });

@@ -1,8 +1,43 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { selectedWallet, verifySelectedWallet, walletNetwork, withWalletLifecycle } from './wallet-selection';
+import { walletInfo } from './wallet-rpc';
 import { deletePref, getPref, getStringPref, setPref, withPrefsTransaction } from '@/lib/prefs-db';
 import { requireStepUp, type StepUpResult } from '@/lib/step-up';
 
 const GRANT_KEY = 'telegram.staking.grant';
+const REQUEST_KEY = 'telegram.staking.request';
+type StakingRequest = { id: string; grant: string; enabled: boolean; expires: number; walletId: string; network: string };
+
+export async function requestStakingChange(botToken: string, chatId: string, enabled: boolean): Promise<boolean> {
+  const grant = telegramStakingGrant(botToken, chatId);
+  if (!grant) return false;
+  return withWalletLifecycle(async () => {
+    const walletId = selectedWallet().id;
+    if (!walletId) return false;
+    await verifySelectedWallet(walletId, walletInfo);
+    setPref<StakingRequest>(REQUEST_KEY, { id: randomUUID(), grant, enabled, walletId, network: walletNetwork(), expires: Date.now() + 300_000 });
+    return true;
+  });
+}
+
+export function pendingStakingChange(): StakingRequest | null {
+  const item = getPref<StakingRequest>(REQUEST_KEY);
+  if (!item || item.expires <= Date.now() || !item.walletId || item.network !== walletNetwork()) return null;
+  try { if (selectedWallet().id !== item.walletId) return null; } catch { return null; }
+  const grant = telegramStakingGrant(getStringPref('telegram.bot_token'), getStringPref('telegram.chat_id'));
+  return grant && item.grant === grant ? item : null;
+}
+
+export function approveStakingChange(id: string, code: unknown, request: Request, clientAddress?: string) {
+  return withPrefsTransaction(() => {
+    const item = pendingStakingChange();
+    if (!item || item.id !== id) return { ok: false as const, error: 'Request expired or replaced. Reload to review the current request.' };
+    const check = requireStepUp(code, request, clientAddress);
+    if (!check.ok) return check;
+    deletePref(REQUEST_KEY);
+    return { ok: true as const, enabled: item.enabled };
+  });
+}
 
 interface StakingGrant {
   id: string;

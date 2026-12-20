@@ -14,6 +14,8 @@ const tabs = [
   { href: '/management/addresses',    label: 'Addresses',    key: 'addresses'    },
   { href: '/management/transactions', label: 'Transactions', key: 'transactions' },
   { href: '/management/utxos',        label: 'UTXOs',        key: 'utxos'        },
+  ...(process.env.PLUGINS_UI_ENABLED === 'true'
+    ? [{ href: '/management/plugins', label: 'Plugins', key: 'plugins' }] : []),
 ];
 ---
 

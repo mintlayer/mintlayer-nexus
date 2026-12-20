@@ -1,11 +1,8 @@
 /**
  * telegram-commands.ts - Bot command handlers.
  *
- * Read-only commands run freely. Write commands (/staking on|off) require an
- * inline TOTP code: e.g. `/staking on 123456`. Codes share the single-use
- * replay cache with the web step-up gate (verifyAndBurnTotpCode), and the
- * command message is deleted after processing so the code does not remain in
- * the chat history.
+ * Read-only commands run in chat. Staking changes require approval in Nexus;
+ * the bot never accepts a wallet authenticator code.
  *
  * Security: every incoming update is validated against the configured chat ID
  * before any handler is invoked. Unknown senders receive no reply.
@@ -14,9 +11,9 @@
 import QRCode from 'qrcode';
 import type { TelegramUpdate } from './telegram';
 import { sendTelegramMessage, sendTelegramPhoto, deleteTelegramMessage } from './telegram';
-import { getPref, getStringPref } from './prefs-db';
-import { telegramStakingGrant } from './telegram-controls';
-import { verifyAndBurnTotpCode, TOTP_ERRORS } from './step-up';
+import { getPref } from './prefs-db';
+import { withWalletLifecycle, selectedWallet, verifySelectedWallet } from './wallet-selection';
+import { requestStakingChange } from './telegram-controls';
 import { escapeHtml } from './telegram-notifications';
 import {
   getBalance,
@@ -25,8 +22,6 @@ import {
   newAddress,
   walletInfo,
   getStakingStatus,
-  startStaking,
-  stopStaking,
   listPools,
   listDelegations,
   nodeChainstateInfo,
@@ -55,7 +50,7 @@ export async function handleUpdate(
   // Strip optional @BotName suffix (e.g. /balance@mybot → /balance)
   const parts = text.split(/\s+/);
   const cmd   = parts[0].toLowerCase().replace(/@\S+$/, '');
-  const args  = parts.slice(1); // e.g. ['on', '123456'] for "/staking on 123456"
+  const args  = parts.slice(1);
 
   try {
     switch (cmd) {
@@ -94,9 +89,9 @@ async function cmdHelp(botToken: string, chatId: string): Promise<void> {
     '/status - Overall node &amp; wallet health',
     '/staking - Staking status and pools',
     '',
-    '<b>Write commands</b> (require your authenticator code):',
-    '/staking on <code>123456</code> - Start staking',
-    '/staking off <code>123456</code> - Stop staking',
+    '<b>Requests</b> (approve in Nexus, never send a code here):',
+    '/staking on - Request staking start',
+    '/staking off - Request staking stop',
     '/help - Show this message',
   ].join('\n'));
 }
@@ -157,7 +152,10 @@ async function cmdSync(botToken: string, chatId: string): Promise<void> {
 // ── /address ──────────────────────────────────────────────────────────────────
 
 async function cmdAddress(botToken: string, chatId: string): Promise<void> {
-  const { address } = await newAddress(0);
+  const { address } = await withWalletLifecycle(async () => {
+    await verifySelectedWallet(selectedWallet().id, walletInfo);
+    return newAddress(0);
+  });
 
   // Generate QR code PNG buffer
   let qrBuffer: Buffer | null = null;
@@ -209,75 +207,21 @@ async function cmdStatus(botToken: string, chatId: string): Promise<void> {
   ].join('\n'));
 }
 
-// ── /staking [on|off <totp>] ──────────────────────────────────────────────────
+// ── /staking [on|off] ─────────────────────────────────────────────────────────
 
 async function cmdStaking(botToken: string, chatId: string, args: string[], messageId?: number): Promise<void> {
   const subCmd = args[0]?.toLowerCase();
 
-  // ── Write: /staking on <totp> / /staking off <totp> ───────────────────────
   if (subCmd === 'on' || subCmd === 'off') {
-    const grant = telegramStakingGrant(botToken, chatId);
-    if (!grant) {
-      await sendTelegramMessage(botToken, chatId,
-        '🔒 Staking controls are disabled.\n\nEnable them in Management → Settings → Telegram notifications.');
+    if (args.length !== 1) {
+      if (messageId) await deleteTelegramMessage(botToken, chatId, messageId);
+      await sendTelegramMessage(botToken, chatId, 'Never post an authenticator code in chat. Send /staking on or /staking off without a code.');
       return;
     }
-
-    const totpCode = args[1] ?? '';
-
-    if (!totpCode) {
-      await sendTelegramMessage(botToken, chatId,
-        `🔐 Authenticator code required.\n\nUsage: <code>/staking ${subCmd} 123456</code>`);
-      return;
-    }
-
-    const secret = getStringPref('auth.totp_secret');
-    if (!secret) {
-      await sendTelegramMessage(botToken, chatId,
-        '⚠️ 2FA is not configured on this wallet. Cannot verify write commands.');
-      return;
-    }
-
-    const check = verifyAndBurnTotpCode(totpCode, secret, `telegram:${chatId}`);
-    if (!check.ok) {
-      // Best-effort delete of the attempt too - don't leave code material in
-      // chat history even when the check failed.
-      if (messageId) {
-        await deleteTelegramMessage(botToken, chatId, messageId);
-      }
-      await sendTelegramMessage(botToken, chatId,
-        `❌ ${check.reason === 'used' ? `${TOTP_ERRORS.used} Staking not changed.` : check.reason === 'locked' ? check.error : `${TOTP_ERRORS.invalid} Staking not changed.`}`);
-      return;
-    }
-
-    // Delete the command message so the (now used) code doesn't sit in the
-    // Telegram chat history.
-    if (messageId) {
-      await deleteTelegramMessage(botToken, chatId, messageId);
-    }
-
-    if (telegramStakingGrant(botToken, chatId) !== grant) return;
-    if (subCmd === 'on') {
-      try {
-        await startStaking(0);
-      } catch (err) {
-        // The code was already burned - tell the user the retry needs a fresh
-        // one instead of a bare daemon error.
-        await sendTelegramMessage(botToken, chatId,
-          `⚠️ Error: ${escapeHtml((err as Error).message)}\n\nYour authenticator code was consumed - wait up to a minute for a fresh one before retrying.`);
-        return;
-      }
-      await sendTelegramMessage(botToken, chatId, '⛏ <b>Staking started.</b>');
-    } else {
-      try {
-        await stopStaking(0);
-      } catch (err) {
-        await sendTelegramMessage(botToken, chatId,
-          `⚠️ Error: ${escapeHtml((err as Error).message)}\n\nYour authenticator code was consumed - wait up to a minute for a fresh one before retrying.`);
-        return;
-      }
-      await sendTelegramMessage(botToken, chatId, '💤 <b>Staking stopped.</b>');
-    }
+    const queued = await requestStakingChange(botToken, chatId, subCmd === 'on');
+    await sendTelegramMessage(botToken, chatId, queued
+      ? `Request to turn staking ${subCmd} expires in five minutes. Approve in Nexus → Management → Settings → Telegram. Never post a code here.`
+      : 'No request was queued. Check the open wallet and enable staking requests in Nexus → Settings → Telegram.');
     return;
   }
 
@@ -290,7 +234,7 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
 
   if (subCmd && subCmd !== 'status') {
     await sendTelegramMessage(botToken, chatId,
-      'Usage:\n/staking - show status\n/staking on <code>123456</code> - start\n/staking off <code>123456</code> - stop');
+      'Usage: /staking for status; /staking on or /staking off to request a change. Approve in Nexus.');
     return;
   }
 
@@ -330,7 +274,7 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
   }
 
   lines.push('');
-  lines.push('<i>To toggle: /staking on|off &lt;authenticator code&gt;</i>');
+  lines.push('<i>Request a change with /staking on or /staking off. Approve only in Nexus.</i>');
 
   await sendTelegramMessage(botToken, chatId, lines.join('\n'));
 }

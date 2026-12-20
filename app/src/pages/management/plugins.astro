@@ -2,10 +2,11 @@
 import ManagementLayout from '@/layouts/ManagementLayout.astro';
 import { getInstalledPlugins } from '@/lib/plugins';
 import { getPref } from '@/lib/prefs-db';
+import { readFormWithinLimit } from '@/lib/api-utils';
 
 // Plugins UI is disabled by default for safety; redirect direct URL visits to Settings.
 if (process.env.PLUGINS_UI_ENABLED !== 'true') {
-  return Astro.redirect('/management/settings', 302);
+  return Astro.redirect('/management/settings?plugins=disabled', 302);
 }
 
 type ActionResult =
@@ -18,7 +19,8 @@ let result: ActionResult = { action: 'none' };
 const str = (v: FormDataEntryValue | null) => (typeof v === 'string' ? v : '');
 
 if (Astro.request.method === 'POST') {
-  const form = await Astro.request.formData();
+  const form = await readFormWithinLimit(Astro.request, 50 * 1024 * 1024 + 64 * 1024);
+  if (!form) return new Response('Invalid or oversized plugin form.', { status: 413 });
   const actionName = (form.get('action') as string | null) ?? '';
   const pluginId   = (form.get('plugin_id') as string | null) ?? '';
 

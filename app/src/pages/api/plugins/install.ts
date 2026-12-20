@@ -3,11 +3,13 @@ import { installPlugin } from '@/lib/plugins';
 import { getClientAddress } from '@/lib/auth';
 import { verifyAndBurnTotpCode } from '@/lib/step-up';
 import { getStringPref } from '@/lib/prefs-db';
-import { json, readFormData } from '@/lib/api-utils';
+import { json, readFormWithinLimit } from '@/lib/api-utils';
+
+const MAX_SIZE = 50 * 1024 * 1024;
 
 export const POST: APIRoute = async ({ request, clientAddress }) => {
-  const formData = await readFormData(request);
-  if (!formData) return json({ ok: false, error: 'Invalid multipart form data' }, 400);
+  const formData = await readFormWithinLimit(request, MAX_SIZE + 64 * 1024);
+  if (!formData) return json({ ok: false, error: 'Invalid multipart form data or file too large (max 50 MB)' }, 400);
 
   // Step-up auth: installing a plugin hands its code full server-side
   // access (FS/network/wallet-RPC). Require a fresh TOTP code, consistent with
@@ -27,7 +29,6 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: 'Missing "plugin" file field' }, 400);
   }
 
-  const MAX_SIZE = 50 * 1024 * 1024; // 50 MB
   if (file.size > MAX_SIZE) {
     return json({ ok: false, error: 'Plugin archive too large (max 50 MB)' }, 400);
   }

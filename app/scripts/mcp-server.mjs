@@ -31,13 +31,14 @@ function prefsDbPath() {
 
 // Read one pref (JSON value) from the prefs DB. Returns null when the DB is
 // missing or the key is absent - callers fail closed.
-export function readPref(key) {
+export function readPref(key, requiredRead = false) {
   let db;
   try {
     db = new DatabaseSync(prefsDbPath(), { readOnly: true });
     const row = db.prepare('SELECT value FROM prefs WHERE key = ?').get(key);
     return row ? JSON.parse(row.value) : null;
   } catch {
+    if (requiredRead) throw new Error('Cannot read the configured spending policy.');
     return null;
   } finally {
     db?.close();
@@ -56,7 +57,30 @@ export function readPerms() {
 
 let _reqId = 0;
 
+function mlAtoms(value) {
+  if (typeof value !== 'string' || !/^\d{1,38}(?:\.\d{1,11})?$/.test(value)) {
+    throw new Error('The spending limit requires a plain ML amount with at most 11 decimal places.');
+  }
+  const [whole, fraction = ''] = value.split('.');
+  return BigInt(whole + fraction.padEnd(11, '0'));
+}
+
+function enforceSpendLimit(method, params) {
+  if (METHOD_TIERS[method] !== 'spend') return;
+  const cap = readPref('mcp.max_send_amount', true);
+  if (cap === null || cap === '') return;
+  const limit = mlAtoms(String(cap));
+  if (limit === 0n) return;
+  if (method !== 'address_send') throw new Error('This operation cannot be bounded by the ML send cap.');
+  const amount = params?.amount;
+  if (!amount || Object.keys(amount).length !== 1) throw new Error('Expected one exact send amount.');
+  const atoms = typeof amount.atoms === 'string' && /^\d{1,38}$/.test(amount.atoms)
+    ? BigInt(amount.atoms) : mlAtoms(amount.decimal);
+  if (atoms > limit) throw new Error(`Amount exceeds the per-transaction cap of ${cap} ML.`);
+}
+
 export async function rpcCall(method, params = {}) {
+  enforceSpendLimit(method, params);
   const auth = Buffer.from(`${WALLET_RPC_USERNAME}:${WALLET_RPC_PASSWORD}`).toString('base64');
   const res = await fetch(WALLET_RPC_URL, {
     method: 'POST',
@@ -252,18 +276,8 @@ registerTool(
     },
   },
   ({ account, address, amount }) =>
-    guarded(['address_send'], () => {
-      // Optional per-tx cap (Minor hardening): limits the blast radius of a
-      // hijacked AI client. Set pref "mcp.max_send_amount" (decimal ML) to enable.
-      const capNum = Number(readPref('mcp.max_send_amount'));
-      if (Number.isFinite(capNum) && capNum > 0 && Number(amount) > capNum) {
-          return {
-            content: [{ type: 'text', text: `Rejected: amount ${amount} ML exceeds the per-transaction cap of ${capNum} ML (pref mcp.max_send_amount).` }],
-            isError: true,
-          };
-      }
-      return rpcCall('address_send', { account, address, amount: { decimal: amount }, selected_utxos: [], options: {} });
-    }),
+    guarded(['address_send'], () =>
+      rpcCall('address_send', { account, address, amount: { decimal: amount }, selected_utxos: [], options: {} })),
 );
 
 // ── Escape hatch ──────────────────────────────────────────────────────────────

@@ -15,12 +15,13 @@
  */
 
 import { getPref } from './prefs-db';
+import { selectedWallet, walletNetwork, withWalletRead, WalletBusy, SelectionRequired } from './wallet-selection';
 import { sendTelegramMessage } from './telegram';
 import {
   getBalance,
   walletBestBlock,
+  walletInfo,
   nodeBestBlockHeight,
-  getStakingStatus,
   listCreatedBlocks,
   listTransactions,
   WalletRpcError,
@@ -38,12 +39,13 @@ const SYNC_BEHIND_THRESHOLD = 10;
 // ── State ──────────────────────────────────────────────────────────────────────
 
 export interface NotificationState {
+  walletKey?: string;
   initialized:          boolean;
   lastBalanceAtoms:     bigint;
   lastNodeHeight:       number;
   lastWalletHeight:     number;
-  lastCreatedBlockCount: number;
-  lastTxIds:            Set<string>;
+  lastCreatedBlockCount: number | null;
+  lastTxIds:            Set<string> | null;
   nodeOnline:           boolean;
   rpcFailures:          number;
   walletWasBehind:      boolean;
@@ -55,8 +57,8 @@ export function freshState(): NotificationState {
     lastBalanceAtoms:      0n,
     lastNodeHeight:        0,
     lastWalletHeight:      0,
-    lastCreatedBlockCount: 0,
-    lastTxIds:             new Set(),
+    lastCreatedBlockCount: null,
+    lastTxIds:             null,
     nodeOnline:            true,
     rpcFailures:           0,
     walletWasBehind:       false,
@@ -84,24 +86,32 @@ export async function pollNotifications(
   let balanceAtoms = 0n;
   let nodeHeight   = 0;
   let walletHeight = 0;
-  let createdBlockCount = 0;
-  let txIds: string[] = [];
+  let createdBlockCount: number | null;
+  let txIds: Set<string> | null;
 
   // ── Fetch current state ────────────────────────────────────────────────────
   try {
-    const [bal, walletBlock, nh, blocks, txList] = await Promise.all([
-      getBalance(0, 'Any'),
-      walletBestBlock(),
-      nodeBestBlockHeight(),
-      listCreatedBlocks(0).catch(() => [] as Awaited<ReturnType<typeof listCreatedBlocks>>),
-      listTransactions(0, 20).catch(() => [] as Awaited<ReturnType<typeof listTransactions>>),
-    ]);
+    const snapshot = await withWalletRead(async () => {
+      const id = selectedWallet().id;
+      if (!id || (await walletInfo()).wallet_id !== id) return null;
+      const values = await Promise.all([
+        getBalance(0, 'Any'),
+        walletBestBlock(),
+        nodeBestBlockHeight(),
+        listCreatedBlocks(0).catch(() => null),
+        listTransactions(0, 20).catch(() => null),
+      ]);
+      return { key: `${walletNetwork()}:${id}`, values };
+    });
+    if (!snapshot) return;
+    if (state.walletKey !== snapshot.key) Object.assign(state, freshState(), { walletKey: snapshot.key });
+    const [bal, walletBlock, nh, blocks, txList] = snapshot.values;
 
     balanceAtoms      = BigInt(bal.coins.atoms);
     nodeHeight        = nh;
     walletHeight      = walletBlock.height;
-    createdBlockCount = blocks.length;
-    txIds             = txList.map(t => t.id);
+    createdBlockCount = blocks?.length ?? null;
+    txIds             = txList ? new Set(txList.map(t => t.id)) : null;
 
     // Node is reachable - reset failure counter
     if (!state.nodeOnline && state.rpcFailures >= OFFLINE_THRESHOLD) {
@@ -111,6 +121,7 @@ export async function pollNotifications(
     state.rpcFailures = 0;
     state.nodeOnline  = true;
   } catch (err) {
+    if (err instanceof WalletBusy || err instanceof SelectionRequired) return;
     state.rpcFailures += 1;
 
     if (state.rpcFailures === OFFLINE_THRESHOLD) {
@@ -129,15 +140,16 @@ export async function pollNotifications(
     state.lastNodeHeight        = nodeHeight;
     state.lastWalletHeight      = walletHeight;
     state.lastCreatedBlockCount = createdBlockCount;
-    state.lastTxIds             = new Set(txIds);
+    state.lastTxIds             = txIds;
     state.walletWasBehind       = nodeHeight - walletHeight > SYNC_BEHIND_THRESHOLD;
     state.initialized           = true;
     return;
   }
 
   // ── Staking: new blocks created → reward earned ────────────────────────────
-  if (createdBlockCount > state.lastCreatedBlockCount && notifEnabled('staking', true)) {
-    const newBlocks = createdBlockCount - state.lastCreatedBlockCount;
+  const newBlocks = createdBlockCount !== null && state.lastCreatedBlockCount !== null
+    ? createdBlockCount - state.lastCreatedBlockCount : null;
+  if (newBlocks !== null && newBlocks > 0 && notifEnabled('staking', true)) {
     // Balance movement in the same tick can be block rewards, an incoming
     // deposit, or both - attribute honestly instead of claiming "reward".
     const balanceDiff = balanceAtoms - state.lastBalanceAtoms;
@@ -155,16 +167,15 @@ export async function pollNotifications(
   let receivedAnnouncedThisTick = false;
   if (balanceDiff > 0n) {
     // Balance increased
-    const newBlocks = createdBlockCount - state.lastCreatedBlockCount;
-    if (newBlocks === 0) {
-      // Not from staking - likely an incoming payment
+    if (!newBlocks || !notifEnabled('staking', true)) {
+      const title = newBlocks === 0 ? 'Incoming transaction' : 'Balance increased (payment or staking reward)';
       const diffDecimal = formatAtoms(balanceDiff);
       // getBalance counts confirmed coins only, so "received" fires on the
       // same tick the transaction confirms - suppress the generic confirmed
       // ping below or every deposit notifies twice.
       receivedAnnouncedThisTick = notifEnabled('received', true);
       await maybeNotify(botToken, chatId, 'received',
-        `📨 <b>Incoming transaction</b>\n\n` +
+        `📨 <b>${title}</b>\n\n` +
         `Received: <code>+${diffDecimal} ML</code>\n` +
         `New balance: <code>${formatAtoms(balanceAtoms)} ML</code>`, true);
     }
@@ -185,8 +196,9 @@ export async function pollNotifications(
   }
 
   // ── New confirmed transactions ─────────────────────────────────────────────
-  const newTxIds = txIds.filter(id => !state.lastTxIds.has(id));
-  if (newTxIds.length > 0 && state.lastTxIds.size > 0 && !receivedAnnouncedThisTick) {
+  const previous = state.lastTxIds;
+  const newTxIds = txIds && previous ? [...txIds].filter(id => !previous.has(id)) : [];
+  if (newTxIds.length > 0 && !receivedAnnouncedThisTick) {
     // Only notify if we had a previous snapshot (avoids spam on first real run);
     // skip when the incoming-payment message already covered these confirms.
     await maybeNotify(botToken, chatId, 'confirmed',
@@ -210,8 +222,8 @@ export async function pollNotifications(
   state.lastBalanceAtoms      = balanceAtoms;
   state.lastNodeHeight        = nodeHeight;
   state.lastWalletHeight      = walletHeight;
-  state.lastCreatedBlockCount = createdBlockCount;
-  state.lastTxIds             = new Set(txIds);
+  if (createdBlockCount !== null) state.lastCreatedBlockCount = createdBlockCount;
+  if (txIds !== null) state.lastTxIds = txIds;
   state.walletWasBehind       = nowBehind;
 }
 

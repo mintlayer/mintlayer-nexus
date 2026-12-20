@@ -11,7 +11,9 @@ Plugins extend the wallet UI without being part of the main distribution. Each p
 cd examples/mlusdt-price
 bash pack.sh          # creates examples/mlusdt-price.tgz
 
-# 2. Open the GUI → Management → Plugins → Install
+# 2. Plugin management is off by default. Set PLUGINS_UI_ENABLED=true in the
+#    web GUI environment (for Compose, in .env and recreate web-gui).
+# 3. Open the GUI → Management → Plugins → Install
 # 3. Upload mlusdt-price.tgz
 # 4. Click Enable → "ML Price" appears in the nav
 ```
@@ -155,7 +157,8 @@ export async function handler(request, context) {
 
 ```typescript
 interface PluginContext {
-  // Call any wallet-rpc-daemon method server-side (no allowlist restriction)
+  // Check all required methods before starting a multi-step operation.
+  supportsWalletRpc(method: string): boolean;
   walletRpc(method: string, params?: Record<string, unknown>): Promise<unknown>;
 
   // Per-plugin key/value storage (backed by the shared SQLite prefs DB)
@@ -173,7 +176,7 @@ interface PluginContext {
 
 ### `context.walletRpc(method, params)`
 
-Calls the wallet-rpc-daemon directly. See `~/projects/mintlayer/mintlayer-core/wallet/wallet-rpc-daemon/docs/RPC.md` for the full method list.
+Calls an allowed wallet method. The host checks `app/src/lib/rpc-allowlist.ts` on each call. Hide unsupported controls before making any calls, including ones that allocate an address.
 
 ```javascript
 // Check balance
@@ -183,14 +186,9 @@ const balance = await context.walletRpc('account_balance', {
   with_locked: 'Any',
 });
 
-// Send coins
-await context.walletRpc('address_send', {
-  account: 0,
-  address: 'tmt1...',
-  amount: { decimal: '1.5' },
-  selected_utxos: [],
-  options: {},
-});
+if (context.supportsWalletRpc('account_utxos')) {
+  const outputs = await context.walletRpc('account_utxos', { account: 0 });
+}
 ```
 
 ### `context.getPref / setPref`
@@ -230,7 +228,7 @@ Files placed in the `public/` directory of your archive are served at `/plugins/
 
 ## Auto-refresh pattern
 
-A plugin page can call its own JSON sub-route to update data without a full page reload:
+The bundled examples use a `MessageChannel` relay for named routes. Sandboxed pages cannot use authenticated `fetch` directly. The following direct request pattern applies only to a same-origin host page:
 
 ```javascript
 // In the HTML returned by the handler:
@@ -293,6 +291,7 @@ The host app uses **Tailwind CSS** with a dark theme. These classes are reliably
 
 | Directory | Description |
 |---|---|
+| [`examples/tools/`](examples/tools/) | Lists spendable ML outputs. Signing and composition controls are unavailable under the current host permissions. |
 | [`examples/mlusdt-price/`](examples/mlusdt-price/) | Displays the current ML/USDT spot price from Bitget with auto-refresh. |
 
 ---
@@ -300,6 +299,6 @@ The host app uses **Tailwind CSS** with a dark theme. These classes are reliably
 ## Security notes
 
 - Plugins execute with full Node.js access (filesystem, network, child processes).
-- Plugin code can call any wallet RPC method, not just the browser-safe allowlist.
-- There is no sandboxing - treat a plugin the same as any server-side dependency.
+- `context.walletRpc` enforces the host allowlist. It does not isolate server-side code.
+- The browser iframe is sandboxed. Treat the server handler like any other server-side dependency.
 - The plugin `id` is validated against a strict regex and used as a directory name; path traversal is not possible.
