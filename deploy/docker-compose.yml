@@ -92,6 +92,7 @@ services:
     ports:
       - "${WEB_GUI_BIND:-127.0.0.1}:${WEB_GUI_PORT:-4321}:4321"  # loopback by default; opt in via WEB_GUI_BIND
     environment:
+      PLUGINS_UI_ENABLED: "${PLUGINS_UI_ENABLED:-false}"
       WALLET_RPC_URL: "http://wallet-rpc-daemon:3034"
       WALLET_RPC_USERNAME: "${WALLET_RPC_USERNAME}"
       WALLET_RPC_PASSWORD: "${WALLET_RPC_PASSWORD}"

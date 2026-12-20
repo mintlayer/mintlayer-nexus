@@ -55,12 +55,20 @@
       if (architecture === 'x64') return 'macos-x64';
       return '';
     }
-    if (platform === 'linux') return (samePlatform && detected.distro) || 'portable';
+    if (platform === 'linux') {
+      if (architecture === 'arm64') {
+        return `arm64-${['deb', 'rpm'].includes(detected.distro) ? detected.distro : 'portable'}`;
+      }
+      return architecture === 'x64' ? detected.distro || 'portable' : '';
+    }
     return '';
   }
 
-  function heroCtaFor(platform, detected) {
+  function heroCtaFor(platform, detected, approvedWindows) {
     const rec = recommendedPackage(platform, detected);
+    if (!rec && (platform === 'linux' || platform === 'macos')) {
+      return { href: `#panel-${platform}`, label: 'Choose your download', sub: 'Select the package for your processor' };
+    }
     if (platform === 'macos') {
       if (rec === 'macos-x64') {
         return {
@@ -82,10 +90,11 @@
         appimage: { file: `Mintlayer-Nexus-Desktop-${RELEASE_VER}-linux-x64.AppImage`, sub: `v${RELEASE_VER} · Universal Linux Desktop (.AppImage)` },
         portable: { file: `Mintlayer-Nexus-Desktop-${RELEASE_VER}-linux-x64-portable.tar.gz`, sub: `v${RELEASE_VER} · Linux Desktop (.tar.gz)` },
       };
-      const pick = map[rec] || map.appimage;
+      const arm = rec.startsWith('arm64-');
+      const pick = map[arm ? rec.slice(6) : rec];
       return {
-        href: `${RELEASE_BASE}/${pick.file}`,
-        label: 'Download for Linux Desktop',
+        href: `${RELEASE_BASE}/${arm ? pick.file.replace('linux-x64', 'linux-arm64') : pick.file}`,
+        label: arm ? 'Download for Linux Desktop (ARM64)' : 'Download for Linux Desktop',
         sub: pick.sub,
       };
     }
@@ -96,10 +105,13 @@
         sub: `v${RELEASE_VER} · One-line Docker Compose setup`,
       };
     }
+    if (!approvedWindows || rec !== 'windows-exe') {
+      return { href: '#panel-windows', label: 'Windows downloads', sub: approvedWindows ? 'Check system requirements' : 'No verified installer available' };
+    }
     return {
-      href: `${RELEASE_BASE}/Mintlayer-Nexus-${RELEASE_VER}-windows-x64-setup.exe`,
+      href: approvedWindows.href,
       label: 'Download for Windows x64',
-      sub: `v${RELEASE_VER} · Native Desktop Installer (.exe)`,
+      sub: `${approvedWindows.tag} · Native Desktop Installer (.exe)`,
     };
   }
 
@@ -116,6 +128,9 @@
   const heroBtn = document.getElementById('hero-primary-cta');
   const heroLabel = document.getElementById('hero-cta-label');
   const heroSub = document.getElementById('hero-cta-sub');
+  const checksums = document.getElementById('hero-checksums');
+  const win = document.querySelector('#panel-windows [data-package="windows-exe"][data-approved-tag]');
+  const approvedWindows = win && { href: win.href, tag: win.dataset.approvedTag };
   const names = {
     windows: 'Windows Desktop',
     macos: 'macOS Desktop',
@@ -143,7 +158,12 @@
       card.classList.toggle('recommended-package', suggested);
     }
 
-    const cta = heroCtaFor(selected, detected);
+    const cta = heroCtaFor(selected, detected, approvedWindows);
+    if (checksums) {
+      const manifest = document.querySelector(`#panel-${selected} .checksum-link`);
+      checksums.hidden = !manifest;
+      checksums.href = manifest?.href || '#installation';
+    }
     if (heroBtn && heroLabel && heroSub) {
       heroBtn.href = cta.href;
       heroLabel.textContent = cta.label;
@@ -152,9 +172,13 @@
 
     const architecture = selected === detected.platform ? detected.architecture : '';
     if (status) {
-      if (selected === 'windows' && !recommendation) {
+      if (selected === 'windows' && !approvedWindows) {
+        status.textContent = 'Windows downloads are unavailable pending verification.';
+      } else if (selected === 'windows' && !recommendation) {
         status.textContent = 'Windows ARM and 32-bit PCs are not verified. Showing x64 Windows desktop packages.';
-      } else if (selected === 'linux' && detected.platform === 'linux' && !recommendation) {
+      } else if (selected === 'windows') {
+        status.textContent = `Showing verified Windows downloads for ${approvedWindows.tag}.`;
+      } else if (selected === 'linux' && architecture && !recommendation) {
         status.textContent = '32-bit Linux is unsupported. Run Mintlayer Nexus on an x86_64 or ARM64 host.';
       } else if (selected === 'macos' && architecture) {
         const chip = architecture === 'arm64' ? 'Apple Silicon' : 'Intel';

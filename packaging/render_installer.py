@@ -97,7 +97,12 @@ def with_public_bitcoin_wallet(text, version):
     private = f'{REGISTRY}/bdk-wallet:latest'
     if text.count(private) != 1:
         raise ValueError('Expected one Bitcoin wallet image default')
+    gui = '${ML_WEB_GUI_IMAGE:-mintlayer/web-gui:latest}'
+    pinned_gui = '${ML_WEB_GUI_IMAGE:-mintlayer/web-gui:' + version + '}'
+    if text.count(gui) + text.count(pinned_gui) != 1:
+        raise ValueError('Expected one matching GUI image default for the Bitcoin release')
     return (text.replace(private, f'mintlayer/bdk-wallet:{version}')
+            .replace(gui, pinned_gui)
             .replace('BITCOIN_SETUP_AVAILABLE=no #', 'BITCOIN_SETUP_AVAILABLE=yes #')
             .replace('$BitcoinSetupAvailable = $false #', '$BitcoinSetupAvailable = $true #'))
 
@@ -119,6 +124,8 @@ def write_installers(directory, *, without_kubo=False, kubo_preview_tag=None, ku
         text = text.replace("KUBO_PREVIEW_TAG=''\nKUBO_PREVIEW_IMAGES=''",
                             f"KUBO_PREVIEW_TAG='{kubo_preview_tag}'\nKUBO_PREVIEW_IMAGES='{defaults}'")
     if bitcoin_tag is not None:
+        if kubo_preview_tag and kubo_preview_tag[1:] != bitcoin_tag:
+            raise ValueError('Bitcoin and Kubo preview must use the same release')
         text = with_public_bitcoin_wallet(text, bitcoin_tag)
     directory.mkdir(parents=True, exist_ok=True)
     for name in ('linux.sh', 'mac.sh'):

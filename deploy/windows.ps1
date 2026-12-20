@@ -692,6 +692,7 @@ services:
       - "./mintlayer-data/uploads:/app/uploads"
       # Server-side preferences (SQLite) - persists across browsers and restarts
       - "./mintlayer-data/prefs:/app/prefs"
+      - "bitcoin-signing:/run/nexus-signing:ro"
     ports:
       - "127.0.0.1:4321:4321"
     environment:
@@ -714,7 +715,7 @@ services:
       INDEXER_ENABLED: "${INDEXER_ENABLED:-false}"
       BITCOIN_ENABLED: "${BITCOIN_ENABLED:-false}"
       BITCOIN_NETWORK: "${BITCOIN_NETWORK:-}"
-      BITCOIN_WALLET_URL: "http://bdk-wallet:8080"
+      BITCOIN_WALLET_SOCKET: "/run/nexus-signing/wallet.sock"
       BITCOIN_WALLET_USERNAME: "${BITCOIN_WALLET_HTTP_USERNAME:-}"
       BITCOIN_WALLET_PASSWORD: "${BITCOIN_WALLET_HTTP_PASSWORD:-}"
       BITCOIN_EXPLORER_URL: "${BITCOIN_EXPLORER_URL:-}"
@@ -873,6 +874,9 @@ services:
       - "-rpcallowip=0.0.0.0/0"
       - "-rpcuser=${BITCOIN_RPC_USERNAME}"
       - "-rpcpassword=${BITCOIN_RPC_PASSWORD}"
+      - "-rpcauth=nexus_explorer:${BTC_EXPLORER_SALT:-disabled}$$${BTC_EXPLORER_HASH:-disabled}"
+      - "-rpcwhitelistdefault=0"
+      - "-rpcwhitelist=nexus_explorer:getblockchaininfo,getnetworkinfo,getblockcount,getbestblockhash,getblockhash,getblock,getblockheader,getblockstats,getchaintips,getdifficulty,getmempoolinfo,getrawmempool,getmempoolentry,getrawtransaction,gettxout,gettxoutsetinfo,getchaintxstats,getnetworkhashps,getmininginfo,getpeerinfo,getnettotals,getindexinfo,estimatesmartfee,decoderawtransaction,validateaddress,uptime,help"
       - "-txindex=${BITCOIN_TXINDEX:-1}"
       - "-prune=${BITCOIN_PRUNE:-0}"
       - "-fallbackfee=0.0002"
@@ -885,8 +889,8 @@ services:
     depends_on:
       - bitcoind
     environment:
-      BTCEXP_BITCOIND_USER: "${BITCOIN_RPC_USERNAME}"
-      BTCEXP_BITCOIND_PASSWORD: "${BITCOIN_RPC_PASSWORD}"
+      BTCEXP_BITCOIND_USER: "nexus_explorer"
+      BTCEXP_BITCOIND_PASSWORD: "${BTC_EXPLORER_PASSWORD:-}"
       BTCEXP_BITCOIND_HOST: "bitcoind"
       BTCEXP_BITCOIND_PORT: "8332"
       BTCEXP_HOST: "0.0.0.0"
@@ -905,7 +909,9 @@ services:
       - bitcoind
     volumes:
       - "./bitcoin-wallet-data:/data"
+      - "bitcoin-signing:/run/nexus-signing"
     environment:
+      BITCOIN_WALLET_SOCKET: "/run/nexus-signing/wallet.sock"
       BITCOIN_NETWORK: "${BITCOIN_NETWORK:-mainnet}"
       BITCOIN_RPC_URL: "http://bitcoind:8332"
       BITCOIN_RPC_USERNAME: "${BITCOIN_RPC_USERNAME}"
@@ -992,6 +998,7 @@ volumes:
   postgres-data:
   caddy-data:
   caddy-config:
+  bitcoin-signing:
   bitcoin-chain:
   # BEGIN installer:tailscale-state
   tailscale-state:
@@ -1973,6 +1980,12 @@ Divider-ML
 # ─────────────────────────────────────────────────────────────────────────────
 # Write .env
 # ─────────────────────────────────────────────────────────────────────────────
+$ExplorerPassword = New-RandomPassword
+$ExplorerSalt = (New-SessionSecret).Substring(0, 32)
+$ExplorerHmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::ASCII.GetBytes($ExplorerSalt))
+try {
+    $ExplorerHash = [BitConverter]::ToString($ExplorerHmac.ComputeHash([Text.Encoding]::ASCII.GetBytes($ExplorerPassword))).Replace('-', '').ToLowerInvariant()
+} finally { $ExplorerHmac.Dispose() }
 $BitcoinWalletSeedKey = New-SessionSecret
 $MlUserId  = 1000; $MlGroupId = 1000
 if ($script:NonInteractive) {
@@ -2067,6 +2080,9 @@ BITCOIN_NETWORK=$Network
 BITCOIN_CORE_CHAIN=$(if ($Network -eq 'mainnet') { 'main' } else { 'test' })
 BITCOIN_RPC_USERNAME=bitcoin_user
 BITCOIN_RPC_PASSWORD=$($Bitcoin.RpcPassword)
+BTC_EXPLORER_PASSWORD=$ExplorerPassword
+BTC_EXPLORER_SALT=$ExplorerSalt
+BTC_EXPLORER_HASH=$ExplorerHash
 BITCOIN_WALLET_HTTP_USERNAME=nexus_wallet
 BITCOIN_WALLET_HTTP_PASSWORD=$($Bitcoin.WalletPassword)
 BITCOIN_WALLET_SEED_KEY=$BitcoinWalletSeedKey

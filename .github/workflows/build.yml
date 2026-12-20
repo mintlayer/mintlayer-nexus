@@ -103,6 +103,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write  # needed to create GitHub Releases
+      packages: read
+      id-token: write
+      attestations: write
 
     steps:
       - uses: actions/checkout@v7
@@ -176,6 +179,13 @@ jobs:
           path: desktop-packages
           merge-multiple: true
 
+      - name: Authenticate to read the tagged multi-platform manifests
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Assemble unified release assets and canonical SHA256SUMS
         run: |
           set -euo pipefail
@@ -196,6 +206,16 @@ jobs:
             done
           )
           cp -v mintlayer-gui.tar.gz release-assets/
+          for image in node-daemon wallet-rpc-daemon web-gui bdk-wallet btc-explorer api-blockchain-scanner-daemon api-web-server; do
+            ref="ghcr.io/mintlayer/web-gui/$image:$GITHUB_REF_NAME"
+            digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+            printf '%s@%s\n' "$ref" "$digest" >> release-assets/nexus-images.txt
+          done
+          ref="bitcoin/bitcoin:$(node -p "require('./versions.json').bitcoinCore")"
+          digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          printf '%s@%s\n' "$ref" "$digest" >> release-assets/nexus-images.txt
           for f in native-packages/*; do
             [[ "$(basename "$f")" == "SHA256SUMS" ]] && continue
             cp -v "$f" release-assets/
@@ -216,6 +236,14 @@ jobs:
             sha256sum -- "${all_files[@]}" > SHA256SUMS
             cat SHA256SUMS
           )
+
+      - name: Attest the versioned installer bundle and release checksums
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: |
+            release-assets/mintlayer-gui.tar.gz
+            release-assets/nexus-images.txt
+            release-assets/SHA256SUMS
 
       - name: Stage a draft prerelease for native verification
         if: contains(github.ref_name, '-')

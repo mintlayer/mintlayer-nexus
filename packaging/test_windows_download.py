@@ -40,12 +40,15 @@ class WindowsDownloadTests(unittest.TestCase):
         render(self.page, '', download=self.fetch)
         self.assertEqual(self.page.read_text(), self.original)
         self.assertEqual(self.requests, [])
+        self.assertNotIn('windows-x64-setup.exe', self.page.read_text())
+        self.assertNotIn('windows-x64-portable.zip', self.page.read_text())
 
     def test_verified_exe_is_a_direct_download_with_same_release_portable_zip_and_checksums(self):
         render(self.page, self.config, download=self.fetch)
         page = self.page.read_text()
         base = f'/releases/download/{self.tag}'
         self.assertIn(f'{base}/{self.exe_name}', page)
+        self.assertIn(f'data-approved-tag="{self.tag}"', page)
         self.assertIn(f'{base}/{self.zip_name}', page)
         self.assertIn(f'{base}/SHA256SUMS', page)
         self.assertIn('Get-FileHash', page)
@@ -57,6 +60,8 @@ class WindowsDownloadTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             render(self.page, self.config, download=self.fetch)
         self.assertEqual(self.page.read_text(), self.original)
+        self.assertNotIn('windows-x64-setup.exe', self.page.read_text())
+        self.assertNotIn('windows-x64-portable.zip', self.page.read_text())
 
     def test_missing_or_ambiguous_manifest_entry_fails_closed(self):
         manifest = self.files['SHA256SUMS']
