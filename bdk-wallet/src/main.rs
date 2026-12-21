@@ -7,13 +7,13 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use bdk::bitcoin::{bip32::ExtendedPrivKey, Address, Network};
 use bdk::blockchain::rpc::{Auth, RpcBlockchain, RpcConfig, RpcSyncParams};
 use bdk::blockchain::{Blockchain, ConfigurableBlockchain};
 use bdk::database::any::SqliteDbConfiguration;
 use bdk::database::{AnyDatabase, AnyDatabaseConfig, ConfigurableDatabase, Database};
 use bdk::wallet::AddressIndex;
 use bdk::{FeeRate, SignOptions, SyncOptions, TransactionDetails, Wallet};
-use bdk::bitcoin::{bip32::ExtendedPrivKey, Address, Network};
 use bip39::{Language, Mnemonic};
 use serde::Deserialize;
 use serde_json::json;
@@ -50,7 +50,10 @@ impl Config {
         // Whitelist exactly the four Bitcoin networks: a typo ("Testnet",
         // "test-net") must not silently become a MAINNET wallet that derives
         // mainnet keys and can spend real coins.
-        let network = match std::env::var("BITCOIN_NETWORK").unwrap_or_default().as_str() {
+        let network = match std::env::var("BITCOIN_NETWORK")
+            .unwrap_or_default()
+            .as_str()
+        {
             "" | "mainnet" => Network::Bitcoin,
             "testnet" => Network::Testnet,
             "regtest" => Network::Regtest,
@@ -193,7 +196,10 @@ async fn load_persisted_wallet(state: &Arc<AppState>) -> Result<bool> {
     };
     let network = network_name(state.config.network);
     if seed.network != network {
-        bail!("Bitcoin wallet belongs to '{}'; restore that network instead of '{network}'", seed.network);
+        bail!(
+            "Bitcoin wallet belongs to '{}'; restore that network instead of '{network}'",
+            seed.network
+        );
     }
     open_wallet(state, &seed.mnemonic, seed.created_at).await?;
     if legacy {
@@ -202,7 +208,9 @@ async fn load_persisted_wallet(state: &Arc<AppState>) -> Result<bool> {
                 Ok(()) => info!("Bitcoin wallet seed storage upgraded"),
                 Err(e) => warn!("Bitcoin wallet seed upgrade could not be confirmed: {e:#}"),
             },
-            None => warn!("Set BITCOIN_WALLET_SEED_KEY and restart to upgrade Bitcoin seed storage"),
+            None => {
+                warn!("Set BITCOIN_WALLET_SEED_KEY and restart to upgrade Bitcoin seed storage")
+            }
         }
     }
     Ok(true)
@@ -227,7 +235,11 @@ fn build_wallet(config: &Config, mnemonic: &str) -> Result<BdkWallet> {
     let xprv = ExtendedPrivKey::new_master(config.network, &seed)?;
 
     // BIP84: account 0, coin type 0' on mainnet / 1' on test networks
-    let coin = if config.network == Network::Bitcoin { "0" } else { "1" };
+    let coin = if config.network == Network::Bitcoin {
+        "0"
+    } else {
+        "1"
+    };
     let external = format!("wpkh({xprv}/84'/{coin}'/0'/0/*)");
     let internal = format!("wpkh({xprv}/84'/{coin}'/0'/1/*)");
 
@@ -315,7 +327,10 @@ async fn post_rpc(
             bail!("bitcoind RPC error: {err}");
         }
     }
-    Ok(body.get("result").cloned().unwrap_or(serde_json::Value::Null))
+    Ok(body
+        .get("result")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null))
 }
 
 // ── BTC decimal parsing (string -> sats, no floats) ────────────────────────────
@@ -432,7 +447,10 @@ fn balance_json(b: &bdk::Balance) -> serde_json::Value {
 fn classify_send_error(msg: &str) -> Option<(axum::http::StatusCode, String)> {
     let lower = msg.to_lowercase();
     if lower.contains("insufficient") || lower.contains("not enough") {
-        Some((axum::http::StatusCode::BAD_REQUEST, "insufficient funds".into()))
+        Some((
+            axum::http::StatusCode::BAD_REQUEST,
+            "insufficient funds".into(),
+        ))
     } else if lower.contains("dust") {
         // bdk: "Output below the dust limit: N" - a user-fixable amount
         // problem, not an internal error.
@@ -441,9 +459,15 @@ fn classify_send_error(msg: &str) -> Option<(axum::http::StatusCode, String)> {
             "amount is below the dust limit - send a larger amount".into(),
         ))
     } else if lower.contains("signing failed") || lower.contains("could not finalize") {
-        Some((axum::http::StatusCode::BAD_REQUEST, "transaction signing failed".into()))
+        Some((
+            axum::http::StatusCode::BAD_REQUEST,
+            "transaction signing failed".into(),
+        ))
     } else if lower.contains("wallet not created yet") {
-        Some((axum::http::StatusCode::CONFLICT, "wallet not created yet - POST /wallet first".into()))
+        Some((
+            axum::http::StatusCode::CONFLICT,
+            "wallet not created yet - POST /wallet first".into(),
+        ))
     } else if lower.contains("unreachable")
         || lower.contains("connection refused")
         || lower.contains("connection closed")
@@ -465,9 +489,15 @@ fn classify_send_error(msg: &str) -> Option<(axum::http::StatusCode, String)> {
             "bitcoin node is unreachable - start the bitcoin stack and retry".into(),
         ))
     } else if lower.contains("broadcast") || lower.contains("bitcoind rpc error") {
-        Some((axum::http::StatusCode::BAD_GATEWAY, "bitcoin node refused the transaction".into()))
+        Some((
+            axum::http::StatusCode::BAD_GATEWAY,
+            "bitcoin node refused the transaction".into(),
+        ))
     } else if lower.contains("fee rate") || lower.contains("feerate") {
-        Some((axum::http::StatusCode::BAD_REQUEST, "invalid fee rate".into()))
+        Some((
+            axum::http::StatusCode::BAD_REQUEST,
+            "invalid fee rate".into(),
+        ))
     } else {
         None
     }
@@ -488,7 +518,8 @@ fn internal_error(e: anyhow::Error) -> Response {
 // ── Handlers ───────────────────────────────────────────────────────────────────
 
 /// Load the wallet in a blocking task and store it in the shared state.
-async fn open_wallet(state: &Arc<AppState>, mnemonic: &str, created_at: u64) -> Result<()> {    let config = Arc::clone(&state.config);
+async fn open_wallet(state: &Arc<AppState>, mnemonic: &str, created_at: u64) -> Result<()> {
+    let config = Arc::clone(&state.config);
     let mnemonic = mnemonic.to_string();
     let loaded = spawn_blocking(move || {
         let wallet = build_wallet(&config, &mnemonic)?;
@@ -510,10 +541,16 @@ async fn open_wallet(state: &Arc<AppState>, mnemonic: &str, created_at: u64) -> 
     .await
     .map_err(|e| anyhow!("join error: {e}"))??;
     let (wallet, db_sync_time) = loaded;
-    *state.sync_start_time.lock().unwrap_or_else(|p| p.into_inner()) = created_at;
+    *state
+        .sync_start_time
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = created_at;
     // A different wallet invalidates the previous one's sync-time knowledge;
     // a persisted bdk sync record supersedes it (see above).
-    *state.last_sync_time.lock().unwrap_or_else(|p| p.into_inner()) = db_sync_time;
+    *state
+        .last_sync_time
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = db_sync_time;
     *state.wallet.lock().await = Some(wallet);
     Ok(())
 }
@@ -536,10 +573,13 @@ async fn create_wallet(
     Json(req): Json<CreateWalletReq>,
 ) -> Response {
     match state.seed_path().try_exists() {
-        Ok(true) => return (
-            axum::http::StatusCode::CONFLICT,
-            Json(json!({ "ok": false, "error": "wallet already exists" })),
-        ).into_response(),
+        Ok(true) => {
+            return (
+                axum::http::StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "error": "wallet already exists" })),
+            )
+                .into_response()
+        }
         Ok(false) => (),
         Err(e) => return internal_error(anyhow!(e).context("checking existing seed file")),
     }
@@ -560,7 +600,11 @@ async fn create_wallet(
 
     let mnemonic = match req.seed {
         Some(ref s) => {
-            let normalized = s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            let normalized = s
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
             if let Err(e) = Mnemonic::parse_in(Language::English, &normalized) {
                 return (
                     axum::http::StatusCode::BAD_REQUEST,
@@ -591,7 +635,11 @@ async fn create_wallet(
     if created_at == 0 {
         match node_rpc(&state, "getblockchaininfo", json!([])).await {
             Ok(info) => {
-                if info.get("pruned").and_then(|b| b.as_bool()).unwrap_or(false) {
+                if info
+                    .get("pruned")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false)
+                {
                     return (
                         axum::http::StatusCode::CONFLICT,
                         Json(json!({
@@ -723,8 +771,14 @@ fn spawn_sync(state: &Arc<AppState>) -> bool {
         // narrowed horizons that still fall inside the pruned range).
         let mut refused = false;
         if let Ok(info) = node_rpc(&st, "getblockchaininfo", json!([])).await {
-            let pruned = info.get("pruned").and_then(|b| b.as_bool()).unwrap_or(false);
-            let prune_height = info.get("pruneheight").and_then(|b| b.as_u64()).unwrap_or(0);
+            let pruned = info
+                .get("pruned")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false);
+            let prune_height = info
+                .get("pruneheight")
+                .and_then(|b| b.as_u64())
+                .unwrap_or(0);
             if pruned {
                 // bitcoind's pruneheight is a BLOCK HEIGHT while the horizon
                 // is a unix timestamp - comparing them directly is always
@@ -866,8 +920,12 @@ fn chain_node_json(chain: Option<&serde_json::Value>) -> serde_json::Value {
             true,
             info.get("blocks").and_then(|b| b.as_u64()).unwrap_or(0),
             info.get("headers").and_then(|b| b.as_u64()).unwrap_or(0),
-            info.get("initialblockdownload").and_then(|b| b.as_bool()).unwrap_or(false),
-            info.get("pruned").and_then(|b| b.as_bool()).unwrap_or(false),
+            info.get("initialblockdownload")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
+            info.get("pruned")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
             info.get("pruneheight").and_then(|b| b.as_u64()),
             info.get("txindex").and_then(|b| b.as_bool()),
         ),
@@ -900,7 +958,8 @@ async fn balance(State(state): State<Arc<AppState>>) -> Response {
         Ok(b) => {
             let mut body = balance_json(&b);
             body["ok"] = json!(true);
-            body["total"] = json!((b.confirmed + b.trusted_pending + b.untrusted_pending).to_string());
+            body["total"] =
+                json!((b.confirmed + b.trusted_pending + b.untrusted_pending).to_string());
             Json(body).into_response()
         }
         Err(e) => internal_error(e.into()),
@@ -917,7 +976,9 @@ async fn new_address(State(state): State<Arc<AppState>>) -> Response {
     };
     match wallet.as_mut() {
         Some(w) => match w.get_address(AddressIndex::New) {
-            Ok(info) => Json(json!({ "ok": true, "address": info.address.to_string() })).into_response(),
+            Ok(info) => {
+                Json(json!({ "ok": true, "address": info.address.to_string() })).into_response()
+            }
             Err(e) => internal_error(e.into()),
         },
         None => wallet_not_created(),
@@ -931,7 +992,9 @@ async fn current_address(State(state): State<Arc<AppState>>) -> Response {
     };
     match wallet.as_mut() {
         Some(w) => match w.get_address(AddressIndex::LastUnused) {
-            Ok(info) => Json(json!({ "ok": true, "address": info.address.to_string() })).into_response(),
+            Ok(info) => {
+                Json(json!({ "ok": true, "address": info.address.to_string() })).into_response()
+            }
             Err(e) => internal_error(e.into()),
         },
         None => wallet_not_created(),
@@ -955,10 +1018,18 @@ async fn txs(
         return wallet_not_created();
     };
     let limit = q.limit.unwrap_or(50).min(500);
-    let tx_list = w.list_transactions(false).unwrap_or_default();
+    let tx_list = match w.list_transactions(false) {
+        Ok(list) => list,
+        Err(err) => return internal_error(err.into()),
+    };
     let mut list: Vec<&TransactionDetails> = tx_list.iter().collect();
     list.sort_by_key(|t| {
-        std::cmp::Reverse(t.confirmation_time.as_ref().map(|c| c.height).unwrap_or(u32::MAX))
+        std::cmp::Reverse(
+            t.confirmation_time
+                .as_ref()
+                .map(|c| c.height)
+                .unwrap_or(u32::MAX),
+        )
     });
     let txs: Vec<serde_json::Value> = list
         .into_iter()
@@ -1029,7 +1100,11 @@ async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> R
     }
 
     let st = Arc::clone(&state);
-    let res = spawn_blocking(move || -> Result<String> {
+    enum Broadcast {
+        Accepted(String),
+        Unknown(String),
+    }
+    let res = spawn_blocking(move || -> Result<Broadcast> {
         let start_time = *st.sync_start_time.lock().unwrap_or_else(|p| p.into_inner());
         let chain = RpcBlockchain::from_config(&st.config.rpc_config(start_time))?;
         // Never park behind a scan: a request that parks here outlives the
@@ -1056,13 +1131,25 @@ async fn send(State(state): State<Arc<AppState>>, Json(req): Json<SendReq>) -> R
         }
         let tx = psbt.extract_tx();
         let txid = tx.txid().to_string();
-        chain.broadcast(&tx)?;
-        Ok(txid)
+        // A transport failure can arrive after Core accepted the transaction.
+        // Return the locally computed ID without exposing the raw RPC error.
+        if chain.broadcast(&tx).is_err() {
+            return Ok(Broadcast::Unknown(txid));
+        }
+        Ok(Broadcast::Accepted(txid))
     })
     .await;
 
     match res {
-        Ok(Ok(txid)) => {
+        Ok(Ok(Broadcast::Unknown(txid))) => {
+            spawn_sync(&state);
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "outcome_unknown": true, "txid": txid,
+                    "error": "Broadcast status unknown. Check the transaction before sending again." })),
+            ).into_response()
+        }
+        Ok(Ok(Broadcast::Accepted(txid))) => {
             // Mark the spent outputs in the background: doing the catch-up
             // inline after broadcast can exceed the client timeout and make
             // an already-broadcast transaction look failed. The UI refreshes
@@ -1119,12 +1206,46 @@ fn sync_busy_response() -> Response {
 
 // ── Main ───────────────────────────────────────────────────────────────────────
 
+#[cfg(unix)]
+async fn serve_socket(app: Router, path: PathBuf) -> Result<()> {
+    use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use tokio::net::{UnixListener, UnixStream};
+
+    if let Ok(meta) = path.symlink_metadata() {
+        anyhow::ensure!(
+            meta.file_type().is_socket(),
+            "unexpected signing socket path"
+        );
+        match UnixStream::connect(&path).await {
+            Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
+                fs::remove_file(&path)?
+            }
+            _ => bail!("signing socket already in use or unavailable"),
+        }
+    }
+    let listener = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    info!("listening on private signing socket");
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let service = TowerToHyperService::new(app.clone());
+        tokio::spawn(async move {
+            if let Err(err) = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await
+            {
+                warn!("signing connection closed: {err}");
+            }
+        });
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
@@ -1178,10 +1299,17 @@ async fn main() -> Result<()> {
         .route("/send", post(send))
         .route("/fee-estimate", get(fee_estimate))
         .route("/health", get(health))
-        .layer(middleware::from_fn_with_state(Arc::clone(&state), auth_middleware))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            auth_middleware,
+        ))
         .with_state(state);
 
-    let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
+    #[cfg(unix)]
+    if let Some(path) = std::env::var_os("BITCOIN_WALLET_SOCKET") {
+        return serve_socket(app, PathBuf::from(path)).await;
+    }
+    let addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     info!("listening on {addr}");
     axum::serve(listener, app).await?;
@@ -1225,7 +1353,10 @@ mod tests {
 
     #[test]
     fn rejects_overflow() {
-        assert!(parse_btc_to_sats("99999999999").is_err() || parse_btc_to_sats("184467440737.09551616").is_err());
+        assert!(
+            parse_btc_to_sats("99999999999").is_err()
+                || parse_btc_to_sats("184467440737.09551616").is_err()
+        );
         assert!(parse_btc_to_sats("18446744073709551616").is_err());
     }
 
@@ -1243,7 +1374,10 @@ mod tests {
         let (s, m) = classify_send_error("InsufficientFunds { needed: .. }").unwrap();
         assert_eq!(s, axum::http::StatusCode::BAD_REQUEST);
         assert_eq!(m, "insufficient funds");
-        assert_eq!(classify_send_error("NoSpaceLeft { path: \"/data/wallet.sqlite\" }"), None);
+        assert_eq!(
+            classify_send_error("NoSpaceLeft { path: \"/data/wallet.sqlite\" }"),
+            None
+        );
     }
 }
 
@@ -1295,13 +1429,21 @@ mod prune_guard_tests {
 
     #[test]
     fn refuses_full_history_restores() {
-        assert!(!horizon_safe_on_pruned(0, Some(1_799_900_000), 1_800_000_000));
+        assert!(!horizon_safe_on_pruned(
+            0,
+            Some(1_799_900_000),
+            1_800_000_000
+        ));
     }
 
     #[test]
     fn accepts_wallets_created_now() {
         // created_at within the 24h slack of the prune-window start
-        assert!(horizon_safe_on_pruned(1_799_950_000, Some(1_799_900_000), 1_800_000_000));
+        assert!(horizon_safe_on_pruned(
+            1_799_950_000,
+            Some(1_799_900_000),
+            1_800_000_000
+        ));
         // and when the stats RPC is unavailable the cutoff is "now"
         assert!(horizon_safe_on_pruned(1_799_990_000, None, 1_800_000_000));
     }
@@ -1310,7 +1452,11 @@ mod prune_guard_tests {
     fn refuses_restores_inside_the_pruned_range() {
         // a timestamp years old: the old `horizon < prune_height` compare
         // (1.7e9 < 8.4e5) could never fire and the guard was dead code
-        assert!(!horizon_safe_on_pruned(1_000_000_000, Some(1_799_900_000), 1_800_000_000));
+        assert!(!horizon_safe_on_pruned(
+            1_000_000_000,
+            Some(1_799_900_000),
+            1_800_000_000
+        ));
         // stats unavailable: conservative cutoff = now, old restore refused
         assert!(!horizon_safe_on_pruned(1_000_000_000, None, 1_800_000_000));
     }

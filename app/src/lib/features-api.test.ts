@@ -63,6 +63,17 @@ afterEach(async () => {
 });
 
 describe('POST /api/features/enable', () => {
+  it('lets desktop retry an indexer that failed to start despite saved enablement', async () => {
+    vi.stubEnv('ML_RUNTIME', 'desktop');
+    vi.stubEnv('INDEXER_ENABLED', 'false');
+    vi.stubEnv('INDEXER_START_FAILED', 'true');
+    try {
+      const status = await (await STATUS(req('/api/features/status', {}))).json();
+      expect(status.services.indexer.enabled).toBe(false);
+      expect((await ENABLE(req('/api/features/enable', { service: 'indexer' }))).status).toBe(202);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('returns 503 when the enabler volume is not mounted', async () => {
     process.env.FEATURE_REQUESTS_DIR = join(dir, 'missing');
     const res = await ENABLE(req('/api/features/enable', { service: 'indexer' }));
@@ -106,6 +117,19 @@ describe('POST /api/features/enable', () => {
       clientAddress: '127.0.0.1',
     } as Parameters<typeof ENABLE>[0]);
     expect((await bad).status).toBe(400);
+  });
+
+  it('reconfigures an enabled desktop node without accepting a network switch', async () => {
+    const mode = { action: 'mode', service: 'bitcoin', pruned: false };
+    isBitcoinEnabled.mockReturnValue(true);
+    expect((await ENABLE(req('/api/features/enable', mode))).status).toBe(400);
+    vi.stubEnv('ML_RUNTIME', 'desktop');
+    try {
+      expect((await ENABLE(req('/api/features/enable', { ...mode, network: 'mainnet' }))).status).toBe(400);
+      expect((await ENABLE(req('/api/features/enable', mode))).status).toBe(202);
+      expect(await readReq('bitcoin.req')).toEqual(mode);
+      expect((await ENABLE(req('/api/features/enable', mode))).status).toBe(409);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('queues bitcoin with mainnet+pruned defaults and explicit overrides', async () => {
@@ -322,7 +346,7 @@ describe('POST /api/features/purge (delete downloaded Bitcoin chain data)', () =
     const res = await PURGE(req('/api/features/purge', { service: 'bitcoin', totp_code: '123456' }));
     expect(res.status).toBe(202);
     expect(requireStepUp).toHaveBeenCalledTimes(1);
-    expect(await readReq('bitcoin.req')).toEqual({ action: 'purge', service: 'bitcoin' });
+    expect(await readReq('bitcoin.req')).toEqual({ action: 'purgechain', service: 'bitcoin' });
   });
 
   it('rejects unsupported or unknown services before burning 2FA', async () => {

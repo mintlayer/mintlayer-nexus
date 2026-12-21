@@ -1,5 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { safeExternalUri, safeImageUri, getIpfsGateway, safeRelativePath } from '@/lib/safe-uri';
+import { safeExternalUri, safeImageUri, getIpfsGateway, safeRelativePath, nftImageUri } from '@/lib/safe-uri';
+
+it('routes NFT content through the local CID gateway without allowing arbitrary paths', () => {
+  expect(nftImageUri('ipfs://bafybeiaaaa/icon.png')).toBe('/ipfs/bafybeiaaaa/icon.png');
+  expect(nftImageUri('ipfs://bafybeiaaaa/../bad')).toBeNull();
+  expect(nftImageUri('ipfs://bad/icon.png')).toBeNull();
+  expect(nftImageUri('https://example.org/a.png')).toBeNull();
+});
 
 describe('safeRelativePath (login next= redirect)', () => {
   it('keeps same-origin relative paths', () => {

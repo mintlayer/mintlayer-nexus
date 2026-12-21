@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const pref = vi.hoisted(() => vi.fn());
+const save = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/prefs-db', () => ({ getPref: pref, setPref: save, deletePref: vi.fn(), withPrefsTransaction: (run: () => void) => run() }));
 vi.mock('@/lib/wallet-rpc', () => ({
   walletInfo: vi.fn(),
   ensureWalletOpen: vi.fn(),
@@ -24,6 +27,8 @@ function makeCtx() {
 }
 
 beforeEach(() => {
+  pref.mockReset().mockReturnValue(null);
+  save.mockClear();
   vi.mocked(walletInfo).mockReset();
   vi.mocked(ensureWalletOpen).mockReset();
   vi.mocked(isWalletNotOpenError).mockReset();
@@ -31,21 +36,35 @@ beforeEach(() => {
 });
 
 describe('POST /api/wallet-open', () => {
-  it('returns already_open when wallet is already open', async () => {
-    vi.mocked(walletInfo).mockResolvedValue({} as never);
+  it('shows actionable migration instructions for a legacy upload', async () => {
+    pref.mockImplementation(key => key === 'wallet.origin' ? 'upload' : null);
+    expect(await (await POST(makeCtx())).json()).toMatchObject({ ok: false, message: expect.stringContaining('through Setup') });
+    expect(ensureWalletOpen).not.toHaveBeenCalled();
+  });
+
+  it('never assigns the identity of an arbitrary already open wallet to the default', async () => {
+    vi.mocked(walletInfo).mockResolvedValue({ wallet_id: 'external' } as never);
+    expect(await (await POST(makeCtx())).json()).toMatchObject({ ok: false, status: 'error' });
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('returns already_open when the selected wallet is already open', async () => {
+    pref.mockImplementation(key => key === 'wallet.selection' ? { file: 'mintlayer.wallet', id: 'active' } : null);
+    vi.mocked(walletInfo).mockResolvedValue({ wallet_id: 'active' } as never);
     const res = await POST(makeCtx());
     const body = await res.json();
     expect(body).toMatchObject({ ok: true, status: 'already_open' });
     expect(ensureWalletOpen).not.toHaveBeenCalled();
   });
 
-  it('returns opened after successfully opening wallet', async () => {
-    vi.mocked(walletInfo).mockRejectedValue(new Error('not open'));
+  it('records the default identity only after opening the known file', async () => {
+    vi.mocked(walletInfo).mockRejectedValueOnce(new Error('not open')).mockResolvedValueOnce({ wallet_id: 'active' } as never);
     vi.mocked(isWalletNotOpenError).mockReturnValue(true);
     vi.mocked(ensureWalletOpen).mockResolvedValue({ status: 'ok' } as never);
     const res = await POST(makeCtx());
     const body = await res.json();
     expect(body).toMatchObject({ ok: true, status: 'opened' });
+    expect(save).toHaveBeenCalledWith('wallet.selection', { file: 'mintlayer.wallet', id: 'active' });
   });
 
   it('returns needs_password when wallet is encrypted', async () => {

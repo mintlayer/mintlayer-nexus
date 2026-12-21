@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { hexToText } from "@/lib/token-utils";
-import { safeImageUri } from "@/lib/safe-uri";
+import { nftImageUri } from "@/lib/safe-uri";
 import { CopyButton } from "@/components/CopyButton";
 import { rpc } from '@/lib/client-rpc';
 
@@ -15,16 +15,6 @@ interface NFTEntry {
 
 interface Props {
   network: string;
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function resolveUri(raw: string | null): string | null {
-  if (!raw) return null;
-  // Chain-controlled URIs are whitelist-filtered (https/ipfs/data:image) -
-  // never rendered raw into <img src>.
-  const mapped = raw.startsWith("ipfs://") ? "https://ipfs.io/ipfs/" + raw.slice(7) : raw;
-  return safeImageUri(mapped);
 }
 
 // ── Image cell ────────────────────────────────────────────────────────────────
@@ -99,7 +89,7 @@ export default function OwnedNFTsPanel({ network }: Props) {
             tokenId: id,
             name: hexToText(meta.name) || id.slice(0, 8) + "…",
             ticker: hexToText(meta.ticker) || "",
-            iconUri: resolveUri(meta.icon_uri ? (hexToText(meta.icon_uri) ?? null) : null),
+            iconUri: nftImageUri(meta.icon_uri ? (hexToText(meta.icon_uri) ?? null) : null),
           };
         });
 

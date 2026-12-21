@@ -9,6 +9,7 @@ vi.mock('@/lib/wallet-rpc', () => ({
       this.code = code;
     }
   },
+  walletInfo: vi.fn(async () => ({ wallet_id: 'active' })),
   rpcCall: vi.fn(),
 }));
 
@@ -21,10 +22,12 @@ vi.mock('@/lib/step-up', () => ({
 }));
 
 vi.mock('@/lib/prefs-db', () => ({
-  openPrefsDb: vi.fn().mockResolvedValue({}),
+  getPref: vi.fn(),
 }));
 
 import { POST } from './send';
+import { getPref } from '@/lib/prefs-db';
+import { withWalletLifecycle } from '@/lib/wallet-selection';
 import { rpcCall } from '@/lib/wallet-rpc';
 import { requireStepUp } from '@/lib/step-up';
 
@@ -44,6 +47,7 @@ function makeContext(request: Request): APIContext {
 }
 
 const validBody = {
+  wallet_id: 'active',
   // Valid bech32m address (live Mintlayer testnet fixture). The route
   // pre-decodes the address against the configured network's HRP before
   // burning a TOTP code, so a fake string would 400 before step-up.
@@ -58,8 +62,23 @@ process.env.NETWORK = 'testnet';
 describe('POST /api/send', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(getPref).mockReset().mockImplementation(key => key === 'wallet.selection' ? { file: 'mintlayer.wallet', id: 'active' } : null);
     mockRequireStepUp.mockReturnValue({ ok: true });
     mockRpcCall.mockResolvedValue({ tx_id: 'abc123' });
+  });
+
+  it.each(['pending', 'old tab', 'missing', 'busy', 'mismatched selection'])('rejects %s before step-up or sending', async scenario => {
+    vi.mocked(getPref).mockImplementation(key => {
+      if (scenario === 'pending' && key.endsWith('switch_pending')) return true;
+      if (scenario === 'mismatched selection' && key.endsWith('selection')) return { id: 'old', file: 'upload-11111111-2222-3333-4444-555555555555.wallet' };
+      return key === 'wallet.selection' ? { file: 'mintlayer.wallet', id: 'active' } : null;
+    });
+    const wallet_id = scenario === 'old tab' ? 'old' : scenario === 'missing' ? undefined : 'active';
+    const send = async () => POST(makeContext(makeRequest({ ...validBody, wallet_id })));
+    const response = await (scenario === 'busy' ? withWalletLifecycle(send) : send());
+    expect(response.status).toBe(409);
+    expect(mockRequireStepUp).not.toHaveBeenCalled();
+    expect(mockRpcCall).not.toHaveBeenCalled();
   });
 
   it('sends ML coins via address_send after successful step-up', async () => {
@@ -121,6 +140,13 @@ describe('POST /api/send', () => {
     const body = await res.json();
     expect(body.error).toBe('Invalid code');
     expect(mockRpcCall).not.toHaveBeenCalled();
+  });
+
+  it('marks a lost daemon reply as unknown, not rejected', async () => {
+    const { WalletRpcError } = await import('@/lib/wallet-rpc');
+    mockRpcCall.mockRejectedValue(new WalletRpcError('offline', -32000));
+    const res = await POST(makeContext(makeRequest(validBody)));
+    expect(await res.json()).toMatchObject({ outcome_unknown: true, code_consumed: true });
   });
 
   it('maps wallet RPC errors to 502 with the daemon message', async () => {

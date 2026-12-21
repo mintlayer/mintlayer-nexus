@@ -127,8 +127,16 @@ function renderPage(ticker) {
       (function () {
         async function refresh() {
           try {
-            const res  = await fetch('/plugins/mlusdt-price/api/price');
-            const data = await res.json();
+            const data = await new Promise(resolve => {
+              const channel = new MessageChannel();
+              const timer = setTimeout(() => { channel.port1.close(); resolve({ ok: false }); }, 35000);
+              channel.port1.onmessage = event => {
+                clearTimeout(timer);
+                channel.port1.close();
+                resolve(event.data);
+              };
+              window.parent.postMessage({ type: 'nexus:plugin', route: 'price' }, new URL(document.baseURI).origin, [channel.port2]);
+            });
             if (!data.ok) return;
 
             document.getElementById('ml-price').innerHTML =

@@ -19,7 +19,7 @@ Native cross-platform desktop distribution of **Mintlayer Nexus** for **Linux**,
 
 Subdirectories created automatically:
 - `config.json` (`0600` on Unix) — per-install CSPRNG `SESSION_SECRET`, RPC passwords, active network, and port assignments
-- `data/` — `mintlayer.wallet`, `uploads/`, and `chain-mainnet/` / `chain-testnet/`
+- `data/` — `mintlayer-mainnet.wallet`, `mintlayer-testnet.wallet`, `uploads/`, and `chain-mainnet/` / `chain-testnet/`. The legacy `mintlayer.wallet` is left untouched. Select its original network and use Setup → Upload with a backup copy.
 - `prefs/mintlayer_prefs.sqlite` — UI login hash, TOTP secret, passkeys, MCP permissions
 - `plugins/` — installed `.tgz` plugins
 - `postgres/` — portable PostgreSQL runtime & persistent database when Local Indexer is enabled

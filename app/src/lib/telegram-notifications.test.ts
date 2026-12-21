@@ -1,0 +1,87 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { freshState, pollNotifications } from './telegram-notifications';
+
+const feeds = vi.hoisted(() => ({ id: 'A', staking: true, blocks: vi.fn(), transactions: vi.fn(), send: vi.fn() }));
+vi.mock('./prefs-db', () => ({ getPref: (key: string) => {
+  if (key === 'wallet.selection') return { file: 'mintlayer.wallet', id: feeds.id };
+  if (key === 'telegram.notify.staking') return feeds.staking;
+  return null;
+} }));
+vi.mock('./telegram', () => ({ sendTelegramMessage: feeds.send }));
+vi.mock('./wallet-rpc', () => ({
+  walletInfo: async () => ({ wallet_id: feeds.id }),
+  getBalance: async () => ({ coins: { atoms: '100' } }),
+  walletBestBlock: async () => ({ height: 1 }),
+  nodeBestBlockHeight: async () => 1,
+  listCreatedBlocks: feeds.blocks,
+  listTransactions: feeds.transactions,
+}));
+
+it('reports a balance increase exactly once when block attribution is unavailable', async () => {
+  const state = freshState();
+  await pollNotifications('test', 'chat', state);
+  state.lastBalanceAtoms = 50n;
+  feeds.blocks.mockRejectedValueOnce(new Error('offline'));
+  await pollNotifications('test', 'chat', state);
+  await pollNotifications('test', 'chat', state);
+  expect(feeds.send).toHaveBeenCalledTimes(1);
+  expect(feeds.send).toHaveBeenCalledWith('test', 'chat', expect.stringContaining('Balance increased'));
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  feeds.id = 'A';
+  feeds.staking = true;
+  feeds.blocks.mockResolvedValue([{}]);
+  feeds.transactions.mockResolvedValue([]);
+});
+
+it('does not report a wallet switch as an incoming payment or confirmation', async () => {
+  const state = freshState();
+  await pollNotifications('test', 'chat', state);
+  state.lastBalanceAtoms = 1n;
+  feeds.id = 'B';
+  feeds.transactions.mockResolvedValue([{ id: 'existing' }]);
+  await pollNotifications('test', 'chat', state);
+  expect(feeds.send).not.toHaveBeenCalled();
+  expect(state.lastBalanceAtoms).toBe(100n);
+});
+
+it('reports a neutral balance increase when a staking alert would be disabled', async () => {
+  const state = freshState();
+  await pollNotifications('test', 'chat', state);
+  feeds.staking = false;
+  state.lastBalanceAtoms = 1n;
+  feeds.blocks.mockResolvedValue([{}, {}]);
+  await pollNotifications('test', 'chat', state);
+  expect(feeds.send).toHaveBeenCalledWith('test', 'chat', expect.stringContaining('Balance increased'));
+});
+
+it('retains the last good snapshots and reports the first confirmation after an empty history', async () => {
+  const state = freshState();
+  const poll = () => pollNotifications('test', 'chat', state);
+  await poll();
+  feeds.blocks.mockRejectedValueOnce(new Error('offline'));
+  feeds.transactions.mockRejectedValueOnce(new Error('offline'));
+  await poll();
+  feeds.transactions.mockResolvedValue([{ id: 'a' }]);
+  await poll();
+  await poll();
+  expect(feeds.send).toHaveBeenCalledTimes(1);
+  expect(feeds.send).toHaveBeenCalledWith('test', 'chat', expect.stringContaining('1 transaction confirmed'));
+});
+
+it('baselines each feed independently after an unavailable first poll', async () => {
+  const state = freshState();
+  feeds.blocks.mockRejectedValueOnce(new Error('offline'));
+  feeds.transactions.mockRejectedValueOnce(new Error('offline')).mockResolvedValue([{ id: 'old' }]);
+  await pollNotifications('test', 'chat', state);
+  await pollNotifications('test', 'chat', state);
+  expect(feeds.send).not.toHaveBeenCalled();
+  feeds.transactions.mockRejectedValueOnce(new Error('offline'));
+  feeds.blocks.mockResolvedValue([{}, {}]);
+  await pollNotifications('test', 'chat', state);
+  await pollNotifications('test', 'chat', state);
+  expect(feeds.send).toHaveBeenCalledTimes(1);
+  expect(feeds.send).toHaveBeenCalledWith('test', 'chat', expect.stringContaining('1 new block'));
+});

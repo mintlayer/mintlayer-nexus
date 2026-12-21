@@ -114,6 +114,14 @@ describe('stake-trade endpoint', () => {
     expect(requireStepUp).not.toHaveBeenCalled();
   });
 
+  it('accepts the pool form’s default zero cost but not a zero pledge', async () => {
+    vi.mocked(rpcCall).mockResolvedValue({ tx_id: 'pool' });
+    const params = VALID.staking_create_pool;
+    const submit = (p: typeof params) => POST(ctx({ action: 'staking_create_pool', params: p, totp_code: '654321' }));
+    expect((await submit(params)).status).toBe(200);
+    expect((await submit({ ...params, amount: { decimal: '0' } })).status).toBe(400);
+  });
+
   it('executes a single action end to end', async () => {
     vi.mocked(rpcCall).mockResolvedValue({ tx_id: 'abc123' });
     const res = await POST(ctx({ action: 'delegation_stake', params: VALID.delegation_stake, totp_code: '654321' }));

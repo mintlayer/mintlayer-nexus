@@ -10,9 +10,8 @@
  * This mirrors the bridge-frontend production proxy (functions/ipfs and
  * src/app/ipfs): public gateways fail over instead of taking every
  * token icon down with one provider (ipfs.io/dweb.link had multi-hour
- * outages in 2026-09/10). CIDs are content-addressed, so successes are
- * cached aggressively and never need invalidation; total failures are
- * not cached so a broken page cannot pin repeated upstream fetches.
+ * outages in 2026-09/10). These responses can carry refreshed session
+ * cookies, so they must not be stored even for immutable content.
  *
  * NOT an open proxy: only a real CID (v0 base58 or v1 base32) with an
  * optional safe subpath is fetchable, and only from the configured
@@ -30,15 +29,12 @@ export const prerender = false;
 // proxy, flaky 502s and missing token icons. Widen the window; dead
 // addresses still fall through to the next family.
 import net from 'node:net';
+import { ipfsPath } from '@/lib/safe-uri';
 import { KUBO_GATEWAY, kuboAvailable } from '@/lib/kubo';
 if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === 'function') {
   net.setDefaultAutoSelectFamilyAttemptTimeout(1000);
 }
 
-/** CIDv0 (base58, Qm…) or CIDv1 (base32, bafy…/bafkrei…, lowercase). */
-const CID_RE = /^(?:Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{8,})$/;
-/** Safe subpath segments (file names inside the CID). */
-const SEGMENT_RE = /^[A-Za-z0-9._-]{1,128}$/;
 /** Metadata docs and icons are small; refuse to buffer more. */
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -75,15 +71,11 @@ function configuredGateways(): string[] {
 
 /** Builds the candidate upstream URLs; empty when the path is not a CID. */
 export function gatewaysForPath(rawPath: string): string[] {
-  const segments = rawPath.split('/').filter((s) => s.length > 0);
-  if (segments.length === 0 || segments.length > 4) return [];
-  if (segments.some((s) => s === '.' || s === '..')) return [];
-  if (!segments.every((s, i) => (i === 0 ? CID_RE.test(s) : SEGMENT_RE.test(s)))) {
-    return [];
-  }
+  const path = ipfsPath(rawPath);
+  if (!path) return [];
   const gateways = configuredGateways();
   return [...new Set(kuboAvailable() ? [KUBO_GATEWAY, ...gateways] : gateways)]
-    .map((base) => `${base}/${segments.join('/')}`);
+    .map((base) => `${base}/${path}`);
 }
 
 /** Single-gateway view kept for the validation tests. */
@@ -236,8 +228,7 @@ export async function GET(ctx: {
           status: 200,
           headers: {
             'content-type': contentType || 'application/octet-stream',
-            // Content-addressed: the bytes for a CID can never change.
-            'cache-control': 'public, max-age=2592000, immutable',
+            'cache-control': 'private, no-store',
             'x-content-type-options': 'nosniff',
             'content-security-policy': RESPONSE_CSP,
             // A poisoned/buggy gateway caching wrong bytes is diagnosable

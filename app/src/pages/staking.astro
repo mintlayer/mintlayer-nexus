@@ -83,11 +83,12 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
   <section class="mb-8">
     <div class="flex items-center justify-between mb-3">
       <h2 class="text-base font-semibold text-gray-200">My Pools</h2>
+      <a class="text-sm text-mint-400 underline" href="/staking">Refresh pools</a>
       <CreatePoolModal client:load initialDecommissionAddress={decommAddress} />
     </div>
 
     {pools.length === 0 ? (
-      <p class="text-sm text-gray-500">No staking pools yet. Use the Create Pool button above.</p>
+      <p class="text-sm text-gray-500">No confirmed pools in this snapshot. Refresh after a new pool confirms.</p>
     ) : (
       <div class="space-y-4">
         {pools.map((pool) => {

@@ -32,15 +32,6 @@ async function sha256Hex(file: File): Promise<string> {
     .join('');
 }
 
-async function uploadToIPFS(file: File): Promise<string> {
-  const form = new FormData();
-  form.append('file', file);
-  const res = await fetch('/api/ipfs-upload', { method: 'POST', body: form });
-  const data = await res.json() as { ok: boolean; url?: string; error?: { message: string } };
-  if (!data.ok) throw new Error(data.error?.message ?? 'Upload failed');
-  return data.url!;
-}
-
 export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props) {
   const [mode, setMode] = useState<Mode>('easy');
 
@@ -57,8 +48,7 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
 
   // Icon
   const [iconUri, setIconUri] = useState('');
-  const [iconUploading, setIconUploading] = useState(false);
-  const [iconFile, setIconFile] = useState<File | null>(null);  // easy mode
+  const [iconFile, setIconFile] = useState<File | null>(null);
 
   // Expert only
   const [additionalMetaUri, setAdditionalMetaUri] = useState('');
@@ -66,6 +56,7 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
   const [error, setError] = useState<string | null>(null);
   const [issuedTokenId, setIssuedTokenId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const iconUploading = submitting && Boolean(iconFile);
   const [totp, setTotp] = useState('');
   const totpRef = useRef<HTMLInputElement>(null);
 
@@ -76,7 +67,7 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
         const first = addrs.find(a => !a.used) ?? addrs[addrs.length - 1];
         if (first) setDestAddress(first.address);
       })
-      .catch(() => { /* leave blank */ });
+      .catch(() => setError('Could not load the destination address. Verify your wallet before minting.'));
   }, []);
 
   async function handleMediaFile(file: File) {
@@ -86,62 +77,49 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
     setMediaUri('');
     setError(null);
     try {
-      const hashPromise = sha256Hex(file);
-      const uploadPromise = ipfsEnabled ? uploadToIPFS(file) : Promise.resolve('');
-      const [hash, url] = await Promise.all([hashPromise, uploadPromise]);
-      if (ipfsEnabled && !url) {
-        throw new Error('IPFS upload succeeded but returned no URL - cannot proceed without media URI');
-      }
+      const hash = await sha256Hex(file);
       // SHA-256 hex is 64 chars = the full 32-byte digest, and the API cap
       // is 64 chars. Slicing the HEX to 32 kept only half the digest - no
       // off-chain verifier comparing sha256(media) could ever match it.
       setMediaHash(hash);
-      if (url) setMediaUri(url);
     } catch (err) {
-      setError(`Media upload failed: ${(err as Error).message}`);
+      setError(`Media processing failed: ${(err as Error).message}`);
       // Leave mediaHash empty so the submit button stays disabled
     } finally {
       setMediaUploading(false);
     }
   }
 
-  async function handleIconFile(file: File) {
-    setIconUploading(true);
+  function handleIconFile(file: File) {
     setIconFile(file);
+    setIconUri('');
     setError(null);
-    try {
-      const url = await uploadToIPFS(file);
-      setIconUri(url);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setIconUploading(false);
-    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting || mediaUploading || !mediaHash) return;
     setError(null);
     setSubmitting(true);
 
     try {
-      // Abort if IPFS is enabled, a media file was selected, but upload didn't produce a URI.
-      if (ipfsEnabled && mediaFile && !mediaUri) {
-        throw new Error('Media file was not uploaded to IPFS. Re-select the file to retry.');
-      }
+      const publishMedia = ipfsEnabled && mediaFile && !mediaUri;
+      const publishIcon = ipfsEnabled && iconFile && !iconUri;
+      const publishMetadata = mode === 'easy' && ipfsEnabled && description;
+      if ((publishMedia || publishIcon || publishMetadata) && !window.confirm(
+        'Publish the selected files and metadata to public IPFS? Files, embedded information and descriptions may remain public even if minting fails. Cancel to keep them local.',
+      )) return;
 
       let newTokenId = '';
       await submitWithToast(async () => {
         // On-chain description must be alphanumeric only
         const onChainDescription = sanitize(description, DESC_MAX);
-
-        // Easy mode: if the full description has extra content or IPFS is available,
-        // upload a rich metadata JSON so the full description is preserved off-chain
-        let resolvedAdditionalMetaUri = additionalMetaUri;
-        if (mode === 'easy' && ipfsEnabled && description) {
-          const meta: Record<string, string> = { name, description };
-          const blob = new Blob([JSON.stringify(meta)], { type: 'application/json' });
-          resolvedAdditionalMetaUri = await uploadToIPFS(new File([blob], 'metadata.json', { type: 'application/json' }));
+        const publication = publishMedia || publishIcon || publishMetadata ? new FormData() : undefined;
+        if (publishMedia && mediaFile) publication?.set('media_uri', mediaFile);
+        if (publishIcon && iconFile) publication?.set('icon_uri', iconFile);
+        if (publishMetadata) {
+          publication?.set('additional_metadata_uri', new File([JSON.stringify({ name, description })],
+            'metadata.json', { type: 'application/json' }));
         }
 
         const r = await tokenManage('token_nft_issue_new', {
@@ -157,10 +135,10 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
             creator: null,
             icon_uri: iconUri ? toHexField(iconUri) : null,
             media_uri: mediaUri ? toHexField(mediaUri) : null,
-            additional_metadata_uri: resolvedAdditionalMetaUri ? toHexField(resolvedAdditionalMetaUri) : null,
+            additional_metadata_uri: additionalMetaUri ? toHexField(additionalMetaUri) : null,
           },
           options: {},
-        }, totp);
+        }, totp, publication);
         if (!r.ok) {
           if (r.code_consumed) {
             setTotp('');
@@ -208,7 +186,7 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
         <h2 className="text-base font-semibold text-gray-100">Mint NFT</h2>
         <div className="flex items-center gap-3">
           <ModeToggle mode={mode} onChange={setMode} />
-          <button onClick={onClose} className="text-gray-500 hover:text-gray-300 text-xl leading-none">✕</button>
+          <button disabled={submitting} onClick={onClose} className="text-gray-500 hover:text-gray-300 text-xl leading-none">✕</button>
         </div>
       </div>
 
@@ -268,20 +246,20 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
             <label className="block text-xs text-gray-400 mb-1">
               Media file <span className="text-red-400">*</span>
               {mode === 'easy' && ipfsEnabled && (
-                <span className="text-gray-500 font-normal ml-1">(hash computed and uploaded to IPFS automatically)</span>
+                <span className="text-gray-500 font-normal ml-1">(hashed locally; published only after confirmation)</span>
               )}
               {mode === 'expert' && (
                 <span className="text-gray-500 font-normal ml-1">(SHA-256 is computed and optionally uploaded to IPFS)</span>
               )}
             </label>
-            <label className={`flex flex-col items-center justify-center rounded-lg border border-dashed border-gray-700 p-5 text-center cursor-pointer hover:border-gray-500 hover:bg-gray-800/40 transition-colors ${mediaUploading ? 'opacity-60 pointer-events-none' : ''}`}>
+            <label className={`focus-within:ring-2 focus-within:ring-mint-400 flex flex-col items-center justify-center rounded-lg border border-dashed border-gray-700 p-5 text-center cursor-pointer hover:border-gray-500 hover:bg-gray-800/40 transition-colors ${mediaUploading ? 'opacity-60 pointer-events-none' : ''}`}>
               {mediaHash ? (
                 <div className="space-y-1">
                   <p className="text-xs text-green-400 font-medium">File processed</p>
                   {mode === 'expert' && (
                     <p className="text-xs text-gray-500 font-mono">SHA-256: {mediaHash.slice(0, 16)}…{mediaHash.slice(-8)}</p>
                   )}
-                  {mediaUri && <p className="text-xs text-mint-400">Uploaded to IPFS</p>}
+                  {mediaUri && <p className="text-xs text-mint-400">Using the provided media URI</p>}
                   <p className="text-xs text-gray-600 mt-1">{mediaFile?.name} - Click to replace</p>
                 </div>
               ) : (
@@ -289,15 +267,15 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
                   <p className="text-sm text-gray-400">{mediaUploading ? 'Processing…' : 'Click to select media file'}</p>
                   <p className="text-xs text-gray-600">
                     {ipfsEnabled
-                      ? 'Hash computed + uploaded to IPFS automatically'
+                      ? 'Processed locally until you confirm publication'
                       : 'Hash computed locally - enter IPFS URL manually below if needed'}
                   </p>
                 </div>
               )}
               <input
                 type="file"
-                className="hidden"
-                disabled={mediaUploading}
+                aria-label="Select NFT media" className="sr-only"
+                disabled={mediaUploading || submitting}
                 onChange={e => e.target.files?.[0] && handleMediaFile(e.target.files[0])}
               />
             </label>
@@ -311,7 +289,8 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
                 <input
                   id="media-hash-sha-256-hex"
                   value={mediaHash}
-                  onChange={e => setMediaHash(e.target.value)}
+                  readOnly={Boolean(mediaFile) || mediaUploading || submitting}
+                  onChange={e => { if (!mediaFile && !mediaUploading) setMediaHash(e.target.value); }}
                   placeholder="Auto-filled when you select a file above"
                   required
                   className={inp}
@@ -340,12 +319,12 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
                     className={`${inp} flex-1`}
                   />
                   {ipfsEnabled && (
-                    <label className={`shrink-0 rounded-lg border border-gray-700 px-3 py-2 text-xs text-gray-300 cursor-pointer hover:bg-gray-800 transition-colors ${iconUploading ? 'opacity-50 pointer-events-none' : ''}`}>
-                      {iconUploading ? 'Uploading…' : 'Upload'}
+                    <label className={`focus-within:ring-2 focus-within:ring-mint-400 shrink-0 rounded-lg border border-gray-700 px-3 py-2 text-xs text-gray-300 cursor-pointer hover:bg-gray-800 transition-colors ${iconUploading ? 'opacity-50 pointer-events-none' : ''}`}>
+                      {iconUploading ? 'Uploading…' : iconFile ? iconFile.name : 'Select icon'}
                       <input
                         type="file"
                         accept="image/*"
-                        className="hidden"
+                        aria-label="Upload NFT icon" className="sr-only"
                         disabled={iconUploading}
                         onChange={e => e.target.files?.[0] && handleIconFile(e.target.files[0])}
                       />
@@ -371,9 +350,9 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
           {mode === 'easy' && ipfsEnabled && (
             <div>
               <label className="block text-xs text-gray-400 mb-1">Icon image <span className="text-gray-500">(optional)</span></label>
-              <label className={`flex items-center gap-3 rounded-lg border border-dashed border-gray-700 px-4 py-3 cursor-pointer hover:border-gray-500 hover:bg-gray-800/40 transition-colors ${iconUploading ? 'opacity-60 pointer-events-none' : ''}`}>
-                {iconUri ? (
-                  <span className="text-xs text-mint-400">Uploaded - {iconFile?.name ?? 'icon'}</span>
+              <label className={`focus-within:ring-2 focus-within:ring-mint-400 flex items-center gap-3 rounded-lg border border-dashed border-gray-700 px-4 py-3 cursor-pointer hover:border-gray-500 hover:bg-gray-800/40 transition-colors ${iconUploading ? 'opacity-60 pointer-events-none' : ''}`}>
+                {iconFile ? (
+                  <span className="text-xs text-mint-400">Selected: {iconFile.name}</span>
                 ) : iconUploading ? (
                   <span className="text-sm text-gray-400">Uploading…</span>
                 ) : (
@@ -382,12 +361,12 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
                 <input
                   type="file"
                   accept="image/*"
-                  className="hidden"
+                  aria-label="Upload NFT icon" className="sr-only"
                   disabled={iconUploading}
                   onChange={e => e.target.files?.[0] && handleIconFile(e.target.files[0])}
                 />
               </label>
-              <p className="text-xs text-gray-500 mt-1">Will be uploaded to IPFS automatically.</p>
+              <p className="text-xs text-gray-500 mt-1">Published to IPFS only after confirmation.</p>
             </div>
           )}
 
@@ -426,8 +405,8 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
           <TotpField value={totp} onChange={setTotp} inputRef={totpRef} disabled={submitting} />
         </div>
         <div className="flex gap-3 px-6 py-4 shrink-0 sticky bottom-0 bg-gray-900">
-          <button type="button" onClick={onClose} className={cancelBtn}>Cancel</button>
-          <button type="submit" disabled={submitting || !mediaHash || totp.length !== 6} className={submitBtn}>
+          <button type="button" disabled={submitting} onClick={onClose} className={cancelBtn}>Cancel</button>
+          <button type="submit" disabled={submitting || mediaUploading || !mediaHash || totp.length !== 6} className={submitBtn}>
             {submitting ? 'Minting…' : 'Mint NFT'}
           </button>
         </div>

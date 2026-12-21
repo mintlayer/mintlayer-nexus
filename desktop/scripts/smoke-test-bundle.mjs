@@ -128,9 +128,8 @@ function pickFreePort() {
   });
 }
 
-function httpGet(port, path, auth) {
+function httpGet(port, path, auth, headers = {}) {
   return new Promise((resolveRes, reject) => {
-    const headers = {};
     if (auth) {
       headers.authorization = `Basic ${Buffer.from(auth).toString('base64')}`;
     }
@@ -322,6 +321,8 @@ async function main() {
     );
     children.push(astroChild);
 
+    // Connect over IPv4, but use the same WebAuthn origin as the native window.
+    const webGet = path => httpGet(webPort, path, undefined, { Host: `localhost:${webPort}` });
     let loginRes = null;
     for (let i = 0; i < 60; i++) {
       if (astroChild.exitCode !== null) {
@@ -330,7 +331,7 @@ async function main() {
         );
       }
       try {
-        const r = await httpGet(webPort, '/login');
+        const r = await webGet('/login');
         if (r.status === 200) {
           loginRes = r;
           break;
@@ -349,13 +350,13 @@ async function main() {
     if (!assetMatch) {
       throw new Error('Expected /_astro/ static asset link in rendered /login HTML');
     }
-    const assetRes = await httpGet(webPort, assetMatch[1]);
+    const assetRes = await webGet(assetMatch[1]);
     if (assetRes.status !== 200) {
       throw new Error(`Static asset ${assetMatch[1]} returned HTTP ${assetRes.status}`);
     }
     console.log(`[smoke-test] PASS: Static client asset ${assetMatch[1]} -> HTTP 200 (${assetRes.body.length} B)`);
 
-    const setupRes = await httpGet(webPort, '/setup');
+    const setupRes = await webGet('/setup');
     if (setupRes.status !== 302) {
       throw new Error(`Expected unauthenticated /setup to return HTTP 302, got ${setupRes.status}`);
     }

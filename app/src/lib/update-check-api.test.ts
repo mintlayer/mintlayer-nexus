@@ -126,6 +126,13 @@ describe('GET /api/update-check', () => {
     expect(stored.bitcoind).toBe('26.0');
   });
 
+  it('rechecks releases waiting for host approval', async () => {
+    prefs.ml_update_auto_install = true;
+    await writeFile(join(dir, 'web-gui.result'), JSON.stringify({ ok: false, at: Date.now(), awaitingApproval: true, error: 'Awaiting host approval: v9.9.9' }));
+    respond([wire('v9.9.9')]);
+    expect((await (await UPDATE_GET(req())).json()).autoQueued).toBe(true);
+  });
+
   it('does not auto-retry after a failed upgrade result', async () => {
     prefs.ml_update_auto_install = true;
     const { writeFile: wf, mkdir } = await import('node:fs/promises');

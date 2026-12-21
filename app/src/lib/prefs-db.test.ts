@@ -12,7 +12,21 @@ import { rmSync } from 'node:fs';
 // Point the module at an in-memory DB before importing it
 process.env.PREFS_DB_PATH = ':memory:';
 
-const { getPref, setPref, getStringPref, deletePref } = await import('@/lib/prefs-db');
+const { getPref, setPref, getStringPref, deletePref, withPrefsTransaction } = await import('@/lib/prefs-db');
+
+it('starts a top-level transaction after a failed BEGIN', () => {
+  getPref('initialize');
+  const exec = vi.spyOn(DatabaseSync.prototype, 'exec');
+  try {
+    exec.mockImplementationOnce(() => { throw new Error('busy'); });
+    expect(() => withPrefsTransaction(() => {})).toThrow('busy');
+    withPrefsTransaction(() => withPrefsTransaction(() => {}));
+    expect(exec).toHaveBeenNthCalledWith(2, 'BEGIN IMMEDIATE');
+    expect(exec).toHaveBeenNthCalledWith(3, 'SAVEPOINT sp_1');
+  } finally {
+    exec.mockRestore();
+  }
+});
 
 describe('getPref / setPref', () => {
   it('returns null for a key that has never been set', () => {

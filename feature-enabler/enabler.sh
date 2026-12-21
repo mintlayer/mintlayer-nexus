@@ -36,6 +36,21 @@ set -u
 PROJECT_DIR="${PROJECT_DIR:-/project}"
 ENV_FILE="${ENV_FILE:-$PROJECT_DIR/.env}"
 REQUESTS_DIR="${REQUESTS_DIR:-/requests}"
+CLAIMS_DIR="$REQUESTS_DIR/.claimed"
+
+# A sticky, enabler-owned inbox lets the GUI queue requests but not rename
+# the enabler's staging directory or published results. The GUI can stat
+# a known claim for status; only the enabler may replace entries inside it.
+prepare_inbox() {
+    [ ! -L "$REQUESTS_DIR" ] && [ -d "$REQUESTS_DIR" ] || return 1
+    if [ "$(id -u)" = 0 ]; then chown 0:0 "$REQUESTS_DIR" || return 1; fi
+    chmod 1777 "$REQUESTS_DIR" || return 1
+    if ! mkdir -m 711 "$CLAIMS_DIR" 2>/dev/null; then
+        [ ! -L "$CLAIMS_DIR" ] && [ -d "$CLAIMS_DIR" ] &&
+            [ "$(stat -c %u "$CLAIMS_DIR")" = "$(id -u)" ] || return 1
+    fi
+    chmod 711 "$CLAIMS_DIR"
+}
 POLL_SECS="${POLL_SECS:-5}"
 MAX_REQ_AGE_SECS="${MAX_REQ_AGE_SECS:-86400}"
 MAX_ERR_CHARS=400
@@ -78,6 +93,7 @@ set_env_key() { # FILE KEY VALUE - replace "KEY=..." in place, appending when mi
     # gone even when awk dies mid-rewrite.
     _umask=$(umask); umask 077
     _tmp="${TMPDIR:-/tmp}/env-key.$$"
+    _write_ok=false
     if awk -v k="$_k" -v v="$_v" \
         '$0 ~ "^"k"=" { if (!done) { print k"="v; done=1 }; next } { print } END { if (!done) print k"="v }' \
         "$_f" > "$_tmp" 2>/dev/null; then
@@ -86,13 +102,14 @@ set_env_key() { # FILE KEY VALUE - replace "KEY=..." in place, appending when mi
         # failed awk must never truncate the real .env (it holds the RPC
         # passwords and SESSION_SECRET).
         if [ -s "$_tmp" ]; then
-            cat "$_tmp" > "$_f"
+            cat "$_tmp" > "$_f" && _write_ok=true
         else
             printf 'set_env_key: rewrite of %s came back empty; keeping the original\n' "$_f" >&2
         fi
     fi
     rm -f "$_tmp"
     umask "$_umask"
+    [ "$_write_ok" = true ]
 }
 
 # write_result SERVICE OK ERROR - result file for the settings UI.
@@ -108,8 +125,13 @@ write_result() {
         error=$(printf '%s' "$error" | sed 's/\\/\\\\/g; s/"/\\"/g')
         err_json=",\"error\":\"$error\""
     fi
+    if [ "${4:-}" = awaiting_approval ]; then
+        err_json="$err_json,\"awaitingApproval\":true"
+    fi
+    # Write through a newly created private file, never a pre-existing queue path.
+    result_tmp=$(mktemp "$CLAIMS_DIR/.result.XXXXXXXX") || return 1
     printf '{"ok":%s,"at":%s%s}\n' "$ok" "$(date +%s000)" "$err_json" \
-        > "$REQUESTS_DIR/$service.result.tmp" && mv "$REQUESTS_DIR/$service.result.tmp" "$REQUESTS_DIR/$service.result"
+        > "$result_tmp" && chmod 644 "$result_tmp" && mv -fT "$result_tmp" "$REQUESTS_DIR/$service.result"
 }
 
 bitcoin_services="bitcoind btc-explorer bdk-wallet"
@@ -124,16 +146,18 @@ delete_env_key() { # FILE KEY - drop "KEY=" (used to clear consumed PREVIOUS_* p
     _f="$1" _k="$2"
     _umask=$(umask); umask 077
     _tmp="${TMPDIR:-/tmp}/env-key.$$"
+    _write_ok=false
     if awk -v k="$_k" '$0 ~ "^"k"=" { next } { print }' "$_f" > "$_tmp" 2>/dev/null; then
         # Same empty-rewrite guard as set_env_key: never truncate .env.
         if [ -s "$_tmp" ]; then
-            cat "$_tmp" > "$_f"
+            cat "$_tmp" > "$_f" && _write_ok=true
         else
             printf 'delete_env_key: rewrite of %s came back empty; keeping the original\n' "$_f" >&2
         fi
     fi
     rm -f "$_tmp"
     umask "$_umask"
+    [ "$_write_ok" = true ]
 }
 
 get_env_key() { # KEY -> stdout: current value or empty when unset
@@ -191,6 +215,40 @@ active_up_targets() {
     fi
 }
 
+# Only the host can publish approved manifests (tools/approve-release.sh).
+# The GUI sends a tag, never an image name, registry or digest.
+approved_image() (
+    ref=$1
+    manifest="$PROJECT_DIR/approved-releases/$tag.images"
+    [ -f "$manifest" ] && [ ! -L "$manifest" ] || exit 1
+    digest=$(awk -F@ -v ref="$ref" '$1==ref && NF==2 {print $2}' "$manifest")
+    [ "${#digest}" = 71 ] && printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$' || exit 1
+    printf '%s@%s' "$ref" "$digest"
+)
+
+# Capture the running container image, not the current value of a mutable
+# registry tag. An inactive optional service may never have been pulled.
+rollback_image() (
+    svc=$1 ref=$2
+    base=$(image_base "${ref%@*}")
+    cid=$(compose ps -q "$svc" </dev/null) || exit 1
+    if [ -n "$cid" ]; then
+        id=$(docker inspect --format '{{.Image}}' "$cid" </dev/null) || exit 1
+    else
+        case "$ref" in *@sha256:*) printf '%s' "$ref"; exit 0 ;; esac
+        id=$ref
+    fi
+    digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$id" </dev/null 2>/dev/null |
+        awk -F@ -v base="$base" '$1==base {print $2; exit}')
+    if [ "${#digest}" = 71 ] && printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+        printf '%s@%s' "${ref%@*}" "$digest"
+    elif [ -z "$cid" ] && [ "$svc" != web-gui ]; then
+        printf '%s' "$ref"
+    else
+        exit 1
+    fi
+)
+
 # apply_upgrade TAG BITCOIND - move all images to TAG (validated by caller).
 apply_upgrade() {
     tag="$1" bitcoind="$2"
@@ -205,15 +263,17 @@ apply_upgrade() {
         cur=$(get_env_key "$key")
         [ -n "$cur" ] || cur="$UPGRADE_REPO_BASE/$svc:latest"
         case "$cur" in
-            *@*)  # digest-pinned references cannot take a new tag
+            *@sha256:*)
+                [ "$(get_env_key "MANAGED_$key")" = "$cur" ] || { rm -f "$targets"; log "aborting upgrade: $key is digest-pinned"; return 1; } ;;
+            *@*)  # operator-pinned references cannot take a new tag
                 rm -f "$targets"
                 log "aborting upgrade: $key is digest-pinned ($cur); unpin it or upgrade from the host"
                 return 1 ;;
         esac
-        base=$(image_base "$cur")
-        # Already at the target: a re-run must not clobber the rollback anchor.
-        [ "$cur" = "$base:$tag" ] && continue
-        printf '%s %s %s %s\n' "$key" "$svc" "$base:$tag" "$cur" >> "$targets"
+        base=$(image_base "${cur%@*}")
+        next=$(approved_image "$base:$tag") || { rm -f "$targets"; log "No approved digest for $svc. Run tools/approve-release.sh $tag on the host."; return 1; }
+        [ "$cur" = "$next" ] && continue
+        printf '%s %s %s %s\n' "$key" "$svc" "$next" "$cur" >> "$targets"
     done
 
     # Bitcoin Core: only when the release declares a version AND we manage the
@@ -223,14 +283,12 @@ apply_upgrade() {
     if [ -n "$bitcoind" ]; then
         managed=$(get_env_key MANAGED_BITCOIND_IMAGE)
         cur=$(get_env_key BITCOIND_IMAGE)
-        if [ "$cur" = "bitcoin/bitcoin:$bitcoind" ]; then
+        if [ "${cur%@*}" = "bitcoin/bitcoin:$bitcoind" ]; then
             log "core already at $bitcoind; leaving the pin alone"
         elif [ -z "$cur" ] || [ "$cur" = "$managed" ]; then
-            if docker pull "bitcoin/bitcoin:$bitcoind" >/dev/null 2>&1; then
-                bump_bitcoind="bitcoin/bitcoin:$bitcoind"
-            else
-                log "WARNING: declared bitcoind $bitcoind could not be pulled; leaving core as is"
-            fi
+            bump_bitcoind=$(approved_image "bitcoin/bitcoin:$bitcoind") || { rm -f "$targets"; log 'Missing approved Bitcoin Core digest'; return 1; }
+            prev_core=$(rollback_image bitcoind "${cur:-bitcoin/bitcoin:25}") || { rm -f "$targets"; log 'Cannot identify current Bitcoin Core image'; return 1; }
+            docker pull "$bump_bitcoind" >/dev/null 2>&1 || { rm -f "$targets"; log 'Bitcoin Core pull failed'; return 1; }
         else
             log "respecting user-pinned BITCOIN_IMAGE=$cur; skipping declared core $bitcoind"
         fi
@@ -238,7 +296,12 @@ apply_upgrade() {
 
     if ! [ -s "$targets" ] && [ -z "$bump_bitcoind" ]; then
         rm -f "$targets"
-        log "already running tag $tag; nothing to do"
+        if [ "$(get_env_key NEXUS_RESTART_PENDING)" = true ]; then
+            restart_pinned_services || return 1
+            delete_env_key "$ENV_FILE" NEXUS_RESTART_PENDING
+        else
+            log "already running tag $tag; nothing to do"
+        fi
         return 0
     fi
 
@@ -253,23 +316,24 @@ apply_upgrade() {
         log "pull failed:$pull_failed; env pins left untouched"
         return 1
     fi
-    # Save the rollback anchors (only for keys that actually move), then flip.
-    # The anchor is the RESOLVED current reference (compose default included):
-    # an empty anchor would make rollback a silent no-op, which for a bad
-    # release means staying on the broken image with no way back.
+    : > "$targets.resolved" || return 1
     while read -r key svc ref cur; do
-        set_env_key "$ENV_FILE" "PREVIOUS_$key" "$cur"
-        set_env_key "$ENV_FILE" "$key" "$ref"
+        anchor=$(rollback_image "$svc" "$cur") || { rm -f "$targets" "$targets.resolved"; log "Cannot identify current $svc image"; return 1; }
+        printf '%s %s %s\n' "$key" "$ref" "$anchor" >> "$targets.resolved" || return 1
     done < "$targets"
-    rm -f "$targets"
+    set_env_key "$ENV_FILE" NEXUS_RESTART_PENDING true || return 1
+    while read -r key ref anchor; do
+        set_env_key "$ENV_FILE" "PREVIOUS_$key" "$anchor" || return 1
+        set_env_key "$ENV_FILE" "MANAGED_$key" "$ref" || return 1
+        set_env_key "$ENV_FILE" "$key" "$ref" || return 1
+    done < "$targets.resolved"
+    rm -f "$targets" "$targets.resolved"
     if [ -n "$bump_bitcoind" ]; then
         # Anchor the compose default explicitly (bitcoin/bitcoin:25) when no
         # pin exists, so rollback can actually restore the pre-upgrade core.
-        prev_core=$(get_env_key BITCOIND_IMAGE)
-        [ -n "$prev_core" ] || prev_core="bitcoin/bitcoin:25"
-        set_env_key "$ENV_FILE" PREVIOUS_BITCOIN_IMAGE "$prev_core"
-        set_env_key "$ENV_FILE" BITCOIND_IMAGE "$bump_bitcoind"
-        set_env_key "$ENV_FILE" MANAGED_BITCOIND_IMAGE "$bump_bitcoind"
+        set_env_key "$ENV_FILE" PREVIOUS_BITCOIN_IMAGE "$prev_core" || return 1
+        set_env_key "$ENV_FILE" BITCOIND_IMAGE "$bump_bitcoind" || return 1
+        set_env_key "$ENV_FILE" MANAGED_BITCOIND_IMAGE "$bump_bitcoind" || return 1
     else
         # No core change in this upgrade: a PREVIOUS_BITCOIN_IMAGE anchor left
         # by an older bump describes an image that no longer runs (the pin was
@@ -281,8 +345,13 @@ apply_upgrade() {
     log "starting upgraded services (tag $tag)"
     # Optional stacks restart only when their .env flag says they run; the
     # core pin lands with the next enable when bitcoin is off.
-    compose up -d$(active_up_targets)
-    compose up -d web-gui
+    restart_pinned_services || return 1
+    delete_env_key "$ENV_FILE" NEXUS_RESTART_PENDING
+}
+
+restart_pinned_services() {
+    compose up -d$(active_up_targets) || { log "daemon restart failed; retry or roll back"; return 1; }
+    compose up -d web-gui || { log "web restart failed; retry or roll back"; return 1; }
 }
 
 apply_rollback() {
@@ -290,23 +359,28 @@ apply_rollback() {
     prev_web=$(get_env_key PREVIOUS_WEB_GUI_IMAGE)
     [ -n "$prev_web" ] || { log "no previous version saved"; return 1; }
     log "rolling back to $prev_web"
+    set_env_key "$ENV_FILE" NEXUS_RESTART_PENDING true || return 1
     while read -r key _svc _ref; do
         prev=$(get_env_key "PREVIOUS_$key")
-        [ -n "$prev" ] && set_env_key "$ENV_FILE" "$key" "$prev"
-        delete_env_key "$ENV_FILE" "PREVIOUS_$key"
+        if [ -n "$prev" ]; then
+            set_env_key "$ENV_FILE" "$key" "$prev" || return 1
+            set_env_key "$ENV_FILE" "MANAGED_$key" "$prev" || return 1
+        fi
     done << EOF
 $(for pair in $UPGRADE_KEYS; do printf '%s - -\n' "${pair%%:*}"; done)
 EOF
     prev_core=$(get_env_key PREVIOUS_BITCOIN_IMAGE)
-    # consume the anchor even when it was empty (fresh installs have no core pin)
-    delete_env_key "$ENV_FILE" PREVIOUS_BITCOIN_IMAGE
     if [ -n "$prev_core" ]; then
-        set_env_key "$ENV_FILE" BITCOIND_IMAGE "$prev_core"
-        set_env_key "$ENV_FILE" MANAGED_BITCOIND_IMAGE "$prev_core"
+        set_env_key "$ENV_FILE" BITCOIND_IMAGE "$prev_core" || return 1
+        set_env_key "$ENV_FILE" MANAGED_BITCOIND_IMAGE "$prev_core" || return 1
     fi
     log "restarting services on rolled-back pins"
-    compose up -d$(active_up_targets)
-    compose up -d web-gui
+    restart_pinned_services || return 1
+    for pair in $UPGRADE_KEYS; do
+        delete_env_key "$ENV_FILE" "PREVIOUS_${pair%%:*}" || return 1
+    done
+    delete_env_key "$ENV_FILE" PREVIOUS_BITCOIN_IMAGE
+    delete_env_key "$ENV_FILE" NEXUS_RESTART_PENDING
 }
 
 # apply_request ACTION SERVICE NETWORK PRUNED - returns 0 on success.
@@ -317,6 +391,17 @@ apply_request() {
     case "$action:$service" in
         enable:bitcoin)
             [ -f "$ENV_FILE" ] || { log "env file missing: $ENV_FILE"; return 1; }
+            # Source installs that opted out initially leave both service
+            # passwords empty. Provision only missing credentials, never the
+            # wallet's existing seed storage key.
+            for btc_key in BITCOIN_RPC_PASSWORD BITCOIN_WALLET_HTTP_PASSWORD; do
+                if [ -z "$(get_env_key "$btc_key")" ]; then
+                    btc_value=$(rand_pass) || return 1
+                    [ "${#btc_value}" -eq 32 ] || return 1
+                    set_env_key "$ENV_FILE" "$btc_key" "$btc_value" || return 1
+                    unset btc_value
+                fi
+            done
             prune_flag=0; txindex_flag=1
             [ "$pruned" = "true" ] && { prune_flag=550; txindex_flag=0; }
             # bitcoind's command line interpolates BITCOIN_CORE_CHAIN/TXINDEX/
@@ -325,10 +410,13 @@ apply_request() {
             # container changed - benign and converges on retry (documented).
             set_env_key "$ENV_FILE" BITCOIN_ENABLED true
             set_env_key "$ENV_FILE" BITCOIN_NETWORK "$network"
-            # Bitcoin Core's -chain flag wants "main" for mainnet (same mapping
-            # init.sh uses); anything else passes through.
-            core_chain="main"
-            [ "$network" != "mainnet" ] && core_chain="$network"
+            # Bitcoin Core's -chain uses main/test, unlike the wallet.
+            case "$network" in
+                mainnet) core_chain=main ;;
+                testnet) core_chain=test ;;
+                regtest) core_chain=regtest ;;
+                *) return 1 ;;
+            esac
             set_env_key "$ENV_FILE" BITCOIN_CORE_CHAIN "$core_chain"
             set_env_key "$ENV_FILE" BITCOIN_PRUNE "$prune_flag"
             set_env_key "$ENV_FILE" BITCOIN_TXINDEX "$txindex_flag"
@@ -339,7 +427,7 @@ apply_request() {
             # crash-loop on a datadir they cannot write. This sidecar's
             # project mount is read-only, so the dirs are made through a
             # throwaway container on the docker socket we already hold.
-            ml_uid=$(get_env_key ML_USER_ID); [ -n "$ml_uid" ] || ml_uid=1000
+            ml_uid=$(get_env_key ML_USER_ID); [ -n "$ml_uid" ] || ml_uid=10001
             ml_gid=$(get_env_key ML_GROUP_ID); [ -n "$ml_gid" ] || ml_gid="$ml_uid"
             docker run --rm -v "$PROJECT_DIR:/pd" alpine:3.20 sh -c \
                 "mkdir -p /pd/bitcoin-data /pd/bitcoin-wallet-data && chown -R \"$ml_uid:$ml_gid\" /pd/bitcoin-data /pd/bitcoin-wallet-data" \
@@ -348,7 +436,7 @@ apply_request() {
             # Explicit service lists: a profile-wide `up -d` would also
             # recreate any other service whose config-hash changed - including
             # this sidecar itself (killing the request mid-flight) and web-gui.
-            compose --profile bitcoin up -d bitcoind btc-explorer bdk-wallet
+            compose --profile bitcoin up -d bitcoind btc-explorer bdk-wallet || return 1
             compose up -d web-gui
             ;;
         disable:bitcoin)
@@ -358,14 +446,17 @@ apply_request() {
             pf_remove bitcoin
             compose up -d web-gui
             ;;
-        purge:bitcoin)
-            log "stopping bitcoin services and purging downloaded bitcoin data"
-            compose stop $bitcoin_services
-            set_env_key "$ENV_FILE" BITCOIN_ENABLED false
-            pf_remove bitcoin
-            docker run --rm -v "$PROJECT_DIR:/pd" alpine:3.20 sh -c \
-                'rm -rf /pd/bitcoin-data/* /pd/bitcoin-data/.[!.]* /pd/bitcoin-data/..?* /pd/bitcoin-wallet-data/* /pd/bitcoin-wallet-data/.[!.]* /pd/bitcoin-wallet-data/..?* 2>/dev/null || true' \
-                || { log "purge helper failed"; return 1; }
+        purgechain:bitcoin)
+            log "stopping bitcoin services and clearing chain data only"
+            compose stop $bitcoin_services || return 1
+            set_env_key "$ENV_FILE" BITCOIN_ENABLED false || return 1
+            pf_remove bitcoin || return 1
+            # Do not mount the project or the BDK directory in the cleanup helper.
+            docker run --rm -v "$PROJECT_DIR/bitcoin-data:/chain" alpine:3.20 sh -ec '
+                for dir in /chain /chain/testnet3 /chain/regtest /chain/signet /chain/testnet4; do
+                    [ ! -L "$dir" ] || exit 1
+                    rm -rf "$dir/blocks" "$dir/chainstate" "$dir/indexes"
+                done' || { log "chain cleanup failed"; return 1; }
             compose up -d web-gui
             ;;
         enable:indexer)
@@ -382,7 +473,7 @@ apply_request() {
             pf_add indexer
             log "enabling indexer, starting containers"
             # Explicit service list - see the bitcoin branch above.
-            compose --profile indexer up -d postgres api-blockchain-scanner-daemon api-web-server
+            compose --profile indexer up -d postgres api-blockchain-scanner-daemon api-web-server || return 1
             compose up -d web-gui
             ;;
         disable:indexer)
@@ -422,14 +513,14 @@ process_file() {
     if [ $((now - mtime)) -gt "$MAX_REQ_AGE_SECS" ]; then
         write_result "$service" false "request expired (the enabler was not running for over a day)"
         log "expired request archived: $name"
-        mv "$path" "$path.expired"
+        mv -T "$path" "$path.expired"
         return 0
     fi
 
     # Only regular files are processed: a compromised web container could
     # plant a symlink to a device/FIFO (cat would block or OOM) or a
     # directory (would loop forever through the unreadable branch).
-    if [ ! -f "$path" ]; then
+    if [ -L "$path" ] || [ ! -f "$path" ]; then
         log "ignoring non-regular file: $name"
         if [ -d "$path" ]; then rm -rf "$path"; else rm -f "$path"; fi
         return 0
@@ -438,7 +529,14 @@ process_file() {
     # Claim first (atomic rename), then read the claimed file: reading the
     # live path would process stale content if the web container rewrote
     # the request between read and claim, silently dropping the new one.
-    mv "$path" "$path.lock" || return 0
+    claim="$CLAIMS_DIR/$name.lock"
+    mv -T "$path" "$claim" || return 0
+    path="$CLAIMS_DIR/$name"
+    if [ -L "$claim" ] || [ ! -f "$claim" ]; then
+        log "refusing non-regular request: $name"
+        rm -f "$path.lock"
+        return 0
+    fi
 
     # Size cap before reading: the volume is written by the web container,
     # and a planted multi-GB file would OOM the sidecar that holds the
@@ -450,7 +548,7 @@ process_file() {
         return 0
     fi
 
-    payload=$(cat "$path.lock") || { log "unreadable request: $name"; rm -f "$path.lock"; write_result "$service" false "unreadable request"; return 0; }
+    payload=$(head -c 65536 "$path.lock") || { log "unreadable request: $name"; rm -f "$path.lock"; write_result "$service" false "unreadable request"; return 0; }
     action=$(printf '%s' "$payload" | grep -o '"action":"[a-z]*"' | head -1 | cut -d'"' -f4)
     network=$(printf '%s' "$payload" | grep -o '"network":"[a-z]*"' | head -1 | cut -d'"' -f4)
     pruned=$(printf '%s' "$payload" | grep -o '"pruned":[^,}]*' | head -1 | cut -d: -f2 | tr -d '"' | tr -d ' \t')
@@ -458,7 +556,7 @@ process_file() {
     bitcoind=$(printf '%s' "$payload" | grep -o '"bitcoind":"[A-Za-z0-9._-]*"' | head -1 | cut -d'"' -f4)
 
     case "$action:$service" in
-        enable:bitcoin|disable:bitcoin|purge:bitcoin|enable:indexer|disable:indexer|upgrade:web-gui|rollback:web-gui) ;;
+        enable:bitcoin|disable:bitcoin|purgechain:bitcoin|enable:indexer|disable:indexer|upgrade:web-gui|rollback:web-gui) ;;
         *) write_result "$service" false "invalid action"; rm -f "$path.lock"; return 0 ;;
     esac
     if [ "$action" = "upgrade" ]; then
@@ -480,6 +578,11 @@ process_file() {
         case "$pruned" in true|false) ;; *) write_result "$service" false "invalid pruned flag"; rm -f "$path.lock"; return 0 ;; esac
     fi
 
+    if [ "$action" = upgrade ] && [ ! -e "$PROJECT_DIR/approved-releases/$tag.images" ]; then
+        write_result "$service" false "Awaiting host approval: $tag. Run tools/approve-release.sh $tag on the host." awaiting_approval
+        rm -f "$path.lock"
+        return 0
+    fi
     log "applying $action $service"
     if err=$(apply_request "$action" "$service" "$network" "$pruned" "$tag" "$bitcoind" 2>&1); then
         write_result "$service" true
@@ -511,18 +614,21 @@ main_loop() {
 # request queued while the sidecar was down wins: the stranded lock is
 # archived instead, otherwise the recovery would clobber it.
 recover_stale_locks() {
-    for l in "$REQUESTS_DIR"/*.req.lock; do
-        [ -e "$l" ] || return 0
-        if [ -e "${l%.lock}" ]; then
+    for l in "$CLAIMS_DIR"/*.req.lock "$REQUESTS_DIR"/*.req.lock; do
+        [ -e "$l" ] || continue
+        [ ! -L "$l" ] && [ -f "$l" ] || continue
+        target="$REQUESTS_DIR/$(basename "${l%.lock}")"
+        if [ -e "$target" ]; then
             log "stale lock $(basename "$l") loses to a newer request; archiving"
             mv "$l" "$l.expired"
             continue
         fi
         log "recovering interrupted request: $(basename "$l")"
-        mv "$l" "${l%.lock}"
+        mv -T "$l" "$target"
     done
 }
 
+prepare_inbox || { log 'cannot secure feature request inbox'; exit 1; }
 case "${1:-}" in
     --once)
         recover_stale_locks

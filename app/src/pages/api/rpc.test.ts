@@ -11,6 +11,7 @@ import { ALLOWED_RPC_METHODS } from '@/lib/rpc-allowlist';
 
 // vi.mock is hoisted before imports by Vitest
 vi.mock('@/lib/wallet-rpc', () => ({
+  walletInfo: async () => ({ wallet_id: 'active' }),
   rpcCall: vi.fn(),
   WalletRpcError: class WalletRpcError extends Error {
     code: number;
@@ -22,6 +23,7 @@ vi.mock('@/lib/wallet-rpc', () => ({
   },
 }));
 
+vi.mock('@/lib/prefs-db', () => ({ getPref: (key: string) => key === 'wallet.selection' ? { file: 'mintlayer.wallet', id: 'active' } : null }));
 vi.mock('@/lib/auth', () => ({
   checkRpcRateLimit: vi.fn().mockReturnValue(true),
   getClientAddress: vi.fn(),
@@ -44,10 +46,19 @@ function makeReq(body: unknown, ip = '1.2.3.4'): Request {
     headers: {
       'Content-Type': 'application/json',
       'x-forwarded-for': ip,
+      'X-Nexus-Wallet': 'active',
     },
     body: JSON.stringify(body),
   });
 }
+
+it.each(['address_show', 'address_new', 'account_balance', 'order_list_own', 'account_utxos', 'transaction_list_pending', 'staking_start', 'staking_stop', 'wallet_lock_private_keys'])('rejects stale %s requests before dispatch', async method => {
+  const request = makeReq({ method });
+  request.headers.set('X-Nexus-Wallet', 'previous');
+  const res = await POST(makeApiContext({ request }));
+  expect(res.status).toBe(409);
+  expect(rpcCall).not.toHaveBeenCalled();
+});
 
 async function postRpc(body: unknown, ip = '1.2.3.4') {
   const res = await POST(makeApiContext({

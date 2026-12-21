@@ -66,9 +66,9 @@ function isAmountField(v: unknown): boolean {
 }
 
 // ML-denominated variant: the coin's own precision cap applies.
-function isMlAmount(v: unknown): boolean {
+function isMlAmount(v: unknown, allowZero = false): boolean {
   return isObj(v) && typeof (v as Params).decimal === 'string' &&
-    isValidAmount((v as Params).decimal as string, COIN_DECIMALS);
+    isValidAmount((v as Params).decimal as string, COIN_DECIMALS, allowZero);
 }
 
 // Order legs carry either a decimal or an atom amount (NFTs trade in atoms).
@@ -133,7 +133,7 @@ function validateParams(action: string, p: Params): string | null {
       if (p.account !== 0) return 'account must be 0';
       if (!isMlAmount(p.amount)) return 'amount is invalid';
       // ML per block: the coin precision cap applies here too.
-      if (!isMlAmount(p.cost_per_block)) return 'cost_per_block is invalid';
+      if (!isMlAmount(p.cost_per_block, true)) return 'cost_per_block is invalid';
       if (typeof p.margin_ratio_per_thousand !== 'string' ||
           !DECIMAL_RE.test(p.margin_ratio_per_thousand) ||
           parseFloat(p.margin_ratio_per_thousand) <= 0 ||
@@ -267,12 +267,13 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
       if (transport) console.error('[stake-trade]', items.map(i => i.action).join(','), err.message);
       return json({
         ok: false,
-        error: transport ? 'The wallet service is unavailable. Check that all services are running.' : err.message,
+        outcome_unknown: transport,
+        error: transport ? 'The wallet service is unavailable. Check activity before repeating this operation.' : err.message,
         code_consumed: true,
         completed: results.length,
       }, 502);
     }
     console.error('[stake-trade]', items.map(i => i.action).join(','), err);
-    return json({ ok: false, error: 'Operation failed', code_consumed: true, completed: results.length }, 500);
+    return json({ ok: false, error: 'Operation failed', outcome_unknown: true, code_consumed: true, completed: results.length }, 500);
   }
 };

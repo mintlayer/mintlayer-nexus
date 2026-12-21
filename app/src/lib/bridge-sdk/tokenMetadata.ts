@@ -6,7 +6,7 @@ import { toGatewayUrl } from './gateway';
 /**
  * On-chain token metadata is UNTRUSTED content (anyone can register a
  * token). Everything here is strictly display-only: length-capped text,
- * http(s)-only links, gateway/http(s)-only icon URLs. It must never
+ * http(s)-only links, local gateway icons by default. It must never
  * feed amounts, decimals math, or addresses.
  */
 
@@ -60,11 +60,8 @@ const clipLink = (value: unknown): string | undefined => {
 };
 
 /**
- * Icon URLs may only be same-origin gateway paths (no protocol-relative
- * "//host", which would be cross-origin) or http(s) URLs. Note: the
- * deployed CSP restricts img-src to same-origin/data/blob, so external
- * http(s) icons fail closed at runtime - the allowance here exists for
- * environments without the CSP header.
+ * Automatic icon loads stay on the same-origin IPFS gateway unless the
+ * operator explicitly enables direct requests to issuer-controlled hosts.
  */
 const clipIcon = (value: unknown): string | undefined => {
   if (typeof value !== 'string' || value.trim().length === 0) return undefined;
@@ -73,7 +70,8 @@ const clipIcon = (value: unknown): string | undefined => {
   if (url.length > MAX_TEXT_LENGTH) return undefined;
   const sameOriginPath =
     url.startsWith('/') && !url.startsWith('//') && !url.includes('\\');
-  return sameOriginPath || isHttpUrl(url) ? url : undefined;
+  if (sameOriginPath && url.startsWith('/ipfs/')) return url;
+  return import.meta.env.PUBLIC_REMOTE_TOKEN_MEDIA === 'true' && /^https:\/\//i.test(url) ? url : undefined;
 };
 
 /** Integer decimals in the sane 0–18 range; display hint only. */
@@ -174,10 +172,9 @@ export async function resolveTokenMetadata(
 
   // Scheme allowlist before any fetch: the metadata document is chosen
   // by the token issuer, and fetching it from every viewer's browser
-  // would otherwise double as a tracking beacon. Only IPFS (via the
-  // same-origin gateway) and https are fetchable.
+  // would otherwise double as a tracking beacon.
   const trimmed = metadataUri.trim();
-  if (!trimmed.startsWith('ipfs:') && !trimmed.startsWith('https:')) {
+  if (!trimmed.startsWith('ipfs://') && !(import.meta.env.PUBLIC_REMOTE_TOKEN_MEDIA === 'true' && trimmed.startsWith('https://'))) {
     return null;
   }
 

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@/lib/step-up', () => ({
@@ -5,7 +6,9 @@ vi.mock('@/lib/step-up', () => ({
   totpFromBody: vi.fn(() => ''),
 }));
 
+const probe = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/wallet-rpc', () => ({
+  walletInfo: probe,
   rpcCall: vi.fn(),
   WalletRpcError: class WalletRpcError extends Error {
     code: number;
@@ -20,12 +23,88 @@ import { rpcCall, WalletRpcError } from '@/lib/wallet-rpc';
 import { requireStepUp } from '@/lib/step-up';
 
 beforeEach(() => {
+  probe.mockReset().mockResolvedValue({ wallet_id: 'A' });
   vi.mocked(requireStepUp).mockClear();
   vi.mocked(rpcCall).mockClear();
   vi.mocked(requireStepUp).mockReturnValue({ ok: true });
 });
 
 const TOTP = { totp_code: '654321' };
+
+it.each(['easy', 'expert'])('authorizes %s fungible-token publication before pinning files', async mode => {
+  const { POST } = await import('./token-manage');
+  const publish = vi.spyOn(await import('./ipfs-upload'), 'publishFile')
+    .mockImplementation(async () => Response.json({ ok: true, url: 'ipfs://fixture' }));
+  const submit = () => {
+    const form = new FormData();
+    form.set('operation', JSON.stringify({ action: 'token_issue_new', params: VALID.issue, ...TOTP }));
+    form.set('publish', 'yes');
+    if (mode === 'easy') form.set('token_name', 'fixture');
+    form.set(mode === 'easy' ? 'logo' : 'metadata_uri', new File(['test'], 'fixture.bin'));
+    return POST({ request: new Request('http://localhost/api/token-manage', { method: 'POST', body: form, headers: { 'X-Nexus-Wallet': 'A' } }) } as Parameters<typeof POST>[0]);
+  };
+  try {
+    vi.mocked(requireStepUp).mockReturnValueOnce({ ok: false, status: 401, error: 'Invalid code' });
+    expect((await submit()).status).toBe(401);
+    expect(publish).not.toHaveBeenCalled();
+    vi.mocked(rpcCall).mockResolvedValueOnce({ tx_id: 'test' });
+    expect((await submit()).status).toBe(200);
+    expect(publish).toHaveBeenCalledTimes(mode === 'easy' ? 2 : 1);
+    if (mode === 'easy') expect(JSON.parse(await publish.mock.calls[1][0].text())).toMatchObject({ name: 'fixture', image: 'ipfs://fixture' });
+    expect(rpcCall).toHaveBeenCalledWith('token_issue_new', expect.objectContaining({
+      metadata: expect.objectContaining({ metadata_uri: { hex: Buffer.from('ipfs://fixture').toString('hex') } }),
+    }));
+  } finally { publish.mockRestore(); }
+});
+
+it.each(['changed wallet', 'wrong digest'])('stops minting on %s during publication', async scenario => {
+  const { POST } = await import('./token-manage');
+  const publish = vi.spyOn(await import('./ipfs-upload'), 'publishFile').mockImplementation(async () => {
+    probe.mockResolvedValue({ wallet_id: 'B' });
+    return Response.json({ ok: true, url: 'ipfs://fixture' });
+  });
+  try {
+    const form = new FormData();
+    form.set('operation', JSON.stringify({ action: 'token_nft_issue_new', params: VALID.issue_nft, ...TOTP }));
+    form.set('publish', 'yes');
+    form.set('media_uri', new File([scenario === 'wrong digest' ? 'different' : 'test'], 'media.bin'));
+    const request = new Request('http://localhost/api/token-manage', { method: 'POST', body: form, headers: { 'X-Nexus-Wallet': 'A' } });
+    const response = await POST({ request } as Parameters<typeof POST>[0]);
+    expect(rpcCall).not.toHaveBeenCalled();
+    if (scenario === 'wrong digest') {
+      expect(response.status).toBe(400);
+      expect(requireStepUp).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
+    } else {
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ ok: false, code_consumed: true, error: expect.stringContaining('public') });
+    }
+  } finally { publish.mockRestore(); }
+});
+
+it('does not publish NFT media until the mint passes step-up', async () => {
+  const { POST } = await import('./token-manage');
+  const publish = vi.spyOn(await import('./ipfs-upload'), 'publishFile')
+    .mockResolvedValue(Response.json({ ok: true, url: 'ipfs://bafyexample' }));
+  const submit = () => {
+    const form = new FormData();
+    form.set('operation', JSON.stringify({ action: 'token_nft_issue_new', params: VALID.issue_nft, ...TOTP }));
+    form.set('publish', 'yes');
+    form.set('media_uri', new File(['test'], 'media.bin'));
+    return POST({ request: new Request('http://localhost/api/token-manage', { method: 'POST', body: form, headers: { 'X-Nexus-Wallet': 'A' } }) } as Parameters<typeof POST>[0]);
+  };
+  try {
+    vi.mocked(requireStepUp).mockReturnValueOnce({ ok: false, status: 401, error: 'Invalid code' });
+    expect((await submit()).status).toBe(401);
+    expect(publish).not.toHaveBeenCalled();
+    vi.mocked(rpcCall).mockResolvedValueOnce({ tx_id: 'test' });
+    expect((await submit()).status).toBe(200);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(rpcCall).toHaveBeenCalledWith('token_nft_issue_new', expect.objectContaining({
+      metadata: expect.objectContaining({ media_uri: { hex: Buffer.from('ipfs://bafyexample').toString('hex') } }),
+    }));
+  } finally { publish.mockRestore(); }
+});
 
 const VALID = {
   issue: {
@@ -44,7 +123,7 @@ const VALID = {
     account: 0,
     destination_address: 'ml1qsometestaddress0000000000000000000000000',
     metadata: {
-      media_hash: 'a'.repeat(32),
+      media_hash: createHash('sha256').update('test').digest('hex'),
       name: 'Test NFT',
       description: null,
       ticker: 'TNFT',

@@ -184,6 +184,14 @@ describe('POST /api/bitcoin/send', () => {
     expect(res.status).toBe(400);
   });
 
+  it('does not imply broadcast after a structured sync refusal', async () => {
+    vi.mocked(sendBitcoin).mockRejectedValueOnce(Object.assign(new Error('busy'), { status: 503, syncing: true }));
+    const { POST } = await import('@/pages/api/bitcoin/send');
+    const res = await POST(makeCtx({ address: 'bc1qabc', amount_btc: '0.5' }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ ok: false, code_consumed: true, error: expect.stringContaining('Nothing was sent') });
+  });
+
   it('proxies a valid send', async () => {
     vi.mocked(sendBitcoin).mockResolvedValue({ ok: true, txid: 'deadbeef' });
     const { POST } = await import('@/pages/api/bitcoin/send');
@@ -216,6 +224,15 @@ describe('POST /api/bitcoin/send', () => {
       }),
     } as never);
     expect(res.status).toBe(400);
+  });
+
+  it('preserves the transaction ID for an uncertain broadcast', async () => {
+    const txid = 'a'.repeat(64);
+    vi.mocked(sendBitcoin).mockRejectedValue(Object.assign(new Error('unknown'), { status: 502, txid }));
+    const { POST } = await import('@/pages/api/bitcoin/send');
+    const res = await POST(makeCtx({ address: 'bc1qabc', amount_btc: '0.5' }));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ ok: false, outcome_unknown: true, txid });
   });
 
   it('keeps the sidecar 503 as 503', async () => {

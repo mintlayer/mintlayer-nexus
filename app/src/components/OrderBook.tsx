@@ -8,6 +8,7 @@ import type { OrderInfo, TokenCurrency } from "@/lib/wallet-rpc";
 import { rpc } from '@/lib/client-rpc';
 import { getTokensInfoByIds } from '@/lib/token-info-client';
 import { stakeTrade } from '@/lib/stake-trade-client';
+import { UNKNOWN_WRITE } from '@/lib/write-outcome';
 import { TotpField } from '@/components/ui/TotpField';
 import { aggregateLevels, fmtQty } from '@/components/orderBookDepth';
 import { mulDecimal, divDecimal } from '@/lib/decimal';
@@ -64,12 +65,11 @@ function saveFavourites(favs: FavouriteEntry[]): void {
   }).catch(() => {});
 }
 
-// ── RPC helper ────────────────────────────────────────────────────────────────
-
 // ── Error translation ─────────────────────────────────────────────────────────
 
 function friendlyError(err: unknown): string {
   const raw = (err as Error)?.message ?? String(err);
+  if (raw.includes(UNKNOWN_WRITE)) return raw;
   const lower = raw.toLowerCase();
 
   if (lower.includes('not enough funds') || lower.includes('coin selection error')) {
@@ -145,6 +145,7 @@ function BuySellPanel({
   pairDecimals,
   onCreated,
   onPairRefresh,
+  onSubmitting,
   prefill,
 }: {
   selectedTokenId: string | null;
@@ -157,6 +158,7 @@ function BuySellPanel({
   pairDecimals: number;
   onCreated: () => void;
   onPairRefresh: () => void;
+  onSubmitting: (pending: boolean) => void;
   /** Order-book rows never execute here - a click prefills this form. */
   prefill: { side: "buy" | "sell"; price: string; amount: string } | null;
 }) {
@@ -186,8 +188,8 @@ function BuySellPanel({
   const effectiveTicker  = selectedTokenId ? ticker : (tokenId ? tokenId.slice(0, 8) + "…" : "TOKEN");
 
   // Best prices from the loaded pair order book
-  const bestAsk = pairAsks[0];
-  const bestBid = pairBids[0];
+  const bestAsk = selectedTokenId ? pairAsks[0] : undefined;
+  const bestBid = selectedTokenId ? pairBids[0] : undefined;
 
   const bestAskPrice = bestAsk?.existing_order_data
     ? calcPrice(bestAsk.existing_order_data.ask_balance.decimal, bestAsk.existing_order_data.give_balance.decimal)
@@ -240,6 +242,8 @@ function BuySellPanel({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
+    onSubmitting(true);
     setLoading(true);
     setError(null);
     try {
@@ -334,6 +338,7 @@ function BuySellPanel({
       setError(friendlyError(err));
     } finally {
       setLoading(false);
+      onSubmitting(false);
     }
   };
 
@@ -820,6 +825,8 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
 
   // ── Pair selector state ──
   const [favourites, setFavourites] = useState<FavouriteEntry[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
   const [pairAsks, setPairAsks] = useState<OrderInfo[]>([]); // give Token, ask ML
   const [pairBids, setPairBids] = useState<OrderInfo[]>([]); // give ML, ask Token
@@ -835,6 +842,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
   // Incremented each time a new pair is selected; loadPairOrders checks it before
   // writing state so stale in-flight responses are silently discarded.
   const loadSeqRef = useRef(0);
+  const activePair = useRef<string | null>(null);
 
   // Extra tickers resolved from order token IDs not already in favourites
   const resolvedTokenIds = useRef(new Set<string>());
@@ -967,6 +975,8 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
   ]);
 
   const loadPairOrders = async (tokenId: string) => {
+    // A previous form's submission can finish after the pair has changed.
+    if (activePair.current !== tokenId) return;
     const seq = ++loadSeqRef.current;
     setPairLoading(true);
     setPairError(null);
@@ -1040,8 +1050,14 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
   };
 
   const handlePairChange = (tokenId: string) => {
+    if (submittingRef.current) return;
     const id = tokenId || null;
+    activePair.current = id;
+    ++loadSeqRef.current;
+    setPairLoading(false);
+    setPairError(null);
     setSelectedTokenId(id);
+    setTokenBalance(null);
     setPairAsks([]);
     setPairBids([]);
     // Drop the previous pair's decimals NOW: deselection loads nothing, so
@@ -1049,10 +1065,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
     // against the wrong precision (false rejections one way, a burned TOTP
     // the other) until some future pair load replaced it.
     setPairDecimalsOverride(null);
-    // A row-click prefill from the previous pair must not survive: the form
-    // would otherwise sit at the old pair's price and place a nonsense
-    // order on the new one. (Null is ignored by the panel effect, so typed
-    // values are kept.)
+    // The form is keyed by pair; never reapply a previous row's terms.
     setBookPrefill(null);
     if (id) loadPairOrders(id);
   };
@@ -1119,6 +1132,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
             <div className="flex items-center gap-3 flex-wrap">
               <label className="text-sm text-gray-400 shrink-0">Trading pair:</label>
               <select
+                disabled={submitting}
                 value={selectedTokenId ?? ""}
                 onChange={e => handlePairChange(e.target.value)}
                 className="rounded-lg bg-gray-800 border border-gray-700 text-gray-100 px-3 py-2 text-sm
@@ -1190,6 +1204,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
         <h2 id="place-order" className="text-base font-semibold text-gray-200 mb-3 scroll-mt-4">Place Order</h2>
         <div className="rounded-xl bg-gray-900 border border-gray-800 p-6">
           <BuySellPanel
+            key={selectedTokenId ?? 'manual'}
             selectedTokenId={selectedTokenId}
             ticker={selectedTicker}
             pairAsks={pairAsks}
@@ -1198,6 +1213,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
             tokenBalance={tokenBalance}
             pairDecimals={pairDecimalsOverride ?? balanceTokens.find(b => b.tokenId === selectedTokenId)?.decimals ?? 18}
             onCreated={refreshOwn}
+            onSubmitting={pending => { submittingRef.current = pending; setSubmitting(pending); }}
             onPairRefresh={() => selectedTokenId && loadPairOrders(selectedTokenId)}
             prefill={bookPrefill}
           />

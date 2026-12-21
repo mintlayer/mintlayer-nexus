@@ -6,8 +6,7 @@
  *   approve(spender, amount) -> deposit(token, amount, mintlayerAddress)
  *
  * Amounts are handled as token-unit decimal strings; conversion to wei is
- * done with ethers.parseUnits using the token's decimals from the bridge
- * config (all bridged ERC20s are 18-decimal).
+ * done with ethers.parseUnits using the token's on-chain decimals.
  */
 import { BrowserProvider, Contract, formatUnits, parseUnits } from 'ethers';
 
@@ -179,10 +178,10 @@ export async function depositToBridge(
   bridgeContractAddress: string,
   tokenAddress: string,
   amount: string,
-  decimals: number,
   mintlayerAddress: string,
   onProgress?: (phase: 'approve' | 'deposit') => void,
   expectedChainId?: number,
+  beforeDeposit?: () => Promise<void>,
 ): Promise<string> {
   if (!bridgeContractAddress) {
     throw new Error('Bridge contract address is not configured.');
@@ -208,16 +207,11 @@ export async function depositToBridge(
   // tokens (USDC et al.) are not 18, and the config carries no value.
   // ethers v6 decodes uint8 returns as bigint: convert before the
   // integer check or the guard rejects every honest answer.
-  let resolvedDecimals = decimals;
-  try {
-    const n = Number(await token.decimals());
-    if (Number.isInteger(n) && n >= 0 && n <= 36) {
-      resolvedDecimals = n;
-    }
-  } catch {
-    /* keep the caller-provided fallback */
+  const precision = await token.decimals().catch(() => null);
+  if (typeof precision !== 'bigint' || precision < 0n || precision > 36n) {
+    throw new EvmError('Could not verify token decimals. Check your connection and try again.');
   }
-  const amountWei = parseUnits(amount, resolvedDecimals);
+  const amountWei = parseUnits(amount, Number(precision));
 
   // Skip the approve round-trip when the bridge already has enough
   // allowance for this deposit (reads can fail on some providers -
@@ -262,6 +256,7 @@ export async function depositToBridge(
 
   const bridge = new Contract(bridgeContractAddress, BRIDGE_DEPOSIT_ABI, signer);
   onProgress?.('deposit');
+  await beforeDeposit?.();
   const depositTx = await bridge.deposit(tokenAddress, amountWei, mintlayerAddress);
   return depositTx.hash;
 }

@@ -80,6 +80,8 @@ class RenderInstallerTest(unittest.TestCase):
                 self.assertIn(enabled, source)
                 self.assertIn(yes, source)
                 self.assertIn('mintlayer/bdk-wallet:1.0.0-rc7', source)
+                self.assertIn('${ML_WEB_GUI_IMAGE:-mintlayer/web-gui:1.0.0-rc7}', source)
+                self.assertGreaterEqual(source.count('BITCOIN_WALLET_SOCKET:'), 2)
                 self.assertNotIn('ghcr.io/mintlayer/web-gui/bdk-wallet:latest', source)
             with self.assertRaises(ValueError):
                 write_installers(path, bitcoin_tag='latest')

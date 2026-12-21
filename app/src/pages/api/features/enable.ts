@@ -42,6 +42,23 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: 'Invalid request body' }, 400);
   }
 
+  // Reconfigure only storage mode. The supervisor owns the active network;
+  // never infer it from a stale browser status response or switch networks.
+  if (body.action === 'mode') {
+    if (!isDesktopRuntime() || body.service !== 'bitcoin' || typeof body.pruned !== 'boolean' || 'network' in body || 'services' in body) {
+      return json({ ok: false, error: 'Invalid Bitcoin mode change' }, 400);
+    }
+    if (!isBitcoinEnabled() || await isRequestPending('bitcoin')) {
+      return json({ ok: false, error: 'Bitcoin must be enabled and idle to change mode' }, 409);
+    }
+    try {
+      const queued = await queueFeatureRequest({ action: 'mode', service: 'bitcoin', pruned: body.pruned });
+      return queued ? json({ ok: true, queued: true, service: 'bitcoin' }, 202)
+        : json({ ok: false, error: 'A request is already queued' }, 409);
+    } catch {
+      return json({ ok: false, error: 'Could not queue Bitcoin mode change' }, 503);
+    }
+  }
   const isBatch = Array.isArray(body.services);
   const rawItems: Record<string, unknown>[] = isBatch
     ? (body.services as unknown[]).filter(

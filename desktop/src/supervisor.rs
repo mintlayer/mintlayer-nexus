@@ -99,7 +99,9 @@ fn resolve_dev_app_dir() -> Result<PathBuf> {
             return Ok(fs::canonicalize(&candidate).unwrap_or(candidate));
         }
     }
-    anyhow::bail!("could not locate Astro app directory (set ML_ASTRO_APP_DIR or build Tauri resources)")
+    anyhow::bail!(
+        "could not locate Astro app directory (set ML_ASTRO_APP_DIR or build Tauri resources)"
+    )
 }
 
 pub fn open_log_stdio(logs_dir: &Path, name: &str) -> Result<(Stdio, Stdio)> {
@@ -139,6 +141,7 @@ pub struct StackSupervisor {
     node_daemon: Option<Child>,
     wallet_daemon: Option<Child>,
     astro_server: Option<Child>,
+    pub(crate) enrollment_grant: String,
     pub indexer: IndexerSupervisor,
     pub bitcoin: BitcoinSupervisor,
     pub sleep_inhibitor: SleepInhibitor,
@@ -155,6 +158,7 @@ impl StackSupervisor {
             node_daemon: None,
             wallet_daemon: None,
             astro_server: None,
+            enrollment_grant: String::new(),
             indexer,
             bitcoin,
             sleep_inhibitor: SleepInhibitor::new(),
@@ -169,14 +173,19 @@ impl StackSupervisor {
     /// -> optional local `indexer` -> optional local `bitcoin` -> `astro` SSR server).
     pub async fn start_all(&mut self) -> Result<()> {
         self.config.resolve_runtime_ports()?;
-        self.config.save(&self.layout.root)?;
         self.sleep_inhibitor.set_enabled(self.config.prevent_sleep);
 
         self.start_node_daemon()?;
-        wait_for_tcp_port(self.config.node_rpc_port, Duration::from_secs(20));
+        anyhow::ensure!(
+            wait_for_tcp_port(self.config.node_rpc_port, Duration::from_secs(20)),
+            "Node RPC startup timed out"
+        );
 
         self.start_wallet_daemon()?;
-        wait_for_tcp_port(self.config.wallet_rpc_port, Duration::from_secs(15));
+        anyhow::ensure!(
+            wait_for_tcp_port(self.config.wallet_rpc_port, Duration::from_secs(15)),
+            "Wallet RPC startup timed out"
+        );
 
         if self.config.indexer_enabled {
             if let Err(err) = self.indexer.start(&self.config).await {
@@ -190,19 +199,9 @@ impl StackSupervisor {
             }
         }
 
-        self.start_astro_server()?;
-        let astro_log = self.layout.logs_dir.join("astro-web.log");
-        // Allow up to 90s for cold first-launch Windows Defender Real-Time AV scanning of
-        // bundled JS modules, while failing immediately (<200ms) if node exits prematurely.
-        wait_for_child_port(
-            &mut self.astro_server,
-            "Astro local web server",
-            self.config.web_gui_port,
-            &astro_log,
-            Duration::from_secs(90),
-        )?;
+        self.start_astro_server(Duration::from_secs(90))?;
 
-        Ok(())
+        self.config.save(&self.layout.root)
     }
 
     fn start_node_daemon(&mut self) -> Result<()> {
@@ -220,19 +219,27 @@ impl StackSupervisor {
             .env("RUST_LOG", "info")
             .env("ML_MAINNET_NODE_RPC_BIND_ADDRESS", &bind_addr)
             .env("ML_TESTNET_NODE_RPC_BIND_ADDRESS", &bind_addr)
-            .env("ML_MAINNET_NODE_RPC_USERNAME", &self.config.node_rpc_username)
-            .env("ML_MAINNET_NODE_RPC_PASSWORD", &self.config.node_rpc_password)
-            .env("ML_TESTNET_NODE_RPC_USERNAME", &self.config.node_rpc_username)
-            .env("ML_TESTNET_NODE_RPC_PASSWORD", &self.config.node_rpc_password)
+            .env(
+                "ML_MAINNET_NODE_RPC_USERNAME",
+                &self.config.node_rpc_username,
+            )
+            .env(
+                "ML_MAINNET_NODE_RPC_PASSWORD",
+                &self.config.node_rpc_password,
+            )
+            .env(
+                "ML_TESTNET_NODE_RPC_USERNAME",
+                &self.config.node_rpc_username,
+            )
+            .env(
+                "ML_TESTNET_NODE_RPC_PASSWORD",
+                &self.config.node_rpc_password,
+            )
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(stderr);
 
-        info!(
-            "starting node-daemon ({}) on {}",
-            net.as_str(),
-            bind_addr
-        );
+        info!("starting node-daemon ({}) on {}", net.as_str(), bind_addr);
         match cmd.spawn() {
             Ok(child) => {
                 self.node_daemon = Some(child);
@@ -267,7 +274,10 @@ impl StackSupervisor {
                 "ML_MAINNET_WALLET_RPC_DAEMON_NODE_RPC_PASSWORD",
                 &self.config.node_rpc_password,
             )
-            .env("ML_MAINNET_WALLET_RPC_DAEMON_RPC_BIND_ADDRESS", &wallet_bind)
+            .env(
+                "ML_MAINNET_WALLET_RPC_DAEMON_RPC_BIND_ADDRESS",
+                &wallet_bind,
+            )
             .env(
                 "ML_MAINNET_WALLET_RPC_DAEMON_RPC_USERNAME",
                 &self.config.wallet_rpc_username,
@@ -285,7 +295,10 @@ impl StackSupervisor {
                 "ML_TESTNET_WALLET_RPC_DAEMON_NODE_RPC_PASSWORD",
                 &self.config.node_rpc_password,
             )
-            .env("ML_TESTNET_WALLET_RPC_DAEMON_RPC_BIND_ADDRESS", &wallet_bind)
+            .env(
+                "ML_TESTNET_WALLET_RPC_DAEMON_RPC_BIND_ADDRESS",
+                &wallet_bind,
+            )
             .env(
                 "ML_TESTNET_WALLET_RPC_DAEMON_RPC_USERNAME",
                 &self.config.wallet_rpc_username,
@@ -317,7 +330,8 @@ impl StackSupervisor {
         Ok(())
     }
 
-    pub fn start_astro_server(&mut self) -> Result<()> {
+    fn start_astro_server(&mut self, timeout: Duration) -> Result<()> {
+        let indexer_ready = self.config.indexer_enabled && self.indexer.running();
         let entry = self
             .binaries
             .astro_app_dir
@@ -331,17 +345,27 @@ impl StackSupervisor {
             );
         }
 
-        let (stdout, stderr) = open_log_stdio(&self.layout.logs_dir, "astro-web")?;
+        let (_, stderr) = open_log_stdio(&self.layout.logs_dir, "astro-web")?;
+        self.enrollment_grant = crate::config::random_hex(32);
         let net_str = self.config.network.as_str();
         let wallet_rpc_cmd = format!("wallet-rpc-daemon {net_str}");
 
         let mut cmd = Command::new(&self.binaries.node_runtime);
         apply_no_window(&mut cmd);
         cmd.arg("--disable-warning=ExperimentalWarning")
-            .arg(&entry)
+            .args([
+                "--input-type=module",
+                "-e",
+                include_str!("../scripts/start-astro.mjs"),
+            ])
             .current_dir(&self.binaries.astro_app_dir)
+            .env("ML_ENROLLMENT_GRANT", &self.enrollment_grant)
             .env("ML_RUNTIME", "desktop")
             .env("HOST", "127.0.0.1")
+            .env(
+                "INDEXER_START_FAILED",
+                (self.config.indexer_enabled && !indexer_ready).to_string(),
+            )
             .env("PORT", self.config.web_gui_port.to_string())
             .env("NETWORK", net_str)
             .env("WALLET_RPC_CMD", wallet_rpc_cmd)
@@ -360,11 +384,7 @@ impl StackSupervisor {
             .env("NODE_RPC_PASSWORD", &self.config.node_rpc_password)
             .env(
                 "INDEXER_ENABLED",
-                if self.config.indexer_enabled {
-                    "true"
-                } else {
-                    "false"
-                },
+                if indexer_ready { "true" } else { "false" },
             )
             .env(
                 "INDEXER_URL",
@@ -412,44 +432,83 @@ impl StackSupervisor {
             .env("PLUGINS_DIR", &self.layout.plugins_dir)
             .env("FEATURE_REQUESTS_DIR", &self.layout.requests_dir)
             .stdin(Stdio::null())
-            .stdout(stdout)
+            .stdout(Stdio::piped())
             .stderr(stderr);
 
         info!("starting Astro SSR server at {}", self.web_url());
-        let child = cmd
-            .spawn()
-            .with_context(|| format!("failed to spawn Node runtime {:?}", self.binaries.node_runtime))?;
+        let mut child = cmd.spawn().with_context(|| {
+            format!(
+                "failed to spawn Node runtime {:?}",
+                self.binaries.node_runtime
+            )
+        })?;
+        let pipe = child
+            .stdout
+            .take()
+            .context("missing server readiness pipe")?;
+        let (send, ready) = std::sync::mpsc::channel();
+        let expected = format!("NEXUS_READY {}", self.config.web_gui_port);
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            for line in BufReader::new(pipe)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                if line == expected {
+                    let _ = send.send(());
+                }
+            }
+        });
         self.astro_server = Some(child);
-        Ok(())
+        let result = wait_for_child_port(
+            &mut self.astro_server,
+            "Astro local web server",
+            self.config.web_gui_port,
+            &self.layout.logs_dir.join("astro-web.log"),
+            timeout,
+            &ready,
+        );
+        if result.is_err() {
+            stop_child(&mut self.astro_server, "astro-web");
+            self.enrollment_grant.clear();
+        }
+        result
     }
 
     pub fn restart_astro_server(&mut self) -> Result<()> {
         stop_child(&mut self.astro_server, "astro-web");
-        self.start_astro_server()?;
-        let astro_log = self.layout.logs_dir.join("astro-web.log");
-        wait_for_child_port(
-            &mut self.astro_server,
-            "Astro local web server",
-            self.config.web_gui_port,
-            &astro_log,
-            Duration::from_secs(45),
-        )?;
-        Ok(())
+        self.start_astro_server(Duration::from_secs(45))
+    }
+
+    pub fn web_child_running(&mut self) -> bool {
+        self.astro_server
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
     }
 
     pub async fn switch_network(&mut self, network: MlNetwork) -> Result<()> {
-        if self.config.network == network {
+        if self.config.network == network && self.web_child_running() {
             return Ok(());
         }
         info!("switching desktop stack to {}", network.as_str());
+        let previous = self.config.clone();
         self.shutdown_all().await;
         self.config.network = network;
         // Keep Bitcoin network aligned unless explicitly configured to regtest
         if self.config.bitcoin_network != "regtest" {
             self.config.bitcoin_network = network.as_str().to_string();
         }
-        self.config.save(&self.layout.root)?;
-        self.start_all().await
+        let switch = self.start_all().await;
+        if let Err(err) = switch {
+            self.shutdown_all().await;
+            self.config = previous;
+            if let Err(restore) = self.start_all().await {
+                self.shutdown_all().await;
+                anyhow::bail!("Switch failed: {err:#}. Restore failed: {restore:#}. Select the network to retry.");
+            }
+            return Err(err.context("Previous network restored"));
+        }
+        Ok(())
     }
 
     pub fn set_prevent_sleep(&mut self, enabled: bool) -> Result<()> {
@@ -572,7 +631,7 @@ pub fn read_log_tail(log_path: &Path, max_lines: usize, max_bytes: usize) -> Str
     slice.join("\n")
 }
 
-/// Wait for `127.0.0.1:<port>` to accept TCP connections while monitoring `slot` so that if
+/// Wait for the child's private readiness pipe while monitoring `slot` so that if
 /// the child process crashes prematurely we fail immediately (<200ms) with the log tail instead
 /// of waiting out the full timeout and navigating WebView2 to a dead port.
 pub fn wait_for_child_port(
@@ -581,13 +640,10 @@ pub fn wait_for_child_port(
     port: u16,
     log_path: &Path,
     timeout: Duration,
+    ready: &std::sync::mpsc::Receiver<()>,
 ) -> Result<()> {
     let deadline = Instant::now() + timeout;
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     while Instant::now() < deadline {
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
-            return Ok(());
-        }
         if let Some(child) = slot.as_mut() {
             if let Ok(Some(status)) = child.try_wait() {
                 let _ = slot.take();
@@ -599,6 +655,11 @@ pub fn wait_for_child_port(
                     log_path.display()
                 );
             }
+            if ready.try_recv().is_ok() {
+                return Ok(());
+            }
+        } else {
+            anyhow::bail!("{label} has no running child");
         }
         std::thread::sleep(Duration::from_millis(150));
     }
@@ -652,6 +713,7 @@ mod tests {
             unused_port,
             &log_path,
             Duration::from_secs(30),
+            &std::sync::mpsc::channel().1,
         )
         .unwrap_err();
         let elapsed = started.elapsed();
@@ -661,7 +723,10 @@ mod tests {
             "expected fail-fast (<3s), took {elapsed:?}"
         );
         let msg = format!("{err:#}");
-        assert!(msg.contains("exited prematurely during startup"), "got: {msg}");
+        assert!(
+            msg.contains("exited prematurely during startup"),
+            "got: {msg}"
+        );
         assert!(msg.contains("ERR_INVALID_FILE_URL_PATH"), "got: {msg}");
         assert!(slot.is_none());
 
@@ -669,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn wait_for_child_port_succeeds_immediately_when_port_is_listening() {
+    fn unrelated_listener_is_not_child_readiness() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let mut slot: Option<Child> = None;
@@ -681,7 +746,8 @@ mod tests {
             port,
             &log_path,
             Duration::from_secs(2),
+            &std::sync::mpsc::channel().1,
         )
-        .unwrap();
+        .unwrap_err();
     }
 }

@@ -253,6 +253,19 @@ describe('verifyTOTP', () => {
 
 // ── Login rate limiting ───────────────────────────────────────────────────────
 
+it('bounds concurrent sign-ins per client and across the worker', async () => {
+  const { reserveLogin } = await import('./auth');
+  const releases = Array.from({ length: 8 }, (_, i) => reserveLogin(`test-${Math.floor(i / 2)}`));
+  expect(releases.every(Boolean)).toBe(true);
+  expect(reserveLogin('other')).toBeNull();
+  releases[7]?.();
+  expect(reserveLogin('test-0')).toBeNull();
+  const free = reserveLogin('other');
+  expect(free).toBeTypeOf('function');
+  free?.();
+  releases.slice(0, 7).forEach(release => release?.());
+});
+
 describe('checkLoginRateLimit / recordLoginFailure', () => {
   // Fresh module instance per test to reset the in-memory Map
   let checkLoginRateLimit: (ip: string) => boolean;

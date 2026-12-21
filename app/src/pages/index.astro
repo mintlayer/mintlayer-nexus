@@ -8,13 +8,15 @@ import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
 import {
   getBalance, walletBestBlock, getStakingStatus, listCreatedBlocks,
   nodePeerCount, nodeVersion, getTokensInfo,
-  listPendingTransactions, openWallet, ensureWalletOpen,
+  listPendingTransactions, openWallet, ensureWalletOpen, walletInfo,
   isWalletNotOpenError, isWalletRpcTimeoutError, WalletRpcError,
   type BlockInfo,
 } from '@/lib/wallet-rpc';
-import { getDaemonWalletPath } from '@/lib/paths';
+import { walletReturnPath } from '@/lib/wallet-request';
+import { selectionMatchesForm, walletNetwork, confirmOpenedWallet, SelectionRequired, WalletBusy, selectedWallet, verifySelectedWallet, withWalletLifecycle } from '@/lib/wallet-selection';
+import { getClientAddress } from '@/lib/auth';
+import { withWalletPasswordLimit } from '@/lib/password-change';
 
-const WALLET_PATH = getDaemonWalletPath();
 
 // ── Handle password form POST ─────────────────────────────────────────────────
 
@@ -24,11 +26,27 @@ if (Astro.request.method === 'POST') {
   const form = await Astro.request.formData();
   if (form.get('action') === 'open_with_password') {
     const password = form.get('password')?.toString() || undefined;
+    let opened = false;
     try {
-      await openWallet(WALLET_PATH, password);
+      await withWalletPasswordLimit(getClientAddress(Astro.request, Astro.clientAddress), () =>
+        withWalletLifecycle(async () => {
+          if (!selectionMatchesForm(form)) throw new SelectionRequired('Wallet or network changed.');
+          const wallet = selectedWallet();
+          await openWallet(wallet.rpc, password);
+          opened = true;
+          await confirmOpenedWallet(wallet.id, walletInfo);
+        }));
       // Redirect to GET so a refresh doesn't re-POST
-      return new Response(null, { status: 302, headers: { Location: '/' } });
+      return Astro.redirect(walletReturnPath(Astro.url, '/'), 303);
     } catch (err) {
+      if (err instanceof SelectionRequired || err instanceof WalletBusy) {
+        return new Response('<p>Wallet or network changed, or another operation is in progress. <a href="/">Reload the dashboard</a> and verify the wallet.</p>', {
+          status: 409, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+        });
+      }
+      // A slow post-open probe must never put the password POST into the
+      // polling/reload loop. A fresh GET will verify the daemon identity.
+      if (opened || isWalletRpcTimeoutError(err)) return Astro.redirect(walletReturnPath(Astro.url, '/'), 303);
       passwordError = (err as Error).message;
     }
   }
@@ -78,25 +96,40 @@ async function populateOpenWalletDashboard(firstBestBlock: BlockInfo) {
   }
 }
 
-if (!syncOnly) {
+if (!syncOnly && !passwordError) {
   try {
     // Probe with a 4s timeout first so we don't queue 7 parallel 30s RPC calls
     // behind a multi-minute wallet catch-up scan.
-    const best = await walletBestBlock({ timeoutMs: 4_000 });
-    await populateOpenWalletDashboard(best);
+    await withWalletLifecycle(async () => {
+      const wallet = selectedWallet();
+      const block = await walletBestBlock({ timeoutMs: 4_000 });
+      await verifySelectedWallet(wallet.id, () => walletInfo({ timeoutMs: 4_000 }));
+      Astro.locals.walletId = wallet.id ?? '';
+      await populateOpenWalletDashboard(block);
+    });
   } catch (err) {
     if (isWalletNotOpenError(err)) {
-      const openRes = await ensureWalletOpen(WALLET_PATH);
+      const openRes = await withWalletLifecycle(async () => {
+        const wallet = selectedWallet();
+        const result = await ensureWalletOpen(wallet.rpc);
+        if (result.status === 'ok') await confirmOpenedWallet(wallet.id, walletInfo);
+        return result;
+      }).catch((error: Error) => ({ status: 'error' as const, error }));
       if (openRes.status === 'needs_password') {
         needsPassword = true;
       } else if (openRes.status === 'not_found') {
-        return Astro.redirect('/setup', 302);
+        return Astro.redirect(walletReturnPath(Astro.url, '/setup'), 302);
       } else if (openRes.status === 'ok') {
         // Wallet just auto-opened! Try a quick 3s read; if it immediately started
         // scanning a large block gap against the synced node, show the live sync card.
         try {
-          const best = await walletBestBlock({ timeoutMs: 3_000 });
-          await populateOpenWalletDashboard(best);
+          await withWalletLifecycle(async () => {
+            const current = selectedWallet();
+            await verifySelectedWallet(current.id, () => walletInfo({ timeoutMs: 3_000 }));
+            Astro.locals.walletId = current.id ?? '';
+            const best = await walletBestBlock({ timeoutMs: 3_000 });
+            await populateOpenWalletDashboard(best);
+          });
         } catch (afterOpenErr) {
           if (isWalletRpcTimeoutError(afterOpenErr)) {
             walletSyncing = true;
@@ -104,6 +137,8 @@ if (!syncOnly) {
             walletError = (afterOpenErr as Error).message;
           }
         }
+      } else if (openRes.error instanceof SelectionRequired) {
+        walletError = openRes.error.message;
       } else if (isWalletRpcTimeoutError(openRes.error)) {
         walletSyncing = true;
       }
@@ -157,7 +192,7 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
     <div id="wallet-opening-screen" class="rounded-lg border border-gray-700 bg-gray-900 p-8 mb-6 text-center">
       <div class="inline-block w-6 h-6 border-2 border-mint-500 border-t-transparent rounded-full animate-spin mb-4"></div>
       <p class="text-gray-300 font-medium mb-1">Opening wallet…</p>
-      <p id="wallet-opening-msg" role="alert" tabindex="-1" class="text-sm text-gray-500 focus:outline-none">Loading local wallet file (mintlayer.wallet)…</p>
+      <p id="wallet-opening-msg" role="alert" tabindex="-1" class="text-sm text-gray-500 focus:outline-none">Loading the selected wallet…</p>
       <div id="wallet-opening-actions" class="hidden mt-4 flex gap-3 justify-center">
         <button type="button" id="wallet-open-retry" class="rounded-lg bg-mint-600 hover:bg-mint-700 px-4 py-2 text-sm font-semibold text-white transition-colors">Retry</button>
         <a href="/setup" class="rounded-lg border border-gray-700 hover:bg-gray-800 px-4 py-2 text-sm font-semibold text-gray-300 transition-colors">Wallet setup</a>
@@ -176,6 +211,7 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
   {walletError && !daemonOffline && (
     <div role="alert" class="rounded-lg border border-red-700 bg-red-900/30 p-4 mb-6 text-red-300 text-sm">
       <strong class="font-semibold">Error:</strong> {walletError}
+      {walletError.includes('through Setup') && <a class="underline" href="/setup">Open Setup</a>}
       <a href="/setup" class="ml-2 underline hover:text-red-100">Open / create wallet →</a>
     </div>
   )}
@@ -327,6 +363,8 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
         )}
 
         <form method="POST" class="space-y-4">
+          <input type="hidden" name="network" value={walletNetwork()} />
+          <input type="hidden" name="wallet_id" value={Astro.locals.walletId ?? ''} />
           <input type="hidden" name="action" value="open_with_password" />
           <div>
             <label for="wallet-password" class="block text-xs text-gray-400 mb-1">Password</label>
@@ -383,7 +421,8 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
         } else if (data.status === 'needs_password') {
           window.location.reload(); // reload so server renders the password modal
         } else if (data.status === 'not_found') {
-          window.location.href = '/setup';
+          const failed = new URLSearchParams(location.search).get('switchFailed');
+          window.location.href = failed === 'mainnet' || failed === 'testnet' ? `/setup?switchFailed=${failed}` : '/setup';
         } else if (data.status === 'syncing') {
           if (openingMsg) openingMsg.textContent = data.message ?? 'Scanning wallet blocks against local node…';
           window.setTimeout(() => window.location.reload(), 5000);
@@ -417,7 +456,7 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
       try {
         const res = await fetch('/api/wallet-open', { method: 'POST' });
         const data = await res.json() as { ok?: boolean; status?: string };
-        if (data.ok || data.status === 'needs_password' || data.status === 'not_found') {
+        if (data.ok || data.status === 'needs_password' || data.status === 'not_found' || data.status === 'error') {
           window.clearInterval(poll);
           window.location.reload();
         }

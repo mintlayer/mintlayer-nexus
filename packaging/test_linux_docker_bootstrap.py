@@ -93,15 +93,15 @@ prepare_linux_docker
                 self.assertEqual('admin action: systemctl start docker.service' in run.stdout, expected == 0)
                 self.assertIn('restart policies', run.stdout)
 
-    def test_failed_docker_download_never_executes_installer(self):
+    def test_missing_docker_requires_signed_packages_without_remote_execution(self):
         run = self.shell('''
 require_docker_admin() { :; }
-curl() { return 22; }
+curl() { echo 'UNEXPECTED download'; exit 99; }
 docker_admin() { echo 'UNEXPECTED execution'; exit 99; }
 install_linux_docker
 ''', 'yes\n')
         self.assertEqual(run.returncode, 1)
-        self.assertIn('Could not download the Docker installer', run.stderr)
+        self.assertIn('signed package repository', run.stderr)
         self.assertNotIn('UNEXPECTED', run.stdout)
 
     def test_remote_context_is_not_changed(self):

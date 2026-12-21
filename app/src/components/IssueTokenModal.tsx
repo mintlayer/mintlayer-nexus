@@ -3,6 +3,7 @@ import { submitWithToast } from '@/lib/toastStore';
 import { watchTx } from '@/lib/txWatcher';
 import { CopyButton } from '@/components/CopyButton';
 import { rpc } from '@/lib/client-rpc';
+import { issuedTokensKey } from '@/lib/wallet-client';
 import { tokenManage } from '@/lib/token-manage-client';
 import { toHexField } from '@/lib/token-utils';
 import { TotpField } from '@/components/ui/TotpField';
@@ -16,15 +17,6 @@ interface Props {
   ipfsEnabled: boolean;
   onClose: () => void;
   onIssued?: (tokenId: string) => void;
-}
-
-async function uploadFile(file: File): Promise<string> {
-  const form = new FormData();
-  form.append('file', file);
-  const res = await fetch('/api/ipfs-upload', { method: 'POST', body: form });
-  const data = await res.json() as { ok: boolean; url?: string; error?: { message: string } };
-  if (!data.ok) throw new Error(data.error?.message ?? 'Upload failed');
-  return data.url!;
 }
 
 export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Props) {
@@ -45,7 +37,7 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
 
   // Expert mode fields
   const [metadataUri, setMetadataUri] = useState('');
-  const [uploading, setUploading] = useState(false);
+  const [metadataFile, setMetadataFile] = useState<File | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [issuedTokenId, setIssuedTokenId] = useState<string | null>(null);
@@ -60,25 +52,16 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
         const first = addrs.find(a => !a.used) ?? addrs[addrs.length - 1];
         if (first) setDestAddress(first.address);
       })
-      .catch(() => { /* leave blank, user types manually */ });
+      .catch(() => setError('Could not load the authority address. Verify your wallet before minting.'));
   }, []);
-
-  async function handleExpertUpload(file: File) {
-    setUploading(true);
-    setError(null);
-    try {
-      const url = await uploadFile(file);
-      setMetadataUri(url);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setUploading(false);
-    }
-  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
+    const easy = mode === 'easy' && ipfsEnabled;
+    const publish = easy || (mode === 'expert' && metadataFile !== null);
+    if (publish && !window.confirm('Publish the selected token metadata and any logo publicly to IPFS? Files may remain public even if minting fails.')) return;
     setSubmitting(true);
 
     const token_supply =
@@ -87,21 +70,13 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
         : { type: supplyType };
 
     try {
-      let resolvedMetadataUri = metadataUri;
-
-      if (mode === 'easy' && ipfsEnabled) {
-        // 1. Upload logo if provided
-        let logoUrl: string | undefined;
-        if (logoFile) {
-          logoUrl = await uploadFile(logoFile);
-        }
-
-        // 2. Build and upload metadata JSON
-        const meta: Record<string, unknown> = { name, description, symbol: ticker, decimals };
-        if (logoUrl) meta.image = logoUrl;
-        const jsonBlob = new Blob([JSON.stringify(meta)], { type: 'application/json' });
-        const jsonFile = new File([jsonBlob], 'metadata.json', { type: 'application/json' });
-        resolvedMetadataUri = await uploadFile(jsonFile);
+      const publication = publish ? new FormData() : undefined;
+      if (easy && publication) {
+        publication.set('token_name', name);
+        publication.set('token_description', description);
+        if (logoFile) publication.set('logo', logoFile);
+      } else if (metadataFile) {
+        publication?.set('metadata_uri', metadataFile);
       }
 
       let newTokenId = '';
@@ -120,12 +95,12 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
           metadata: {
             token_ticker: ticker,
             number_of_decimals: decimals,
-            metadata_uri: resolvedMetadataUri ? toHexField(resolvedMetadataUri) : '',
+            metadata_uri: mode === 'expert' && !publish && metadataUri ? toHexField(metadataUri) : '',
             token_supply,
             is_freezable: isFreezable,
           },
           options: {},
-        }, totp);
+        }, totp, publication);
         if (!r.ok) {
           if (r.code_consumed) {
             setTotp('');
@@ -143,9 +118,11 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
 
       // Persist to localStorage so "My Issued Tokens" can show it even at zero balance
       try {
-        const stored = JSON.parse(localStorage.getItem('ml_issued_tokens') ?? '[]') as Array<{ tokenId: string; ticker: string; decimals: number; issuedAt: number; txId?: string }>;
+        const key = issuedTokensKey();
+        if (!key) return;
+        const stored = JSON.parse(localStorage.getItem(key) ?? '[]') as Array<{ tokenId: string; ticker: string; decimals: number; issuedAt: number; txId?: string }>;
         stored.unshift({ tokenId: newTokenId, ticker, decimals, issuedAt: Date.now(), txId: newTxId });
-        localStorage.setItem('ml_issued_tokens', JSON.stringify(stored));
+        localStorage.setItem(key, JSON.stringify(stored));
       } catch { /* ignore - non-critical */ }
     } catch (err) {
       setError((err as Error).message);
@@ -180,7 +157,7 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
         <h2 className="text-base font-semibold text-gray-100">Issue Fungible Token</h2>
         <div className="flex items-center gap-3">
           <ModeToggle mode={mode} onChange={setMode} />
-          <button onClick={onClose} className="text-gray-500 hover:text-gray-300 text-xl leading-none">✕</button>
+          <button disabled={submitting} onClick={onClose} className="text-gray-500 hover:text-gray-300 text-xl leading-none">✕</button>
         </div>
       </div>
 
@@ -297,7 +274,7 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
             ipfsEnabled ? (
               <div>
                 <label className="block text-xs text-gray-400 mb-1">Logo image <span className="text-gray-500">(optional)</span></label>
-                <label className="flex items-center gap-3 rounded-lg border border-dashed border-gray-700 px-4 py-3 cursor-pointer hover:border-gray-500 hover:bg-gray-800/40 transition-colors">
+                <label className="focus-within:ring-2 focus-within:ring-mint-400 flex items-center gap-3 rounded-lg border border-dashed border-gray-700 px-4 py-3 cursor-pointer hover:border-gray-500 hover:bg-gray-800/40 transition-colors">
                   {logoFile ? (
                     <span className="text-sm text-green-400">{logoFile.name}</span>
                   ) : (
@@ -306,11 +283,11 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
                   <input
                     type="file"
                     accept="image/*"
-                    className="hidden"
+                    aria-label="Select token logo" className="sr-only"
                     onChange={e => setLogoFile(e.target.files?.[0] ?? null)}
                   />
                 </label>
-                <p className="text-xs text-gray-500 mt-1">Will be uploaded to IPFS automatically.</p>
+                <p className="text-xs text-gray-500 mt-1">Published to IPFS only after you confirm and authorize minting.</p>
               </div>
             ) : (
               <div className="rounded-lg border border-amber-800 bg-amber-900/20 px-4 py-3 text-amber-300 text-xs">
@@ -328,14 +305,18 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
                 <input
                   id="metadata-uri-optional"
                   value={metadataUri}
-                  onChange={e => setMetadataUri(e.target.value)}
+                  onChange={e => { setMetadataFile(null); setMetadataUri(e.target.value); }}
                   placeholder="ipfs://… or https://…"
                   className={`${input} flex-1`}
                 />
                 {ipfsEnabled && (
-                  <label className={`shrink-0 rounded-lg border border-gray-700 px-3 py-2 text-xs text-gray-300 cursor-pointer hover:bg-gray-800 transition-colors ${uploading ? 'opacity-50 pointer-events-none' : ''}`}>
-                    {uploading ? 'Uploading…' : 'Upload'}
-                    <input type="file" className="hidden" disabled={uploading} onChange={e => e.target.files?.[0] && handleExpertUpload(e.target.files[0])} />
+                  <label className={`focus-within:ring-2 focus-within:ring-mint-400 shrink-0 rounded-lg border border-gray-700 px-3 py-2 text-xs text-gray-300 cursor-pointer hover:bg-gray-800 transition-colors ${submitting ? 'opacity-50 pointer-events-none' : ''}`}>
+                    {metadataFile?.name ?? 'Choose file'}
+                    <input type="file" aria-label="Upload token metadata" className="sr-only" disabled={submitting} onChange={e => {
+                      const file = e.target.files?.[0];
+                      if (file) { setMetadataUri(''); setMetadataFile(file); }
+                      e.target.value = '';
+                    }} />
                   </label>
                 )}
               </div>
@@ -372,7 +353,7 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
           <TotpField value={totp} onChange={setTotp} inputRef={totpRef} disabled={submitting} />
         </div>
         <div className="flex gap-3 px-6 py-4 shrink-0 sticky bottom-0 bg-gray-900">
-          <button type="button" onClick={onClose} className={cancelBtn}>Cancel</button>
+          <button type="button" disabled={submitting} onClick={onClose} className={cancelBtn}>Cancel</button>
           <button type="submit" disabled={submitting || totp.length !== 6} className={submitBtn}>
             {submitting ? 'Minting…' : 'Mint Token'}
           </button>

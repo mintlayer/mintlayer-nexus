@@ -57,21 +57,19 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
 
   try {
     const result = await sendBitcoin({ address, amountBtc, feeRateSatVb });
+    if (!result?.txid) return json({ ok: false, outcome_unknown: true, error: 'Check Bitcoin history before sending again.' }, 502);
     return json(result);
   } catch (err) {
     const status = (err as { status?: number }).status ?? 500;
-    console.error('[bitcoin/send]', err);
-    // The sidecar returns sanitized messages; network-level failures get a
-    // generic one so raw fetch internals never reach the client.
-    const message =
-      status === 503
-        ? 'Bitcoin wallet service unavailable'
-        : status === 504
-          ? 'The send timed out - the transaction may or may not have been broadcast. Check History before sending again to avoid paying twice.'
-          : ((err as Error).message || 'Bitcoin send failed');
-    return json(
-      { ok: false, error: message },
-      status === 503 ? 503 : status === 504 ? 504 : status === 409 ? 409 : 400,
-    );
+    if (status === 503 && (err as { syncing?: boolean }).syncing === true) {
+      return json({ ok: false, code_consumed: true, error: 'Wallet is syncing. Nothing was sent. Wait for sync to finish and use a new code.' }, 409);
+    }
+    if (status >= 500) {
+      const txid = (err as { txid?: string }).txid;
+      return json({ ok: false, outcome_unknown: true, txid,
+        error: 'Broadcast status unknown. Check Bitcoin history before sending again to avoid paying twice.' },
+        status === 503 || status === 504 ? status : 502);
+    }
+    return json({ ok: false, error: (err as Error).message || 'Bitcoin send failed' }, status === 409 ? 409 : 400);
   }
 };

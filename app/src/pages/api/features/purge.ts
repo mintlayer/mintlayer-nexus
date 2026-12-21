@@ -11,8 +11,7 @@ import {
 
 /**
  * POST /api/features/purge - stop the local Bitcoin service (if running) and
- * delete downloaded Bitcoin Core blocks + BDK wallet sync cache (`bitcoin-data`
- * and `bitcoin-wallet-data`) to reclaim SSD space.
+ * delete only regenerable Bitcoin Core chain directories. Never clear wallet data.
  *
  * Always requires a fresh single-use 2FA TOTP code (both Desktop and Docker)
  * because wiping local chain data is destructive and requires a full resync

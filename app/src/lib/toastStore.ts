@@ -8,6 +8,8 @@ import { explorerBase } from '@/lib/explorer-base';
 export type ToastStatus = 'pending' | 'confirmed' | 'failed' | 'untracked';
 
 export interface TxToast {
+  /** Hide only the pending notification, not its confirmation watcher. */
+  hidden?: boolean;
   id: string;       // same as txId
   txId: string;
   explorerUrl: string;

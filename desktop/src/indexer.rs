@@ -47,9 +47,25 @@ impl IndexerSupervisor {
         }
     }
 
+    pub fn running(&mut self) -> bool {
+        [&mut self.scanner_daemon, &mut self.api_web_server]
+            .into_iter()
+            .all(|slot| {
+                slot.as_mut()
+                    .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+            })
+    }
+
     pub async fn start(&mut self, cfg: &DesktopConfig) -> Result<()> {
         self.stop().await;
+        let result = self.start_components(cfg).await;
+        if result.is_err() {
+            self.stop().await;
+        }
+        result
+    }
 
+    async fn start_components(&mut self, cfg: &DesktopConfig) -> Result<()> {
         let install_dir = self.layout.postgres_dir.join("runtime");
         let pg_data_dir = self
             .layout
@@ -101,6 +117,11 @@ impl IndexerSupervisor {
             .await
             .context("failed to start embedded PostgreSQL")?;
 
+        self.postgres = Some(pg);
+        let pg = self
+            .postgres
+            .as_ref()
+            .context("missing PostgreSQL instance")?;
         if !pg
             .database_exists(&cfg.postgres_db)
             .await
@@ -110,8 +131,6 @@ impl IndexerSupervisor {
                 .await
                 .with_context(|| format!("failed to create database {}", cfg.postgres_db))?;
         }
-        self.postgres = Some(pg);
-
         self.start_scanner_daemon(cfg)?;
         self.start_api_web_server(cfg)?;
 
@@ -126,7 +145,10 @@ impl IndexerSupervisor {
             }
         }
 
-        wait_for_tcp_port(cfg.indexer_api_port, Duration::from_secs(15));
+        anyhow::ensure!(
+            wait_for_tcp_port(cfg.indexer_api_port, Duration::from_secs(15)),
+            "Indexer API did not become ready; check api-web-server.log"
+        );
         Ok(())
     }
 
@@ -188,7 +210,10 @@ impl IndexerSupervisor {
             .env("ML_API_WEB_SRV_NODE_RPC_USERNAME", &cfg.node_rpc_username)
             .env("ML_API_WEB_SRV_NODE_RPC_PASSWORD", &cfg.node_rpc_password)
             .env("ML_API_WEB_SRV_POSTGRES_HOST", "127.0.0.1")
-            .env("ML_API_WEB_SRV_POSTGRES_PORT", cfg.postgres_port.to_string())
+            .env(
+                "ML_API_WEB_SRV_POSTGRES_PORT",
+                cfg.postgres_port.to_string(),
+            )
             .env("ML_API_WEB_SRV_POSTGRES_USER", BOOTSTRAP_SUPERUSER)
             .env("ML_API_WEB_SRV_POSTGRES_PASSWORD", &cfg.postgres_password)
             .env("ML_API_WEB_SRV_POSTGRES_DATABASE", &cfg.postgres_db)
@@ -295,13 +320,10 @@ pub fn seed_bundled_postgres_runtime(
                 .and_then(|s| s.strip_suffix(".tar.gz"))
             {
                 // Accept both `postgresql-19.0.0.tar.gz` and `postgresql-19.0.0-<triple>.tar.gz`
-                let ver: String = rest
-                    .split('-')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if ver.split('.').count() == 3 && ver.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                let ver: String = rest.split('-').next().unwrap_or("").trim().to_string();
+                if ver.split('.').count() == 3
+                    && ver.chars().all(|c| c.is_ascii_digit() || c == '.')
+                {
                     found_archive = Some((ver, path));
                     break 'outer;
                 }
@@ -617,11 +639,19 @@ pub async fn watch_feature_requests(supervisor: SharedSupervisor) {
             let outcome: Result<()> = match (req.service.as_str(), req.action.as_str()) {
                 ("indexer", "enable") => {
                     info!("enabling local embedded PostgreSQL indexer");
-                    let cfg_snapshot = sup.config.clone();
-                    sup.indexer.start(&cfg_snapshot).await.and_then(|()| {
-                        sup.config.indexer_enabled = true;
-                        sup.config.save(&sup.layout.root)
-                    })
+                    let mut next = sup.config.clone();
+                    next.indexer_enabled = true;
+                    let started = sup
+                        .indexer
+                        .start(&next)
+                        .await
+                        .and_then(|()| next.save(&sup.layout.root));
+                    if started.is_ok() {
+                        sup.config = next;
+                    } else {
+                        sup.indexer.stop().await;
+                    }
+                    started
                 }
                 ("indexer", "disable") => {
                     info!("disabling local embedded PostgreSQL indexer");
@@ -649,13 +679,43 @@ pub async fn watch_feature_requests(supervisor: SharedSupervisor) {
                         }
                     }
                 }
+                ("bitcoin", "mode") => {
+                    if let (true, Some(pruned), None) =
+                        (sup.config.bitcoin_enabled, req.pruned, &req.network)
+                    {
+                        let previous = sup.config.clone();
+                        let mut next = previous.clone();
+                        next.bitcoin_pruned = pruned;
+                        match sup
+                            .bitcoin
+                            .start(&next)
+                            .await
+                            .and_then(|_| next.save(&sup.layout.root))
+                        {
+                            Ok(()) => {
+                                sup.config = next;
+                                Ok(())
+                            }
+                            Err(err) => match sup.bitcoin.start(&previous).await {
+                                Ok(()) => {
+                                    Err(err.context("Mode change failed; previous mode restored"))
+                                }
+                                Err(restore) => Err(anyhow::anyhow!(
+                                    "Mode change failed: {err:#}; restart failed: {restore:#}"
+                                )),
+                            },
+                        }
+                    } else {
+                        Err(anyhow::anyhow!("Invalid mode change for this Bitcoin node"))
+                    }
+                }
                 ("bitcoin", "disable") => {
                     info!("disabling local Bitcoin node + BDK wallet");
                     sup.bitcoin.stop();
                     sup.config.bitcoin_enabled = false;
                     sup.config.save(&sup.layout.root)
                 }
-                ("bitcoin", "purge") => {
+                ("bitcoin", "purgechain") => {
                     info!("stopping local Bitcoin node and purging downloaded Bitcoin chain data");
                     requires_astro_restart = sup.config.bitcoin_enabled;
                     sup.bitcoin.purge_data().and_then(|()| {
@@ -739,14 +799,20 @@ mod tests {
         assert_eq!(settings.username, "postgres");
         assert_eq!(settings.host, "127.0.0.1");
         assert_eq!(
-            settings.configuration.get("listen_addresses").map(String::as_str),
+            settings
+                .configuration
+                .get("listen_addresses")
+                .map(String::as_str),
             Some("127.0.0.1")
         );
         assert_eq!(
             settings.configuration.get("fsync").map(String::as_str),
             Some("on")
         );
-        assert_eq!(settings.password_file, layout.postgres_dir.join(".pgpass.init"));
+        assert_eq!(
+            settings.password_file,
+            layout.postgres_dir.join(".pgpass.init")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -755,7 +821,11 @@ mod tests {
     fn backfills_missing_utc_timezone_aliases_from_universal() {
         let dir = std::env::temp_dir().join(format!("ml-nexus-tz-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let etc = dir.join("19.0.0").join("share").join("timezone").join("Etc");
+        let etc = dir
+            .join("19.0.0")
+            .join("share")
+            .join("timezone")
+            .join("Etc");
         fs::create_dir_all(&etc).unwrap();
         fs::write(etc.join("Universal"), b"TZif2-mock-utc").unwrap();
 

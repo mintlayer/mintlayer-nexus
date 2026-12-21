@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 export interface PostWalletServicesStepProps {
   /** How the Mintlayer wallet was just initialized on /setup. */
   walletOrigin: 'create' | 'import' | 'upload';
+  seedStored?: boolean;
   walletPath?: string;
   btcNote?: string;
+  selectionUnconfirmed?: boolean;
   indexerAlreadyEnabled: boolean;
   bitcoinAlreadyEnabled: boolean;
   featureEnablerAvailable: boolean;
@@ -28,8 +30,10 @@ interface FeatureStatusResponse {
 
 export default function PostWalletServicesStep({
   walletOrigin,
+  seedStored,
   walletPath,
   btcNote,
+  selectionUnconfirmed,
   indexerAlreadyEnabled,
   bitcoinAlreadyEnabled,
   featureEnablerAvailable,
@@ -239,6 +243,16 @@ export default function PostWalletServicesStep({
     }, isDesktop ? 1200 : 2500);
   }
 
+  if (selectionUnconfirmed) {
+    return (
+      <div role="alert" className="max-w-xl space-y-3 rounded-xl border border-amber-700 p-5 text-amber-200">
+        <p>The wallet file was created, but its selection could not be saved. Keep your recovery phrase and do not repeat setup.</p>
+        <p className="break-all font-mono">{walletPath}</p>
+        <a className="underline" href="/management/wallet">Check the wallet in Settings before using it</a>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-5xl space-y-6">
       {/* Wallet initialized confirmation banner */}
@@ -252,12 +266,11 @@ export default function PostWalletServicesStep({
         {walletPath && (
           <p className="mt-1.5 text-xs text-gray-400">
             Wallet file: <span className="font-mono text-gray-300 break-all">{walletPath}</span>
-            {walletOrigin === 'create' && (
-              <span className="text-gray-500">
-                {' '}· You can view your seed phrase later in{' '}
-                <strong className="text-gray-400">Settings → Wallet → Show Seed Phrase</strong>.
-              </span>
-            )}
+            {walletOrigin === 'create' && (seedStored ? (
+              <span> · You can view your seed phrase later in Management → Wallet → Show Seed Phrase.</span>
+            ) : (
+              <span className="block text-amber-300">This wallet cannot show your seed phrase again. Keep your written backup safe.</span>
+            ))}
           </p>
         )}
         {btcNote && <p className="mt-1.5 text-xs text-mint-300">{btcNote}</p>}

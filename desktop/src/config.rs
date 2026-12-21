@@ -213,7 +213,8 @@ impl DesktopConfig {
         self.bitcoin_p2p_port = pick_available_loopback_port(self.bitcoin_p2p_port, &reserved)?;
         reserved.push(self.bitcoin_p2p_port);
 
-        self.bitcoin_wallet_port = pick_available_loopback_port(self.bitcoin_wallet_port, &reserved)?;
+        self.bitcoin_wallet_port =
+            pick_available_loopback_port(self.bitcoin_wallet_port, &reserved)?;
         Ok(())
     }
 }
@@ -265,7 +266,20 @@ impl AppLayout {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&bitcoin_wallet_data_dir, fs::Permissions::from_mode(0o700));
+            let _ =
+                fs::set_permissions(&bitcoin_wallet_data_dir, fs::Permissions::from_mode(0o700));
+            // Protect existing databases and SQLite side files before starting Node.
+            fs::set_permissions(&prefs_dir, fs::Permissions::from_mode(0o700))?;
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let file = prefs_dir.join(format!("mintlayer_prefs.sqlite{suffix}"));
+                if file.try_exists()? {
+                    anyhow::ensure!(
+                        file.symlink_metadata()?.is_file(),
+                        "invalid preferences file"
+                    );
+                    fs::set_permissions(file, fs::Permissions::from_mode(0o600))?;
+                }
+            }
         }
 
         Ok(Self {
@@ -297,7 +311,7 @@ fn random_alnum(len: usize) -> String {
         .collect()
 }
 
-fn random_hex(num_bytes: usize) -> String {
+pub(crate) fn random_hex(num_bytes: usize) -> String {
     let mut bytes = vec![0u8; num_bytes];
     rand::thread_rng().fill(&mut bytes[..]);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -370,6 +384,27 @@ mod tests {
         assert_eq!(cfg1.wallet_rpc_password, cfg2.wallet_rpc_password);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restricts_existing_preferences_and_side_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("nexus-prefs-{}", random_alnum(16)));
+        let prefs = root.join("prefs");
+        fs::create_dir_all(&prefs).unwrap();
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let file = prefs.join(format!("mintlayer_prefs.sqlite{suffix}"));
+            fs::write(&file, b"test").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        AppLayout::prepare(root.clone()).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&prefs), 0o700);
+        for entry in fs::read_dir(&prefs).unwrap() {
+            assert_eq!(mode(&entry.unwrap().path()), 0o600);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

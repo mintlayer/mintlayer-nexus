@@ -1,6 +1,11 @@
 import type { APIRoute } from 'astro';
+import { createHash } from 'node:crypto';
+import { verifySelectedWallet } from '@/lib/wallet-selection';
+import { readFormWithinLimit, readJsonWithinLimit } from '@/lib/api-utils';
+import { publishFile, withUploadSlot } from './ipfs-upload';
+import { toHexField } from '@/lib/token-utils';
 import { json } from '@/lib/api-utils';
-import { rpcCall, WalletRpcError } from '@/lib/wallet-rpc';
+import { rpcCall, walletInfo, WalletRpcError } from '@/lib/wallet-rpc';
 import { requireStepUp, totpFromBody } from '@/lib/step-up';
 import { isValidAmount } from '@/lib/validation';
 
@@ -151,13 +156,58 @@ function validateParams(action: string, p: Params): string | null {
   }
 }
 
+async function pin(file: File) {
+  const response = await publishFile(file);
+  const published = await response.json() as { ok?: boolean; url?: string };
+  if (!response.ok || !published.ok || !published.url?.startsWith('ipfs://')) throw new Error('Pin failed');
+  return published.url;
+}
+
+async function publishMetadata(form: FormData, metadata: Params, fungible: boolean) {
+  if (fungible && form.has('token_name')) {
+    const logo = form.get('logo');
+    const image = logo instanceof File ? await pin(logo) : undefined;
+    const doc = { name: form.get('token_name'), description: form.get('token_description') ?? '',
+      symbol: metadata.token_ticker, decimals: metadata.number_of_decimals, image };
+    const file = new File([JSON.stringify(doc)], 'metadata.json', { type: 'application/json' });
+    metadata.metadata_uri = toHexField(await pin(file));
+    return;
+  }
+  const fields = fungible ? ['metadata_uri'] : ['media_uri', 'icon_uri', 'additional_metadata_uri'];
+  for (const field of fields) {
+    const file = form.get(field);
+    if (file instanceof File) metadata[field] = toHexField(await pin(file));
+  }
+}
+
 export const POST: APIRoute = async ({ request, clientAddress }) => {
+  if (request.headers.get('content-type')?.startsWith('multipart/form-data')) {
+    return withUploadSlot(async () => {
+      const form = await readFormWithinLimit(request, 50 * 1024 * 1024 + 128 * 1024);
+      if (!form) return json({ ok: false, error: 'Invalid or oversized token upload (50 MB total).' }, 413);
+      return handleOperation(request, clientAddress, form);
+    });
+  }
+  return handleOperation(request, clientAddress);
+};
+
+async function handleOperation(request: Request, clientAddress?: string, form?: FormData) {
   let action = '';
   let params: Params = {};
   let body: Record<string, unknown> = {};
   try {
-    body = (await request.json()) as Record<string, unknown>;
+    body = form ? JSON.parse(String(form.get('operation'))) : await readJsonWithinLimit<Record<string, unknown>>(request, 128 * 1024) ?? {};
     if (typeof body.action === 'string') action = body.action;
+    if (form && (!['token_issue_new', 'token_nft_issue_new'].includes(action) || form.get('publish') !== 'yes')) {
+      return json({ ok: false, error: 'Confirm public token publication.' }, 400);
+    }
+    if (form && action === 'token_issue_new') {
+      const easy = typeof form.get('token_name') === 'string';
+      const expert = form.get('metadata_uri') instanceof File;
+      if (easy === expert || (expert && form.has('logo')) || form.get('token_description') instanceof File) {
+        return json({ ok: false, error: 'Choose a single token metadata source.' }, 400);
+      }
+    }
     if (isObj(body.params)) params = body.params as Params;
   } catch {
     return json({ ok: false, error: 'Invalid request body' }, 400);
@@ -174,11 +224,34 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: invalid }, 400);
   }
 
+  const media = form?.get('media_uri');
+  if (action === 'token_nft_issue_new' && media instanceof File) {
+    const digest = createHash('sha256').update(new Uint8Array(await media.arrayBuffer())).digest('hex');
+    if ((params.metadata as Params).media_hash !== digest) {
+      return json({ ok: false, error: 'Media digest does not match the selected file. Select the file again.' }, 400);
+    }
+  }
   const stepUp = requireStepUp(totpFromBody(body), request, clientAddress as string | undefined);
   if (!stepUp.ok) {
     return json({ ok: false, error: stepUp.error }, stepUp.status);
   }
 
+  // Pin only after authorizing this exact mint. Do not retry uploads or the
+  // wallet call if the response is lost.
+  if (form) {
+    try {
+      await publishMetadata(form, params.metadata as Params, action === 'token_issue_new');
+    } catch {
+      return json({ ok: false, code_consumed: true, error: 'Publication failed. No mint was submitted; some files may already be public.' }, 422);
+    }
+    // Provider calls can take minutes. The local lease cannot exclude a
+    // separate daemon client opening a different wallet during publication.
+    try {
+      await verifySelectedWallet(request.headers.get('X-Nexus-Wallet'), walletInfo);
+    } catch {
+      return json({ ok: false, code_consumed: true, error: 'Wallet identity could not be confirmed. Files may be public, but no mint was submitted.' }, 409);
+    }
+  }
   try {
     const result = await rpcCall<Record<string, unknown>>(action, params);
     return json({ ok: true, result });
@@ -197,11 +270,12 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
       if (transport) console.error('[token-manage]', action, err.message);
       return json({
         ok: false,
-        error: transport ? 'The wallet service is unavailable. Check that all services are running.' : err.message,
+        outcome_unknown: transport,
+        error: transport ? 'The wallet service is unavailable. Check activity before repeating this operation.' : err.message,
         code_consumed: true,
       }, 502);
     }
     console.error('[token-manage]', action, err);
-    return json({ ok: false, error: 'Token operation failed', code_consumed: true }, 500);
+    return json({ ok: false, error: 'Token operation failed', outcome_unknown: true, code_consumed: true }, 500);
   }
 };

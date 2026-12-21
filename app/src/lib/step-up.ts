@@ -105,7 +105,7 @@ export function verifyAndBurnTotpCode(
   if (keys.some((k) => usedCodes.has(k))) {
     return { ok: false, error: TOTP_ERRORS.used, reason: 'used' };
   }
-  if (!verifyTOTP(code, secret)) {
+  if (!verifyTOTP(code, secret, now)) {
     if (throttleKey) {
       const entry = totpFailures.get(throttleKey);
       if (!entry || now >= entry.firstAt + TOTP_FAILURE_WINDOW_MS) {
@@ -117,7 +117,8 @@ export function verifyAndBurnTotpCode(
     return { ok: false, error: TOTP_ERRORS.invalid, reason: 'invalid' };
   }
   if (throttleKey) totpFailures.delete(throttleKey);
-  const expiry = (period + 2) * 30 * 1000;
+  // The latest candidate (T+1) remains eligible through T+2 inclusive.
+  const expiry = (period + 3) * 30 * 1000;
   for (const k of keys) usedCodes.set(k, expiry);
   return { ok: true };
 }

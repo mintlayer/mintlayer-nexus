@@ -23,12 +23,12 @@ export type BitcoinNetwork = (typeof BITCOIN_NETWORKS)[number];
 
 /** Actions are per service: profiles enable/disable (and bitcoin purge), the app upgrades/rolls back. */
 export const SERVICE_ACTIONS = {
-  bitcoin: ['enable', 'disable', 'purge'],
+  bitcoin: ['enable', 'disable', 'purge', 'mode'],
   indexer: ['enable', 'disable'],
   'web-gui': ['upgrade', 'rollback'],
 } as const satisfies Record<FeatureService, readonly string[]>;
 
-export type FeatureAction = 'enable' | 'disable' | 'purge' | 'upgrade' | 'rollback';
+export type FeatureAction = 'enable' | 'disable' | 'purge' | 'mode' | 'upgrade' | 'rollback';
 
 /** Release tag as accepted by the enabler: v-prefixed, shell-safe charset. */
 export const RELEASE_TAG_RE = /^v[0-9][A-Za-z0-9.\-]*$/;
@@ -50,6 +50,7 @@ export interface FeatureRequest {
 
 export interface FeatureResult {
   ok: boolean;
+  awaitingApproval?: boolean;
   at: number | null;
   error?: string;
 }
@@ -93,12 +94,13 @@ export async function isRequestPending(service: FeatureService): Promise<boolean
     await stat(requestPath(service));
     return true;
   } catch { /* fall through to the claim check */ }
-  try {
-    await stat(`${requestPath(service)}.lock`);
-    return true;
-  } catch {
-    return false;
+  for (const claim of [`${requestPath(service)}.lock`, join(requestsDir(), '.claimed', `${service}.req.lock`)]) {
+    try {
+      await stat(claim);
+      return true;
+    } catch { /* desktop and Compose use different claim directories */ }
   }
+  return false;
 }
 
 /**
@@ -136,8 +138,11 @@ export async function queueFeatureRequest(req: FeatureRequest): Promise<boolean>
   // Compact JSON, fixed field order, enum-validated values only - the sidecar
   // parses with exact-match greps and rejects anything else.
   const body = JSON.stringify({
-    action: req.action,
+    // Older enablers interpret "purge" as deleting the wallet too. They must
+    // reject a chain-only cleanup request rather than execute the old action.
+    action: req.action === 'purge' ? 'purgechain' : req.action,
     service: req.service,
+    ...(req.service === 'bitcoin' && req.action === 'mode' ? { pruned: req.pruned } : {}),
     ...(req.service === 'bitcoin' && req.action === 'enable'
       ? { network: req.network ?? 'mainnet', pruned: req.pruned !== false }
       : {}),
@@ -170,12 +175,13 @@ export async function readFeatureResult(service: FeatureService): Promise<Featur
     return null;
   }
   try {
-    const parsed = JSON.parse(raw) as { ok?: unknown; at?: unknown; error?: unknown };
+    const parsed = JSON.parse(raw) as { ok?: unknown; at?: unknown; error?: unknown; awaitingApproval?: unknown };
     if (typeof parsed.ok !== 'boolean') return null;
     const result: FeatureResult = {
       ok: parsed.ok,
       at: typeof parsed.at === 'number' ? parsed.at : null,
     };
+    if (parsed.awaitingApproval === true) result.awaitingApproval = true;
     if (typeof parsed.error === 'string' && parsed.error.length > 0) {
       result.error = parsed.error.slice(0, MAX_ERROR_LENGTH);
     }

@@ -1,7 +1,8 @@
 import type { APIRoute } from 'astro';
-import { rpcCall, WalletRpcError } from '@/lib/wallet-rpc';
+import { withDisplayedWallet } from '@/lib/wallet-selection';
+import { rpcCall, walletInfo, WalletRpcError } from '@/lib/wallet-rpc';
 import { checkRpcRateLimit, getClientAddress } from '@/lib/auth';
-import { ALLOWED_RPC_METHODS } from '@/lib/rpc-allowlist';
+import { ALLOWED_RPC_METHODS, BOUND_WALLET_METHODS } from '@/lib/rpc-allowlist';
 
 export const POST: APIRoute = async ({ request, clientAddress }) => {
   // Socket address first; x-forwarded-for only when TRUST_PROXY=true.
@@ -45,6 +46,18 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     (rpcParams as Record<string, unknown>).lookahead_size = size;
   }
 
+  const run = () => dispatch(method, rpcParams);
+  const readOnly = WALLET_READS.has(method);
+  return readOnly || BOUND_WALLET_METHODS.has(method)
+    ? withDisplayedWallet(request.headers.get('X-Nexus-Wallet'), walletInfo, run, readOnly)
+    : run();
+};
+
+const WALLET_READS = new Set(['address_show', 'account_balance', 'order_list_own', 'account_utxos',
+  'transaction_list_pending', 'transaction_list_by_address', 'staking_status', 'staking_list_pools',
+  'staking_list_created_block_ids', 'delegation_list_ids']);
+
+async function dispatch(method: string, rpcParams: Record<string, unknown>) {
   try {
     const result = await rpcCall(method, rpcParams);
     return new Response(JSON.stringify({ ok: true, result }), {
@@ -70,7 +83,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
       { status: 502, headers: { 'Content-Type': 'application/json' } },
     );
   }
-};
+}
 
 function jsonError(message: string, status: number, code: number = 0) {
   return new Response(JSON.stringify({ ok: false, error: { message, code } }), {

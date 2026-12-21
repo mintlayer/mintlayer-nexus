@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
 
-import { isPositiveDecimal, isValidAmount, isEvmAddress } from '@/lib/validation';
+import { isPositiveDecimal, isValidAmount, isEvmAddress, normalizeSeedInput } from '@/lib/validation';
+
+it('normalizes numbered and multiline recovery input on submission', () => {
+  expect(normalizeSeedInput('  1. alpha\n2 bravo   3charlie ')).toBe('alpha bravo charlie');
+  expect(normalizeSeedInput('alpha bravo')).toBe('alpha bravo');
+});
 
 describe('isPositiveDecimal', () => {
   it('accepts positive decimal strings', () => {

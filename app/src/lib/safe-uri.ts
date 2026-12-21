@@ -30,6 +30,26 @@ export function safeRelativePath(raw: string): string {
 
 export const DEFAULT_IPFS_GATEWAY = 'https://ipfs.io/ipfs/';
 
+// Keep browser image URLs and the server's IPFS proxy on one path grammar.
+const CID_RE = /^(?:Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{8,})$/;
+const SEGMENT_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+export function ipfsPath(raw: string): string | null {
+  const segments = raw.split('/').filter(Boolean);
+  if (!segments.length || segments.length > 4 || !CID_RE.test(segments[0])) return null;
+  if (segments.slice(1).some(s => s === '.' || s === '..' || !SEGMENT_RE.test(s))) return null;
+  return segments.join('/');
+}
+
+export function nftImageUri(raw: string | null): string | null {
+  const uri = raw?.trim();
+  if (!uri) return null;
+  if (/^https:/i.test(uri) && import.meta.env.PUBLIC_REMOTE_TOKEN_MEDIA !== 'true') return null;
+  if (!/^ipfs:/i.test(uri)) return safeImageUri(uri);
+  const path = ipfsPath(uri.slice(5).split(/[?#]/, 1)[0]);
+  return path ? `/ipfs/${path}` : null;
+}
+
 export function getIpfsGateway(): string {
   const raw = process.env.PUBLIC_IPFS_GATEWAY;
   if (!raw) return DEFAULT_IPFS_GATEWAY;

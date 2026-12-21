@@ -69,7 +69,7 @@ The Windows standalone and packaged wizards offer local access, public HTTPS, an
 
 ### Interactive Linux web installer
 
-The installer at [get.mintlayer.org](https://get.mintlayer.org/) uses an existing Docker Engine when it can. It asks before installing Docker, starting a stopped system service, or granting Docker access. Docker group membership is equivalent to root access on that host. The installer can continue in a fresh process after a group change; if local policy prevents the handoff, it explains how to resume without reinstalling Docker.
+Install Docker Engine and Compose v2 from a signed package repository first. The Linux installer asks before starting a stopped Docker service or granting Docker access. Docker group membership is equivalent to root access on that host. The installer can continue in a fresh process after a group change; if local policy prevents the handoff, it explains how to resume without reinstalling Docker.
 
 If run as root, the installer asks which regular account will run Nexus and can create it with your approval. It does not grant the new account sudo, set a password, or change SSH access. Non-interactive setup never installs Docker or creates accounts; prepare Docker and run setup as a regular user. Package installation and removal stay separate from these interactive steps.
 
@@ -112,6 +112,10 @@ A `Makefile` wraps the most common Docker Compose commands:
 ---
 
 ### Alternative: Native Desktop App (No Docker)
+
+**Upgrading an existing desktop wallet:** New default wallets use `mintlayer-mainnet.wallet` and `mintlayer-testnet.wallet` in the desktop data directory. Nexus leaves the older `mintlayer.wallet` in place because its filename does not identify a network. If Setup appears after an upgrade, choose the network you originally used and open a backup copy with **Upload**. Do not create a replacement wallet to recover an existing balance. Keep the original file and recovery phrase until you have verified the wallet and addresses.
+
+Changing the open wallet invalidates forms from the previous wallet. Refresh those tabs and verify the active wallet before submitting. If a wallet was opened outside Nexus, close it and reopen the intended file through Nexus before downloading a backup.
 
 For desktop users on **Linux**, **macOS**, and **Windows**, Mintlayer Nexus also ships as a self-contained **Tauri v2** desktop application (see [`desktop/README.md`](desktop/README.md)):
 
@@ -178,9 +182,8 @@ After creating your wallet at <http://localhost:4321/setup>, the dashboard at <h
 > **Accessing the GUI from another machine (LAN)?** The session cookie is marked
 > `Secure`, so browsers only accept it on `localhost` or HTTPS. Login from a
 > plain-HTTP LAN hostname (e.g. `http://192.168.1.50:4321`) will silently fail.
-> By default the GUI also binds to `127.0.0.1` only - set `WEB_GUI_BIND=0.0.0.0`
-> in `.env` to expose it, and put a TLS reverse proxy in front for real remote
-> access - or skip port publishing entirely with the
+> Keep `WEB_GUI_BIND=127.0.0.1` so the plain HTTP port stays local. Use the LAN
+> HTTPS option or a TLS reverse proxy for remote access, or use the
 > [Tailscale profile](#remote-access-via-tailscale).
 
 ### Open Nexus from another device on your local network
@@ -478,6 +481,20 @@ To expose the wallet RPC port to the host, uncomment the `ports` block for `wall
 
 ---
 
+Bridge and NFT media use the local IPFS gateway by default. Setting
+`PUBLIC_REMOTE_TOKEN_MEDIA=true` **at build time** also allows automatic HTTPS
+requests to token issuers, which can reveal the viewer’s IP address.
+
+### Approving a Compose upgrade
+
+Before using **Upgrade** in Settings, run `bash tools/approve-release.sh vX.Y.Z` on the Compose host with the intended tag. This requires a recent GitHub CLI. It verifies the release image list against the repository, build workflow and tag, and saves it in `approved-releases/`. The web UI cannot approve an image. Older releases without this attestation require a manual upgrade. The enabler uses immutable digests and records the running image for rollback; custom image repositories require host-managed upgrades.
+
+### Bitcoin migration for existing Compose installations
+
+Upgrade the GUI, BDK sidecar, Compose file and feature enabler together. Back up the entire Bitcoin wallet directory **and its existing `.env` storage key** before changing the deployment. Do not initialize a new key over an existing wallet. The GUI and signing sidecar need matching numeric UIDs and share only the `bitcoin-signing` socket volume, not the wallet data directory. Both images must support `BITCOIN_WALLET_SOCKET`; mixing old and new images can make the wallet unavailable. Restart the enabler after changing its script.
+
+New installs create independent `BTC_EXPLORER_PASSWORD`, `BTC_EXPLORER_SALT` and `BTC_EXPLORER_HASH` values. On an existing installation, use Bitcoin Core's `rpcauth.py` for user `nexus_explorer` and put its separate password, salt and HMAC in these three settings. Never copy the wallet RPC credentials into the explorer. Recreate Core and the explorer after updating the settings. With no explorer credentials the explorer cannot connect.
+
 ## Optional: MCP server (AI assistants)
 
 The image ships a [Model Context Protocol](https://modelcontextprotocol.io) server
@@ -496,7 +513,9 @@ Granting the actions or spend tiers requires 2FA to be configured and a valid
 authenticator code. Permissions are re-read from the prefs database on every
 tool call, so changes apply immediately. Secret operations (seed phrase,
 private-key unlock) are never available through MCP. A per-transaction send cap
-can be set with the `mcp.max_send_amount` pref (decimal ML).
+can be set with the `mcp.max_send_amount` pref (decimal ML string, up to 11 decimal places).
+With a positive cap, only ML sends that can be checked against the limit are allowed
+in the spend tier. Sweeps, token operations and trading are disabled under this policy.
 
 **Client configuration** (shown in the settings panel):
 

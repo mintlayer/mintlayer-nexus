@@ -1,6 +1,8 @@
 import type { APIRoute } from 'astro';
+import { unknownWrite } from '@/lib/write-outcome';
 import { json } from '@/lib/api-utils';
-import { rpcCall, WalletRpcError } from '@/lib/wallet-rpc';
+import { withDisplayedWallet } from '@/lib/wallet-selection';
+import { rpcCall, WalletRpcError, walletInfo } from '@/lib/wallet-rpc';
 import { requireStepUp, totpFromBody } from '@/lib/step-up';
 import { isValidAmount } from '@/lib/validation';
 import { decode as bech32Decode, hrpForNetwork } from '@/lib/bech32';
@@ -71,7 +73,16 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: 'Destination address is not a valid Mintlayer address' }, 400);
   }
 
-  const stepUp = requireStepUp(totpFromBody(body), request, clientAddress as string | undefined);
+  return withDisplayedWallet(body.wallet_id, walletInfo, () => submit(
+    { address, amount, assetType, tokenId }, totpFromBody(body), request, clientAddress,
+  ));
+};
+
+async function submit(
+  { address, amount, assetType, tokenId }: { address: string; amount: string; assetType: 'ml' | 'token'; tokenId: string },
+  code: ReturnType<typeof totpFromBody>, request: Request, clientAddress?: string,
+) {
+  const stepUp = requireStepUp(code, request, clientAddress);
   if (!stepUp.ok) {
     return json({ ok: false, error: stepUp.error }, stepUp.status);
   }
@@ -93,11 +104,10 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
             amount: { decimal: amount },
             options: {},
           });
+    if (!result?.tx_id) return json(unknownWrite(502), 502);
     return json({ ok: true, tx_id: result.tx_id });
   } catch (err) {
-    // Step-up already ran: the TOTP code is burned even though nothing was
-    // broadcast. Flag it so the UI can tell the user to enter a FRESH code
-    // instead of silently retrying the dead one.
+    // The authenticator was consumed, but a lost response may follow a broadcast.
     if (err instanceof WalletRpcError) {
       // Transport-class failures (-32000/-32001/5xx, and daemon HTTP status
       // codes) carry the daemon URL in their message - never forward those
@@ -107,14 +117,14 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
       // Positive codes are daemon HTTP statuses (401/404 on bad credentials
       // carry the daemon URL in the message) - redact them too, not just 5xx.
       const transport = err.code === -32000 || err.code === -32001 || err.code >= 400;
-      if (transport) console.error('[send]', err.message);
+      if (transport) return json(unknownWrite(502), 502);
       return json({
         ok: false,
-        error: transport ? 'The wallet service is unavailable. Check that all services are running.' : err.message,
+        error: err.message,
         code_consumed: true,
       }, 502);
     }
     console.error('[send]', err);
-    return json({ ok: false, error: 'Send failed', code_consumed: true }, 500);
+    return json(unknownWrite(500), 500);
   }
-};
+}

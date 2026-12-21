@@ -62,6 +62,7 @@ function isLocked(output: UtxoOutput): boolean {
   <div class="flex items-center justify-between mb-6">
     <h1 class="text-2xl font-bold text-gray-100">UTXOs</h1>
     <form method="POST" class="space-y-2">
+      <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
       <input type="hidden" name="action" value="consolidate" />
       <AuthenticatorCode id="consolidate-utxos-code" />
       <button

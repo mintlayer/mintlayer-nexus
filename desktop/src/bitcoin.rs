@@ -25,7 +25,9 @@ pub fn bitcoin_core_chain_arg(bitcoin_network: &str) -> Result<&'static str> {
         "mainnet" => Ok("main"),
         "testnet" => Ok("test"),
         "regtest" => Ok("regtest"),
-        other => anyhow::bail!("unsupported Bitcoin network '{other}' (expected mainnet, testnet, or regtest)"),
+        other => anyhow::bail!(
+            "unsupported Bitcoin network '{other}' (expected mainnet, testnet, or regtest)"
+        ),
     }
 }
 
@@ -58,7 +60,10 @@ impl BitcoinSupervisor {
         let core_chain = bitcoin_core_chain_arg(&cfg.bitcoin_network)?;
         fs::create_dir_all(&self.layout.bitcoin_data_dir)?;
 
-        let wallet_net_dir = self.layout.bitcoin_wallet_data_dir.join(&cfg.bitcoin_network);
+        let wallet_net_dir = self
+            .layout
+            .bitcoin_wallet_data_dir
+            .join(&cfg.bitcoin_network);
         fs::create_dir_all(&wallet_net_dir)?;
         #[cfg(unix)]
         {
@@ -100,26 +105,31 @@ impl BitcoinSupervisor {
         } else {
             ("-prune=0", "-txindex=1")
         };
-        let needs_reindex =
-            should_reindex_on_unprune(&self.layout.bitcoin_data_dir, cfg.bitcoin_pruned);
+        let chain_dir = core_chain_dir(&self.layout.bitcoin_data_dir, core_chain);
+        let needs_reindex = should_reindex_on_unprune(&chain_dir, cfg.bitcoin_pruned);
 
         let mut cmd = Command::new(&self.binaries.bitcoind);
         apply_no_window(&mut cmd);
-        cmd.arg(format!("-datadir={}", self.layout.bitcoin_data_dir.display()))
-            .arg("-printtoconsole=1")
-            .arg("-server=1")
-            .arg(format!("-chain={core_chain}"))
-            .arg(format!("-port={}", cfg.bitcoin_p2p_port))
-            .arg(format!("-rpcbind={rpc_bind}"))
-            .arg("-rpcallowip=127.0.0.1")
-            .arg(format!("-rpcport={}", cfg.bitcoin_rpc_port))
-            .arg(format!("-rpcuser={}", cfg.bitcoin_rpc_username))
-            .arg(format!("-rpcpassword={}", cfg.bitcoin_rpc_password))
-            .arg(txindex_arg)
-            .arg(prune_arg)
-            .arg("-fallbackfee=0.0002");
+        cmd.arg(format!(
+            "-datadir={}",
+            self.layout.bitcoin_data_dir.display()
+        ))
+        .arg("-printtoconsole=1")
+        .arg("-server=1")
+        .arg(format!("-chain={core_chain}"))
+        .arg(format!("-port={}", cfg.bitcoin_p2p_port))
+        .arg(format!("-rpcbind={rpc_bind}"))
+        .arg("-rpcallowip=127.0.0.1")
+        .arg(format!("-rpcport={}", cfg.bitcoin_rpc_port))
+        .arg(format!("-rpcuser={}", cfg.bitcoin_rpc_username))
+        .arg(format!("-rpcpassword={}", cfg.bitcoin_rpc_password))
+        .arg(txindex_arg)
+        .arg(prune_arg)
+        .arg("-fallbackfee=0.0002");
         if needs_reindex {
-            info!("switching existing Bitcoin datadir from pruned to full archival mode (-reindex)");
+            info!(
+                "switching existing Bitcoin datadir from pruned to full archival mode (-reindex)"
+            );
             cmd.arg("-reindex");
         }
         cmd.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
@@ -134,12 +144,16 @@ impl BitcoinSupervisor {
                 self.binaries.bitcoind
             )
         })?;
-        record_prune_mode(&self.layout.bitcoin_data_dir, cfg.bitcoin_pruned);
+        record_prune_mode(&chain_dir, cfg.bitcoin_pruned);
         self.bitcoind = Some(child);
         Ok(())
     }
 
-    fn start_bdk_wallet(&mut self, cfg: &DesktopConfig, wallet_data_dir: &std::path::Path) -> Result<()> {
+    fn start_bdk_wallet(
+        &mut self,
+        cfg: &DesktopConfig,
+        wallet_data_dir: &std::path::Path,
+    ) -> Result<()> {
         let (stdout, stderr) = open_log_stdio(&self.layout.logs_dir, "bdk-wallet")?;
         let bind_addr = format!("127.0.0.1:{}", cfg.bitcoin_wallet_port);
         let rpc_url = format!("http://127.0.0.1:{}", cfg.bitcoin_rpc_port);
@@ -178,62 +192,51 @@ impl BitcoinSupervisor {
         stop_child_with_timeout(&mut self.bitcoind, "bitcoind", Duration::from_secs(20));
     }
 
-    /// Stops `bdk-wallet` and `bitcoind` (releasing LevelDB/SQLite file locks) and deletes all
-    /// downloaded Bitcoin Core blocks/chainstate (`bitcoin-data`) and BDK sync cache
-    /// (`bitcoin-wallet-data`), preserving the empty directories and all Mintlayer node/wallet data.
+    /// The BDK directory contains recovery material, not just a cache.
     pub fn purge_data(&mut self) -> Result<()> {
         self.stop();
-        clear_directory_contents(&self.layout.bitcoin_data_dir)
-            .with_context(|| format!("failed to wipe {}", self.layout.bitcoin_data_dir.display()))?;
-        clear_directory_contents(&self.layout.bitcoin_wallet_data_dir).with_context(|| {
-            format!(
-                "failed to wipe {}",
-                self.layout.bitcoin_wallet_data_dir.display()
-            )
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(
-                &self.layout.bitcoin_wallet_data_dir,
-                fs::Permissions::from_mode(0o700),
-            );
-        }
-        Ok(())
+        clear_chain_data(&self.layout.bitcoin_data_dir)
     }
 }
 
-/// Deletes every file and subdirectory inside `dir` (recreating `dir` if absent).
-pub fn clear_directory_contents(dir: &Path) -> Result<()> {
-    if !dir.exists() {
-        fs::create_dir_all(dir)?;
-        return Ok(());
-    }
-    for entry_res in fs::read_dir(dir)? {
-        let entry = entry_res?;
-        let path = entry.path();
-        let ft = fs::symlink_metadata(&path)?.file_type();
-        if ft.is_dir() {
-            fs::remove_dir_all(&path)
-                .with_context(|| format!("failed to remove directory {}", path.display()))?;
+fn clear_chain_data(root: &Path) -> Result<()> {
+    for network in ["", "testnet3", "regtest", "signet", "testnet4"] {
+        let dir = if network.is_empty() {
+            root.to_owned()
         } else {
-            fs::remove_file(&path)
-                .with_context(|| format!("failed to remove file {}", path.display()))?;
+            root.join(network)
+        };
+        if !dir.try_exists()? {
+            continue;
+        }
+        anyhow::ensure!(
+            dir.symlink_metadata()?.is_dir(),
+            "invalid Bitcoin data directory"
+        );
+        for name in ["blocks", "chainstate", "indexes"] {
+            let path = dir.join(name);
+            if path.try_exists()? {
+                anyhow::ensure!(
+                    path.symlink_metadata()?.is_dir(),
+                    "invalid Bitcoin chain directory"
+                );
+                fs::remove_dir_all(&path)
+                    .with_context(|| format!("failed to clear {}", path.display()))?;
+            }
         }
     }
     Ok(())
 }
 
-const PRUNE_MODE_MARKER: &str = ".nexus-prune-mode";
+// The legacy root marker could refer to any network. Do not rely on it.
+const PRUNE_MODE_MARKER: &str = ".nexus-chain-mode";
 
-fn has_existing_chain_blocks(bitcoin_data_dir: &Path) -> bool {
-    [
-        bitcoin_data_dir.join("blocks"),
-        bitcoin_data_dir.join("testnet3").join("blocks"),
-        bitcoin_data_dir.join("regtest").join("blocks"),
-    ]
-    .iter()
-    .any(|p| p.is_dir())
+fn core_chain_dir(root: &Path, chain: &str) -> std::path::PathBuf {
+    root.join(match chain {
+        "main" => "",
+        "test" => "testnet3",
+        other => other,
+    })
 }
 
 /// Bitcoin Core refuses to boot with `-prune=0 -txindex=1` on a datadir that previously
@@ -244,11 +247,8 @@ pub fn should_reindex_on_unprune(bitcoin_data_dir: &Path, bitcoin_pruned: bool) 
         return false;
     }
     let marker = bitcoin_data_dir.join(PRUNE_MODE_MARKER);
-    match fs::read_to_string(&marker).ok().as_deref().map(str::trim) {
-        Some("full") => false,
-        Some("pruned") => has_existing_chain_blocks(bitcoin_data_dir),
-        _ => has_existing_chain_blocks(bitcoin_data_dir),
-    }
+    bitcoin_data_dir.join("blocks").is_dir()
+        && fs::read_to_string(marker).ok().as_deref().map(str::trim) != Some("full")
 }
 
 fn record_prune_mode(bitcoin_data_dir: &Path, bitcoin_pruned: bool) {
@@ -281,6 +281,14 @@ mod tests {
         // Simulate existing pruned chain data
         fs::create_dir_all(dir.join("blocks")).unwrap();
         record_prune_mode(&dir, true);
+        let testnet = core_chain_dir(&dir, "test");
+        fs::create_dir_all(testnet.join("blocks")).unwrap();
+        record_prune_mode(&testnet, false);
+        assert!(!should_reindex_on_unprune(&testnet, false));
+        assert!(should_reindex_on_unprune(
+            &core_chain_dir(&dir, "main"),
+            false
+        ));
         assert!(!should_reindex_on_unprune(&dir, true));
 
         // Transitioning pruned -> full triggers one-shot -reindex, then records "full"
@@ -292,17 +300,23 @@ mod tests {
     }
 
     #[test]
-    fn clear_directory_contents_wipes_blocks_and_preserves_root_dir() {
+    fn cleanup_preserves_wallets_and_unknown_data_on_all_networks() {
         let dir = std::env::temp_dir().join(format!("ml-nexus-btc-purge-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("blocks").join("index")).unwrap();
         fs::write(dir.join("blocks").join("blk00000.dat"), b"mock-blocks").unwrap();
         fs::write(dir.join(".nexus-prune-mode"), b"pruned").unwrap();
 
-        clear_directory_contents(&dir).unwrap();
-
-        assert!(dir.is_dir());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::create_dir_all(dir.join("testnet3/chainstate")).unwrap();
+        fs::create_dir_all(dir.join("wallets")).unwrap();
+        fs::write(dir.join("wallets/wallet.dat"), b"wallet").unwrap();
+        fs::write(dir.join("seed.json"), b"sentinel").unwrap();
+        clear_chain_data(&dir).unwrap();
+        assert!(!dir.join("blocks").exists());
+        assert!(!dir.join("testnet3/chainstate").exists());
+        assert_eq!(fs::read(dir.join("seed.json")).unwrap(), b"sentinel");
+        assert_eq!(fs::read(dir.join("wallets/wallet.dat")).unwrap(), b"wallet");
+        assert!(dir.join(".nexus-prune-mode").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

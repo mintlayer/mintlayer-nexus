@@ -232,10 +232,12 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
     </div>
   )}
 <script>
+  import { walletHeaders } from '@/lib/wallet-client';
   // Abandoning un-reserves a pending tx's inputs, so it needs a fresh
   // 2FA code (POST /api/transaction-abandon) - same rule as sending.
   function askTotp(): string | null {
-    const code = window.prompt('Enter your 6-digit 2FA code to abandon this transaction:') ?? '';
+    const code = window.prompt('Enter your 6-digit 2FA code to abandon this transaction:');
+    if (code === null) return null;
     if (!/^[0-9]{6}$/.test(code.trim())) {
       showError('A valid 6-digit 2FA code is required to abandon a transaction.');
       return null;
@@ -243,19 +245,22 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
     return code.trim();
   }
 
-  async function abandonTx(txId: string): Promise<void> {
+  class StopBatch extends Error {}
+
+  async function abandonTx(txId: string): Promise<boolean> {
     const totp = askTotp();
-    if (totp === null) return;
+    if (totp === null) return false;
     const res = await fetch('/api/transaction-abandon', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...walletHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ totp_code: totp, transaction_id: txId }),
     });
     // A session-expiry 302 is followed transparently and lands on login
     // HTML: res.json() would throw a parser error that masks the real
     // problem, so detect the redirect first.
+    if (res.status === 409) throw new StopBatch('Wallet changed or busy. Refresh and check your wallet before continuing.');
     if (res.redirected) {
-      throw new Error('Your session expired - redirecting to login…');
+      throw new StopBatch('Your session expired. Sign in again.');
     }
     let data: unknown;
     try {
@@ -263,15 +268,18 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
     } catch {
       throw new Error('Abandon failed - unexpected server response.');
     }
-    if (!(data as { ok?: boolean }).ok) {
+    if (!res.ok || (data as { ok?: boolean }).ok !== true) {
       // The endpoint returns error as a string (validation, step-up) while
       // some paths use an object shape - surface whichever arrived so a
       // wrong 2FA code does not show as a generic failure and burn retries
       // against the step-up throttle.
       const err = (data as { error?: unknown }).error;
+      if (err === 'session_expired') throw new StopBatch('Your session expired. Sign in again.');
       const msg = typeof err === 'string' ? err : (err as { message?: string } | undefined)?.message;
       throw new Error(msg ?? 'Abandon failed');
     }
+    removeRow(txId);
+    return true;
   }
 
   function setAllBusy(busy: boolean) {
@@ -310,7 +318,6 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
     document.getElementById('abandon-error')?.classList.add('hidden');
     try {
       await abandonTx(txId);
-      removeRow(txId);
     } catch (err) {
       showError((err as Error).message);
     } finally {
@@ -329,16 +336,16 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
     const errors: string[] = [];
     for (const txId of txIds) {
       try {
-        await abandonTx(txId);
-        removeRow(txId);
+        if (!await abandonTx(txId)) break;
       } catch (err) {
         errors.push(`${txId.slice(0, 8)}…: ${(err as Error).message}`);
+        if (err instanceof StopBatch) break;
       }
     }
     if (errors.length > 0) {
       showError(errors.join(' | '));
-      setAllBusy(false);
     }
+    setAllBusy(false);
   });
 </script>
 </ManagementLayout>

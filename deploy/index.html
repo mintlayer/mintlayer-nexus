@@ -1006,7 +1006,7 @@
 
           <div class="hero-cta-box">
             <div class="cta-row">
-              <a class="btn-primary" id="hero-primary-cta" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/Mintlayer-Nexus-1.0.0-rc12-windows-x64-setup.exe">
+              <a class="btn-primary" id="hero-primary-cta" href="#installation">
                 <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
                 <span class="btn-primary-text">
                   <span id="hero-cta-label">Download Mintlayer Nexus</span>
@@ -1019,7 +1019,7 @@
             </div>
 
             <div class="hero-meta-links">
-              <a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/SHA256SUMS">SHA-256 Checksums</a>
+              <a id="hero-checksums" href="#installation">SHA-256 Checksums</a>
               <span aria-hidden="true">·</span>
               <a href="https://github.com/mintlayer/mintlayer-nexus/releases">Release Notes</a>
               <span aria-hidden="true">·</span>
@@ -1141,58 +1141,8 @@
           <!-- 1. Windows Native Desktop -->
           <section class="os-card" id="panel-windows" data-os-panel="windows" aria-labelledby="win-panel-title">
             <!-- BEGIN windows-download -->
-            <div class="os-card-head">
-              <div>
-                <h3 id="win-panel-title">Mintlayer Nexus for Windows</h3>
-                <p class="os-card-sub">Self-contained native Windows 10/11 (x64) desktop app. No Docker or WSL required.</p>
-              </div>
-              <div class="badge-row">
-                <span class="trust-pill">v1.0.0-rc12 · Prerelease</span>
-                <span class="neutral-pill">Windows 10 / 11 x64</span>
-              </div>
-            </div>
-
-            <div class="dl-grid-2">
-              <a class="dl-tile is-primary" data-package="windows-exe" data-format="Windows x64 Installer (.exe)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/Mintlayer-Nexus-1.0.0-rc12-windows-x64-setup.exe">
-                <div class="dl-tile-top">
-                  <div>
-                    <strong>Windows Installer (Recommended)</strong>
-                    <small>NSIS setup wizard with Start Menu shortcut, system tray node, and in-place upgrades.</small>
-                  </div>
-                  <span class="dl-ext">.exe</span>
-                </div>
-                <div class="dl-action">
-                  <span>Download x64 Setup</span>
-                  <span class="suggested-tag" data-recommended hidden>Suggested</span>
-                </div>
-              </a>
-
-              <a class="dl-tile" data-package="windows-portable" data-format="Windows x64 Portable (.zip)" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/Mintlayer-Nexus-1.0.0-rc12-windows-x64-portable.zip">
-                <div class="dl-tile-top">
-                  <div>
-                    <strong>Windows Portable Archive</strong>
-                    <small>No installation needed: extract anywhere and launch <code>Mintlayer Nexus.exe</code>.</small>
-                  </div>
-                  <span class="dl-ext">.zip</span>
-                </div>
-                <div class="dl-action">
-                  <span>Download Portable ZIP</span>
-                  <span class="suggested-tag" data-recommended hidden>Suggested</span>
-                </div>
-              </a>
-            </div>
-
-            <div class="verify-bar">
-              <div class="verify-bar-code">
-                <span class="verify-label">Verify SHA-256</span>
-                <code id="win-hash-cmd">Get-FileHash .\Mintlayer-Nexus-1.0.0-rc12-windows-x64-setup.exe -Algorithm SHA256</code>
-              </div>
-              <div style="display:flex;align-items:center;gap:12px;">
-                <button type="button" class="copy-btn" data-copy="win-hash-cmd" data-status="win-hash-status" hidden>Copy</button>
-                <span id="win-hash-status" class="command-status" role="status"></span>
-                <a class="checksum-link" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/SHA256SUMS">SHA256SUMS ↗</a>
-              </div>
-            </div>
+            <h3 id="win-panel-title">Mintlayer Nexus for Windows</h3>
+            <p class="os-card-sub">No verified Windows installer is available right now. Please check back later.</p>
             <!-- END windows-download -->
           </section>
 
@@ -1325,11 +1275,11 @@
 
             <div class="arch-alt-links">
               <span>Linux ARM64 Desktop builds:</span>
-              <a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/Mintlayer-Nexus-Desktop-1.0.0-rc12-linux-arm64.deb">ARM64 .deb</a>
+              <a data-package="arm64-deb" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/Mintlayer-Nexus-Desktop-1.0.0-rc12-linux-arm64.deb">ARM64 .deb <span data-recommended hidden>Suggested</span></a>
               <span aria-hidden="true">·</span>
-              <a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/Mintlayer-Nexus-Desktop-1.0.0-rc12-linux-arm64.rpm">ARM64 .rpm</a>
+              <a data-package="arm64-rpm" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/Mintlayer-Nexus-Desktop-1.0.0-rc12-linux-arm64.rpm">ARM64 .rpm <span data-recommended hidden>Suggested</span></a>
               <span aria-hidden="true">·</span>
-              <a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/Mintlayer-Nexus-Desktop-1.0.0-rc12-linux-arm64-portable.tar.gz">ARM64 Portable .tar.gz</a>
+              <a data-package="arm64-portable" href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/Mintlayer-Nexus-Desktop-1.0.0-rc12-linux-arm64-portable.tar.gz">ARM64 Portable .tar.gz <span data-recommended hidden>Suggested</span></a>
               <span aria-hidden="true">·</span>
               <a href="#panel-linux-server" data-jump-platform="linux-server">Running a headless VPS or 24/7 staker? Switch to Linux Server →</a>
             </div>
@@ -1361,17 +1311,15 @@
             </div>
 
             <div class="terminal-box">
-              <code id="linux-command">bash &lt;(curl -fsSL https://get.mintlayer.org/linux.sh)</code>
+              <code id="linux-command">gh release download v1.0.0-rc12 -R mintlayer/mintlayer-nexus -p mintlayer-gui.tar.gz &amp;&amp; gh attestation verify mintlayer-gui.tar.gz -R mintlayer/mintlayer-nexus --signer-workflow mintlayer/mintlayer-nexus/.github/workflows/build.yml --source-ref refs/tags/v1.0.0-rc12 &amp;&amp; tar -xzf mintlayer-gui.tar.gz &amp;&amp; bash mintlayer-gui/linux.sh</code>
               <div style="display:flex;align-items:center;gap:10px;">
                 <button type="button" class="copy-btn" data-copy="linux-command" data-status="linux-status" hidden aria-label="Copy Linux server install command">Copy command</button>
                 <span id="linux-status" class="command-status" role="status"></span>
               </div>
             </div>
             <div class="arch-alt-links">
-              <span>Requires Linux Docker Engine &amp; Python 3.</span>
+              <span>Run in an empty folder with GitHub CLI, Docker Engine, Compose v2 and Python 3. If this release has no verified attestation, stop and wait for an attested release.</span>
               <a href="/linux.sh">Review linux.sh source</a>
-              <span aria-hidden="true">·</span>
-              <a href="/linux.sh" download="mintlayer-install.sh">Download script</a>
               <span aria-hidden="true">·</span>
               <a href="https://github.com/mintlayer/mintlayer-nexus/releases/download/v1.0.0-rc12/mintlayer-gui.tar.gz">Compose bundle (mintlayer-gui.tar.gz)</a>
             </div>
@@ -1581,7 +1529,7 @@
     </div>
   </footer>
 
-  <script src="/downloads.js?v=4" defer></script>
+  <script src="/downloads.js?v=5" defer></script>
   <script>
     if (navigator.clipboard?.writeText) {
       for (const button of document.querySelectorAll('[data-copy]')) {

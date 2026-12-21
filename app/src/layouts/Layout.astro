@@ -8,6 +8,7 @@ import type { PluginManifest } from '@/lib/plugins';
 import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
 import { getPref } from '@/lib/prefs-db';
 import { isDesktopRuntime } from '@/lib/paths';
+import NetworkSwitchNotice from '@/components/NetworkSwitchNotice.astro';
 
 export interface Props {
   title?: string;
@@ -96,7 +97,7 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   </head>
 
-  <body class="h-full text-gray-100 font-sans" data-network={network} data-explorer-base={explorerBase} data-sync-only={syncOnly || undefined} data-runtime={isDesktop ? 'desktop' : 'docker'}>
+  <body class="h-full text-gray-100 font-sans" data-wallet-id={Astro.locals.walletId} data-network={network} data-explorer-base={explorerBase} data-sync-only={syncOnly || undefined} data-runtime={isDesktop ? 'desktop' : 'docker'}>
     <ToastContainer client:load />
 
     <!-- ═══════════════════ SIDEBAR ═══════════════════ -->
@@ -110,10 +111,11 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
           <img src="/mintlayer-logo.svg" alt="Mintlayer" class="h-5 shrink-0 brightness-0 invert" />
           <span id="logo-text" class="text-mint-400 font-semibold text-sm whitespace-nowrap">Mintlayer Nexus</span>
         </a>
+        <button type="button" id="mobile-close" aria-label="Close navigation" class="ml-auto p-3 md:hidden">✕</button>
         <button
           id="collapse-btn"
           aria-label="Toggle sidebar"
-          class="ml-auto shrink-0 p-1 rounded text-gray-500 hover:text-gray-100 hover:bg-gray-800 transition-colors"
+          class="hidden md:block ml-auto shrink-0 p-1 rounded text-gray-500 hover:text-gray-100 hover:bg-gray-800 transition-colors"
         >
           <!-- chevron-left, swapped to chevron-right when collapsed -->
           <svg id="collapse-icon-left" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
@@ -324,7 +326,7 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
     ) : <header class="md:hidden fixed top-0 inset-x-0 z-30 h-12 bg-gray-900 border-b border-gray-800 flex items-center px-4 gap-3">
       <button
         id="mobile-menu-btn"
-        aria-label="Open navigation"
+        aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false"
         class="p-1 rounded text-gray-400 hover:text-gray-100 hover:bg-gray-800 transition-colors"
       >
         <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
@@ -349,6 +351,7 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
 
       <!-- Page content -->
       <main class="flex-1 mx-auto w-full max-w-5xl px-4 sm:px-6 lg:px-8 py-8">
+        <NetworkSwitchNotice />
         <slot />
       </main>
 
@@ -529,17 +532,34 @@ const PLUGIN_ICON_DEFAULT = 'M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.8
       const mobileBtn = document.getElementById('mobile-menu-btn');
       const overlay = document.getElementById('mobile-overlay');
 
+      const mobileClose = document.getElementById('mobile-close');
+      const desktop = window.matchMedia('(min-width: 48rem)');
       function openDrawer() {
+        if (!sidebar || desktop.matches) return;
+        sidebar.inert = false;
+        mobileBtn?.setAttribute('aria-expanded', 'true');
         sidebar?.classList.remove('-translate-x-full');
         sidebar?.classList.add('translate-x-0');
         overlay?.classList.remove('hidden');
+        mobileClose?.focus();
       }
       function closeDrawer() {
+        if (!sidebar) return;
+        const wasOpen = mobileBtn?.getAttribute('aria-expanded') === 'true';
+        sidebar.inert = !desktop.matches;
+        mobileBtn?.setAttribute('aria-expanded', 'false');
+        if (wasOpen && !desktop.matches) mobileBtn?.focus();
         sidebar?.classList.remove('translate-x-0');
         sidebar?.classList.add('-translate-x-full');
         overlay?.classList.add('hidden');
       }
 
+      closeDrawer();
+      desktop.addEventListener('change', closeDrawer);
+      mobileClose?.addEventListener('click', closeDrawer);
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && mobileBtn?.getAttribute('aria-expanded') === 'true') closeDrawer();
+      });
       mobileBtn?.addEventListener('click', openDrawer);
       overlay?.addEventListener('click', closeDrawer);
 

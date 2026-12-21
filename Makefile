@@ -69,7 +69,10 @@ dev-build: dev-env
 ## Dev-only: loopback-bound, never valid for a real deployment (use ./init.sh for that).
 dev-env:
 	@if [ ! -f .env.dev ]; then \
+		set -e; umask 077; \
+		explorer=$$(node -e 'const c=require("node:crypto"), p=c.randomBytes(24).toString("hex"), s=c.randomBytes(16).toString("hex"); console.log("BTC_EXPLORER_PASSWORD="+p+"\nBTC_EXPLORER_SALT="+s+"\nBTC_EXPLORER_HASH="+c.createHmac("sha256",s).update(p).digest("hex"))'); \
 		cp env.dev.example .env.dev; \
+		printf '\n%s\n' "$$explorer" >> .env.dev; \
 		secret=$$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'); \
 		chmod 600 .env.dev; \
 		printf 'SESSION_SECRET=%s\n' "$$secret" >> .env.dev; \

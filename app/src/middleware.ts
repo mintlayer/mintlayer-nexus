@@ -10,6 +10,8 @@ import {
 import { getPref } from '@/lib/prefs-db';
 import { isForbiddenCrossSiteRequest } from '@/lib/csrf';
 import { buildCsp } from '@/lib/csp';
+import { renderedWalletId, walletReturnPath, withWalletRequest } from '@/lib/wallet-request';
+import { isWalletNotOpenError, walletInfo } from '@/lib/wallet-rpc';
 
 const PUBLIC_PATHS = new Set([
   '/login',
@@ -48,6 +50,9 @@ const CSP_POLICY = buildCsp();
 
 export const onRequest = defineMiddleware(async (context, next) => {
   const { pathname } = new URL(context.request.url);
+  if (process.env.ML_RUNTIME === 'desktop' && context.request.headers.get('host') !== `localhost:${process.env.PORT}`) {
+    return new Response('Unexpected desktop host', { status: 421 });
+  }
 
   // Cross-site form protection, proxy-aware replacement for Astro's built-in
   // security.checkOrigin (disabled in astro.config.mjs): that check derives
@@ -86,14 +91,20 @@ export const onRequest = defineMiddleware(async (context, next) => {
         headers: { 'Content-Type': 'application/json' },
       });
     }
-    const nextParam = pathname !== '/' ? `?next=${encodeURIComponent(pathname)}` : '';
+    const failedTarget = process.env.ML_RUNTIME === 'desktop' && pathname === '/'
+      ? context.url.searchParams.get('switchFailed') : null;
+    const nextParam = failedTarget === 'mainnet' || failedTarget === 'testnet'
+      ? `?switchFailed=${failedTarget}` : pathname !== '/' ? `?next=${encodeURIComponent(walletReturnPath(context.url))}` : '';
     return new Response(null, {
       status: 302,
       headers: { Location: `/login${nextParam}` },
     });
   }
 
-  const response = await next();
+  if (!pathname.startsWith('/api/')) {
+    Object.assign(context.locals, { walletId: renderedWalletId() });
+  }
+  const response = await withWalletRequest(context.request, { walletInfo, isWalletNotOpenError }, next, context.locals.walletId);
 
   const contentType = response.headers.get('content-type') ?? '';
   const alreadySetsCookie = response.headers.has('Set-Cookie');
