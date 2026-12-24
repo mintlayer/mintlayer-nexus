@@ -1,6 +1,6 @@
 [package]
 name = "mintlayer-nexus-desktop"
-version = "1.0.0-rc14"
+version = "1.0.0-rc15"
 description = "Mintlayer Nexus — Native Desktop Full Node & Sovereign Wallet"
 authors = ["Mintlayer Contributors"]
 edition = "2021"

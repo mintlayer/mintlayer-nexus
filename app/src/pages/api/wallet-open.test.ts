@@ -38,7 +38,7 @@ beforeEach(() => {
 describe('POST /api/wallet-open', () => {
   it('shows actionable migration instructions for a legacy upload', async () => {
     pref.mockImplementation(key => key === 'wallet.origin' ? 'upload' : null);
-    expect(await (await POST(makeCtx())).json()).toMatchObject({ ok: false, message: expect.stringContaining('through Setup') });
+    expect(await (await POST(makeCtx())).json()).toMatchObject({ ok: false, message: expect.stringContaining('Go to Setup to reopen a saved copy') });
     expect(ensureWalletOpen).not.toHaveBeenCalled();
   });
 
