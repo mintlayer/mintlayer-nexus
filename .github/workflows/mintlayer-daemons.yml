@@ -20,7 +20,7 @@ env:
   REGISTRY: ghcr.io
   OWNER: mintlayer
   IMAGE_NS: ghcr.io/mintlayer/web-gui
-  ML_CORE_REF: v1.5.1
+  ML_CORE_REF: v1.5.2
   # Keep ML_CORE_REF synchronized with root `versions.json` (`node tools/bump-version.mjs --check`).
   DAEMONS: "node-daemon wallet-rpc-daemon api-blockchain-scanner-daemon api-web-server"
 
