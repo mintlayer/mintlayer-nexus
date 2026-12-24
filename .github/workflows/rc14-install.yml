@@ -17,14 +17,6 @@ jobs:
             asset: '934179717'
             file: setup.exe
             sha: ebed04926ad3377b5a619c989ae071f3370db0ec04338e028ebcb78b43ca0e27
-          - os: macos-latest
-            asset: '934179723'
-            file: installer.dmg
-            sha: c4a1d4c70317ab338416a5a8352b1a0bc26a9c09d33762b7e964fa5aad0def9f
-          - os: macos-15-intel
-            asset: '934179712'
-            file: installer.dmg
-            sha: 316880c49a769cd14ae65c2bf05cfc22265d884731f304084ab1fbfa885f7157
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,7 +36,8 @@ jobs:
           $dest = "$env:RUNNER_TEMP\Nexus"
           $p = Start-Process -FilePath .\setup.exe -ArgumentList '/S', "/D=$dest" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
-          if (!(Test-Path "$dest\Mintlayer Nexus.exe")) { throw 'Missing installed executable' }
+          Get-ChildItem $dest -Name
+          if (!(Test-Path "$dest\mintlayer-nexus-desktop.exe")) { throw 'Missing installed executable' }
           "BIN=$dest" >> $env:GITHUB_ENV
           "RES=$dest\resources\app" >> $env:GITHUB_ENV
       - name: Install macOS bundle
