@@ -13,7 +13,7 @@ import {
   type BlockInfo,
 } from '@/lib/wallet-rpc';
 import { walletReturnPath } from '@/lib/wallet-request';
-import { selectionMatchesForm, walletNetwork, confirmOpenedWallet, SelectionRequired, WalletBusy, selectedWallet, verifySelectedWallet, withWalletLifecycle } from '@/lib/wallet-selection';
+import { selectionMatchesForm, walletNetwork, confirmOpenedWallet, LegacyUpload, SelectionRequired, WalletBusy, selectedWallet, verifySelectedWallet, withWalletLifecycle } from '@/lib/wallet-selection';
 import { getClientAddress } from '@/lib/auth';
 import { withWalletPasswordLimit } from '@/lib/password-change';
 
@@ -62,6 +62,7 @@ let peerCount: number | null = null;
 let version: string | null = null;
 let pendingTxCount: number | null = null;
 let walletError: string | null = null;
+let legacyUpload = false;
 let daemonOffline = false;
 let walletSyncing = false;
 let needsPassword = false;
@@ -150,6 +151,7 @@ if (!syncOnly && !passwordError) {
     } else if (err instanceof WalletRpcError && (err.message.includes('Cannot reach') || err.code === -32000)) {
       daemonOffline = true;
     } else {
+      legacyUpload = err instanceof LegacyUpload;
       walletError = (err as Error).message;
     }
   }
@@ -210,11 +212,17 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
     </div>
   )}
 
-  {walletError && !daemonOffline && (
+  {legacyUpload && (
+    <section class="mb-6 max-w-xl rounded-xl border border-gray-700 bg-gray-900 p-6" aria-labelledby="reopen-title">
+      <h2 id="reopen-title" class="text-lg font-semibold text-gray-100">Reopen your wallet after the update</h2>
+      <p class="my-3 text-sm text-gray-300">{walletError}</p>
+      <a href="/setup#reopen" class="inline-flex min-h-11 items-center rounded-lg bg-mint-600 px-4 text-sm font-semibold text-white hover:bg-mint-700">Continue to Setup →</a>
+    </section>
+  )}
+  {walletError && !legacyUpload && !daemonOffline && (
     <div role="alert" class="rounded-lg border border-red-700 bg-red-900/30 p-4 mb-6 text-red-300 text-sm">
       <strong class="font-semibold">Error:</strong> {walletError}
-      {walletError.includes('through Setup') && <a class="underline" href="/setup">Open Setup</a>}
-      <a href="/setup" class="ml-2 underline hover:text-red-100">Open / create wallet →</a>
+      <a href="/setup" class="ml-2 underline hover:text-red-100">Open Setup →</a>
     </div>
   )}
 

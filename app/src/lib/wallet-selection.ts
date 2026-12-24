@@ -55,6 +55,21 @@ interface Selection { file: string; id: string }
 const generated = /^(upload|recovered)-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.wallet$/;
 
 export class SelectionRequired extends Error {}
+export class LegacyUpload extends SelectionRequired {
+  constructor() {
+    super('After the update, Nexus needs you to confirm which wallet to open. Go to Setup to reopen a saved copy or choose your wallet backup. You don’t need to create a new wallet.');
+  }
+}
+
+export function canReopenLegacyUpload() {
+  if (getPref(key('selection')) || getPref(key('selection_required')) || getPref(key('switch_pending'))) return false;
+  if (isDesktopRuntime() && (getPref('wallet.selection') || getPref('wallet.selection_required') || getPref('wallet.switch_pending'))) return false;
+  return (walletPreference<string>('origin') ?? getPref('wallet.origin')) === 'upload';
+}
+
+export function isUploadFilename(file: string) {
+  return file.startsWith('upload-') && generated.test(file);
+}
 
 // Persist uncertainty across restarts. A failed cleanup must never allow a
 // default-file backup while the daemon may still have the candidate open.
@@ -150,7 +165,8 @@ export function selectedWallet() {
     // Never guess which network owns an old unscoped upload.
     const legacy = isDesktopRuntime() && !origin && (getPref('wallet.origin') === 'upload' || getPref('wallet.selection') || getPref('wallet.switch_pending'));
     if (legacy || origin === 'upload') {
-      throw new SelectionRequired('This older upload has no saved file identity. Reopen the original backup through Setup.');
+      if (canReopenLegacyUpload()) throw new LegacyUpload();
+      throw new SelectionRequired('Nexus can’t confirm which wallet to open. In Setup, choose “Upload existing wallet file” and select your original wallet backup.');
     }
     // Before file selections existed, Docker setup imported directly into
     // mintlayer.wallet. Only that legacy state may adopt the default on open.

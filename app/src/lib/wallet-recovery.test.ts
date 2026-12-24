@@ -25,7 +25,7 @@ it('resolves both mounts from a server-owned name and rejects mismatched identit
   prefs.set('wallet.selection', { file: '../other', id: 'old' });
   expect(() => selectedWallet()).toThrow('Invalid');
   prefs.delete('wallet.selection');
-  expect(() => selectedWallet()).toThrow('older upload');
+  expect(() => selectedWallet()).toThrow('original wallet backup');
 });
 it('selects only after verified reopen and never replaces an existing wallet', async () => {
   const d = deps();
