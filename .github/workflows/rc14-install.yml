@@ -1,0 +1,75 @@
+name: RC14 native installation
+on:
+  push:
+    branches: [test/rc14-install]
+permissions: {}
+jobs:
+  install:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: write # Draft release downloads require push access.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: '934179717'
+            file: setup.exe
+            sha: ebed04926ad3377b5a619c989ae071f3370db0ec04338e028ebcb78b43ca0e27
+          - os: macos-latest
+            asset: '934179723'
+            file: installer.dmg
+            sha: c4a1d4c70317ab338416a5a8352b1a0bc26a9c09d33762b7e964fa5aad0def9f
+          - os: macos-15-intel
+            asset: '934179712'
+            file: installer.dmg
+            sha: 316880c49a769cd14ae65c2bf05cfc22265d884731f304084ab1fbfa885f7157
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: e261a09754810191d74704b9a322479df28edac3
+          persist-credentials: false
+      - name: Download verified candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/mintlayer/mintlayer-nexus/releases/assets/${{ matrix.asset }} -H 'Accept: application/octet-stream' > ${{ matrix.file }}
+          python -c "import hashlib; assert hashlib.sha256(open('${{ matrix.file }}','rb').read()).hexdigest() == '${{ matrix.sha }}'" || python3 -c "import hashlib; assert hashlib.sha256(open('${{ matrix.file }}','rb').read()).hexdigest() == '${{ matrix.sha }}'"
+      - name: Install Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dest = "$env:RUNNER_TEMP\Nexus"
+          $p = Start-Process -FilePath .\setup.exe -ArgumentList '/S', "/D=$dest" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          if (!(Test-Path "$dest\Mintlayer Nexus.exe")) { throw 'Missing installed executable' }
+          "BIN=$dest" >> $env:GITHUB_ENV
+          "RES=$dest\resources\app" >> $env:GITHUB_ENV
+      - name: Install macOS bundle
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/volume" installer.dmg
+          ditto "$RUNNER_TEMP/volume/Mintlayer Nexus.app" "$RUNNER_TEMP/Nexus.app"
+          hdiutil detach "$RUNNER_TEMP/volume"
+          base="$RUNNER_TEMP/Nexus.app/Contents"
+          test -x "$base/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$base/Info.plist")"
+          echo "BIN=$base/MacOS" >> "$GITHUB_ENV"
+          echo "RES=$base/Resources/resources/app" >> "$GITHUB_ENV"
+      - name: Smoke test installed files
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import {copyFileSync,cpSync,mkdirSync} from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          import {join} from 'node:path';
+          const target=execFileSync('rustc',['-vV'],{encoding:'utf8'}).match(/host: (\S+)/)[1];
+          const ext=process.platform==='win32'?'.exe':'';
+          mkdirSync('desktop/binaries',{recursive:true});
+          for (const name of ['node','node-daemon','wallet-rpc-daemon','api-blockchain-scanner-daemon','api-web-server','bdk-wallet','bitcoind']) {
+            copyFileSync(join(process.env.BIN,name+ext),`desktop/binaries/${name}-${target}${ext}`);
+          }
+          cpSync(process.env.RES,'desktop/resources/app',{recursive:true});
+          JS
+          node desktop/scripts/smoke-test-bundle.mjs
