@@ -1,6 +1,7 @@
 name: Build and Package
 
 on:
+  workflow_dispatch:
   push:
     branches: ["**"] # run tests on feature branches too, not just at PR time
     tags: ["v*"]
@@ -49,6 +50,9 @@ jobs:
       - name: Run feature-enabler shell tests
         run: npm run test:enabler
 
+      - name: Test Pages download checks
+        run: python3 -m unittest discover -s ../packaging -p 'test_pages_downloads.py'
+
       - name: Check download recommendations
         run: node --test ../packaging/test_downloads.cjs
 
@@ -72,7 +76,7 @@ jobs:
 
   desktop-packages:
     needs: [test]
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/desktop.yml
     secrets: inherit
     permissions:
@@ -80,7 +84,7 @@ jobs:
 
   tagged-app-images:
     needs: [test, native-packages]
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/docker.yml
     secrets:
       DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
@@ -91,7 +95,7 @@ jobs:
 
   tagged-core-images:
     needs: [test, native-packages]
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     uses: ./.github/workflows/mintlayer-daemons.yml
     permissions:
       contents: read
@@ -99,7 +103,7 @@ jobs:
 
   build:
     needs: [test, native-packages, desktop-packages, tagged-app-images, tagged-core-images]
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write  # needed to create GitHub Releases
@@ -269,6 +273,7 @@ jobs:
     # the tests and package checks that actually run for branch pushes.
     needs: [test, native-packages]
     if: github.ref == 'refs/heads/main'
+    concurrency: nexus-pages
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -320,7 +325,12 @@ jobs:
           cp deploy/favicon.svg          _site/favicon.svg
           cp deploy/apple-touch-icon.svg _site/apple-touch-icon.svg
 
+      - name: Check public downloads before replacing the live site
+        id: downloads
+        run: python3 packaging/verify_pages_downloads.py _site
+
       - name: Upload Pages artifact
+        if: steps.downloads.outputs.ready == 'true'
         id: upload-pages
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
@@ -328,6 +338,7 @@ jobs:
           path: _site
 
       - name: Wait for the uploaded Pages artifact
+        if: steps.downloads.outputs.ready == 'true'
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
@@ -335,6 +346,7 @@ jobs:
         run: bash packaging/wait_for_pages_artifact.sh
 
       - name: Deploy to GitHub Pages
+        if: steps.downloads.outputs.ready == 'true'
         id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         with:
