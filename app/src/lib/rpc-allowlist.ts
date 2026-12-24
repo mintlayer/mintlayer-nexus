@@ -23,7 +23,7 @@ export const ALLOWED_RPC_METHODS = new Set([
   'staking_start',
   'staking_stop',
   'staking_list_pools',
-  'staking_list_created_block_ids',
+  'staking_list_created_block_ids_paginated',
   'delegation_list_ids',
   // Pool creation/decommission and delegation create/stake/withdraw all sign
   // fee-bearing transactions that move funds (pool creation ~1000 ML,

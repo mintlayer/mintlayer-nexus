@@ -54,14 +54,14 @@ test('prefers native client hints to legacy architecture strings and adapts hero
   const macArm = device('Macintosh; Intel Mac OS X', 'MacIntel', {}, { architecture: 'arm', bitness: '64' });
   assert.equal(macArm.architecture, 'arm64');
   assert.equal(recommendedPackage('macos', macArm), 'macos-arm64');
-  assert.match(heroCtaFor('macos', macArm).href, /Mintlayer-Nexus-1\.0\.0-rc13-macos-arm64\.dmg$/);
+  assert.match(heroCtaFor('macos', macArm).href, /Mintlayer-Nexus-1\.0\.0-rc14-macos-arm64\.dmg$/);
 
   const macIntel = device('Macintosh; Intel Mac OS X', 'MacIntel', {}, { architecture: 'x86', bitness: '64' });
   assert.equal(recommendedPackage('macos', macIntel), 'macos-x64');
-  assert.match(heroCtaFor('macos', macIntel).href, /Mintlayer-Nexus-1\.0\.0-rc13-macos-x64\.dmg$/);
+  assert.match(heroCtaFor('macos', macIntel).href, /Mintlayer-Nexus-1\.0\.0-rc14-macos-x64\.dmg$/);
 });
 
-test('the shipped HTML exposes all v1.0.0-rc13 Desktop and Linux Server panels without JavaScript', () => {
+test('the shipped HTML exposes all v1.0.0-rc14 Desktop and Linux Server panels without JavaScript', () => {
   const html = readFileSync(require.resolve('../deploy/index.html'), 'utf8');
   const panels = [...html.matchAll(/<section[^>]*data-os-panel="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(panels, ['windows', 'macos', 'linux', 'linux-server']);
@@ -72,18 +72,18 @@ test('the shipped HTML exposes all v1.0.0-rc13 Desktop and Linux Server panels w
 
   assert.doesNotMatch(html, /href="[^"]*windows-x64-[^"]+\.(exe|zip)"/);
   for (const expectedAsset of [
-    'v1.0.0-rc13/Mintlayer-Nexus-1.0.0-rc13-macos-arm64.dmg',
-    'v1.0.0-rc13/Mintlayer-Nexus-1.0.0-rc13-macos-x64.dmg',
-    'v1.0.0-rc13/Mintlayer-Nexus-Desktop-1.0.0-rc13-linux-x64.deb',
-    'v1.0.0-rc13/Mintlayer-Nexus-Desktop-1.0.0-rc13-linux-x64.rpm',
-    'v1.0.0-rc13/Mintlayer-Nexus-Desktop-1.0.0-rc13-linux-x64.AppImage',
-    'v1.0.0-rc13/Mintlayer-Nexus-Desktop-1.0.0-rc13-linux-x64-portable.tar.gz',
-    'v1.0.0-rc13/mintlayer-nexus_1.0.0.rc13_all.deb',
-    'v1.0.0-rc13/mintlayer-nexus-1.0.0.rc13-1.noarch.rpm',
-    'v1.0.0-rc13/mintlayer-nexus-1.0.0rc13-1-any.pkg.tar.zst',
-    'v1.0.0-rc13/mintlayer-nexus-1.0.0-rc13-linux.tar.gz',
-    'v1.0.0-rc13/SHA256SUMS',
+    'v1.0.0-rc14/Mintlayer-Nexus-1.0.0-rc14-macos-arm64.dmg',
+    'v1.0.0-rc14/Mintlayer-Nexus-1.0.0-rc14-macos-x64.dmg',
+    'v1.0.0-rc14/Mintlayer-Nexus-Desktop-1.0.0-rc14-linux-x64.deb',
+    'v1.0.0-rc14/Mintlayer-Nexus-Desktop-1.0.0-rc14-linux-x64.rpm',
+    'v1.0.0-rc14/Mintlayer-Nexus-Desktop-1.0.0-rc14-linux-x64.AppImage',
+    'v1.0.0-rc14/Mintlayer-Nexus-Desktop-1.0.0-rc14-linux-x64-portable.tar.gz',
+    'v1.0.0-rc14/mintlayer-nexus_1.0.0.rc14_all.deb',
+    'v1.0.0-rc14/mintlayer-nexus-1.0.0.rc14-1.noarch.rpm',
+    'v1.0.0-rc14/mintlayer-nexus-1.0.0rc14-1-any.pkg.tar.zst',
+    'v1.0.0-rc14/mintlayer-nexus-1.0.0-rc14-linux.tar.gz',
+    'v1.0.0-rc14/SHA256SUMS',
   ]) {
-    assert.ok(html.includes(expectedAsset), `missing v1.0.0-rc13 asset link: ${expectedAsset}`);
+    assert.ok(html.includes(expectedAsset), `missing v1.0.0-rc14 asset link: ${expectedAsset}`);
   }
 });

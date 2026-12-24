@@ -1,6 +1,6 @@
 {
-  "nexus": "1.0.0-rc13",
-  "mintlayerCore": "v1.5.1",
+  "nexus": "1.0.0-rc14",
+  "mintlayerCore": "v1.5.2",
   "bitcoinCore": "25.2",
   "node": "v22.24.0",
   "postgres": "19.0.0"

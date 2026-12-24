@@ -78,11 +78,30 @@ describe('staking wrappers', () => {
     expect(getLastBody().method).toBe('staking_list_pools');
   });
 
-  it('listCreatedBlocks calls "staking_list_created_block_ids"', async () => {
-    mockFetch.mockImplementationOnce(() => Promise.resolve(mockOk([])));
-    const { listCreatedBlocks } = await import('@/lib/wallet-rpc');
-    await listCreatedBlocks(0);
-    expect(getLastBody().method).toBe('staking_list_created_block_ids');
+  const cursor = { id: 'a'.repeat(64), height: 42 };
+  it('reads one page and passes the exact cursor to Core, including equal heights', async () => {
+    const { listCreatedBlocksPage } = await import('@/lib/wallet-rpc');
+    const first = { blocks: [{ ...cursor, pool_id: 'pool' }], next_cursor: cursor };
+    const last = { blocks: [{ id: '0'.repeat(64), height: 42, pool_id: 'pool' }] };
+    mockFetch.mockResolvedValueOnce(mockOk(first)).mockResolvedValueOnce(mockOk(last));
+    const page = await listCreatedBlocksPage(2, 1);
+    expect(page).toEqual(first);
+    expect(getLastBody()).toMatchObject({ method: 'staking_list_created_block_ids_paginated', params: { account: 2, limit: 1 } });
+    expect(getLastBody().params).not.toHaveProperty('cursor');
+    expect(await listCreatedBlocksPage(2, 1, page.next_cursor)).toEqual(last);
+    expect(getLastBody().params).toEqual({ account: 2, limit: 1, cursor });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('restarts once after Core invalidates a cursor, never on unrelated failures', async () => {
+    const { listCreatedBlocksPage } = await import('@/lib/wallet-rpc');
+    const failure = (code: number) => new Response(JSON.stringify({ error: { code, message: 'RPC error' } }));
+    mockFetch.mockResolvedValueOnce(failure(-32602)).mockResolvedValueOnce(mockOk({ blocks: [] }));
+    expect(await listCreatedBlocksPage(0, 50, cursor)).toEqual({ blocks: [], restarted: true });
+    expect(getLastBody().params).toEqual({ account: 0, limit: 50 });
+    mockFetch.mockResolvedValueOnce(failure(-32601));
+    await expect(listCreatedBlocksPage(0, 50, cursor)).rejects.toMatchObject({ code: -32601 });
+    expect(mockFetch).toHaveBeenCalledTimes(3);
   });
 
   it('listDelegations calls "delegation_list_ids"', async () => {

@@ -17,7 +17,7 @@ export const METHOD_TIERS = {
   wallet_best_block: 'read',
   staking_status: 'read',
   staking_list_pools: 'read',
-  staking_list_created_block_ids: 'read',
+  staking_list_created_block_ids_paginated: 'read',
   delegation_list_ids: 'read',
   node_get_tokens_info: 'read',
   order_list_own: 'read',

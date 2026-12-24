@@ -4,24 +4,36 @@ import StakingControl from '@/components/StakingControl';
 import DelegationPanel from '@/components/DelegationPanel';
 import { CreatePoolModal, DecommissionButton } from '@/components/PoolActions';
 import {
-  getStakingStatus, listPools, listCreatedBlocks, listDelegations,
-  showAddresses, isWalletNotOpenError,
-  type PoolInfo, type CreatedBlock, type DelegationInfo,
+  getStakingStatus, listPools, listCreatedBlocksPage, listDelegations,
+  showAddresses, isWalletNotOpenError, WalletRpcError,
+  type PoolInfo, type CreatedBlocksPage, type DelegationInfo,
 } from '@/lib/wallet-rpc';
 
 // ── Fetch page data ───────────────────────────────────────────────────────────
 let stakingStatus: 'Staking' | 'NotStaking' = 'NotStaking';
 let pools: PoolInfo[]            = [];
-let createdBlocks: CreatedBlock[]= [];
+let history: CreatedBlocksPage | null = null;
+let historyError = '';
+const params = Astro.url.searchParams;
+const after = params.get('after');
+const match = after?.match(/^(\d{1,16}):([a-fA-F0-9]{64})$/);
+const cursor = match && Number.isSafeInteger(Number(match[1])) && params.get('wallet') === Astro.locals.walletId
+  ? { height: Number(match[1]), id: match[2] } : undefined;
 let delegations: DelegationInfo[]= [];
 let decommAddress                = '';
 let loadError: string | null     = null;
 
 try {
-  [stakingStatus, pools, createdBlocks, delegations] = await Promise.all([
+  [stakingStatus, pools, history, delegations] = await Promise.all([
     getStakingStatus(0),
     listPools(0),
-    listCreatedBlocks(0),
+    listCreatedBlocksPage(0, 50, cursor).catch((err) => {
+      if (isWalletNotOpenError(err)) throw err;
+      historyError = err instanceof WalletRpcError && err.code === -32601
+        ? 'Block history requires Mintlayer Core 1.5.2 or newer.'
+        : 'Block history is unavailable. Refresh to try again.';
+      return null;
+    }),
     listDelegations(0),
   ]);
   const addresses = await showAddresses(0, false);
@@ -37,13 +49,13 @@ try {
   loadError = (err as Error).message;
 }
 
-// staking_list_created_block_ids returns blocks in the wallet's internal
-// hash-key order, NOT height order (BTreeMap iteration upstream) - sort once
-// so the 'Latest' badge and the 'most recent' table actually are.
-createdBlocks.sort((a, b) => b.height - a.height);
-
-// Both staking_list_pools and staking_list_created_block_ids encode pool_id via
-// Address::new(chain_config, pool_id).to_string() - same bech32 format, safe to group.
+const createdBlocks = history?.blocks ?? [];
+const older = !!cursor && !history?.restarted;
+const next = history?.next_cursor;
+const nextHref = next && `/staking?${new URLSearchParams({
+  after: `${next.height}:${next.id}`, wallet: Astro.locals.walletId ?? '',
+})}#blocks`;
+// Core returns descending (height, id). Only the first page can establish a pool's latest block.
 const blocksByPool = createdBlocks.reduce<Record<string, typeof createdBlocks>>((acc, b) => {
   (acc[b.pool_id] ??= []).push(b);
   return acc;
@@ -149,9 +161,9 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
               <!-- Blocks & delegations -->
               <div class="grid grid-cols-2 gap-4 border-t border-gray-800 pt-4">
                 <div>
-                  <p class="text-xs text-gray-500 mb-1">Blocks Found</p>
-                  <p class="text-2xl font-bold text-mint-400 font-mono">{poolBlocks.length}</p>
-                  {latestBlock && (
+                  <p class="text-xs text-gray-500 mb-1">{older || next ? 'Blocks on this page' : 'Blocks Found'}</p>
+                  <p class="text-2xl font-bold text-mint-400 font-mono">{history ? poolBlocks.length : '—'}</p>
+                  {!older && latestBlock && (
                     <p class="text-xs text-gray-500 mt-0.5">Latest: #{latestBlock.height.toLocaleString()}</p>
                   )}
                 </div>
@@ -179,12 +191,14 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
   </section>
 
   <!-- ── Created Blocks ────────────────────────────────────────────────────── -->
-  {createdBlocks.length > 0 && (
-    <section class="mb-8">
-      <h2 class="text-base font-semibold text-gray-200 mb-3">
-        Blocks Found
-        <span class="ml-2 text-mint-400 font-mono text-sm">{createdBlocks.length}</span>
-      </h2>
+  <section id="blocks" class="mb-8 scroll-mt-20">
+    <h2 class="text-base font-semibold text-gray-200 mb-3">Blocks Found</h2>
+    {historyError && <p role="alert" class="text-sm text-amber-300">{historyError}</p>}
+    {history && (history.restarted || (after !== null && !cursor)) && (
+      <p role="status" class="mb-3 text-sm text-amber-300">The previous page is no longer available. Showing the newest blocks.</p>
+    )}
+    {history && !createdBlocks.length && <p class="text-sm text-gray-400">{older ? 'No older blocks.' : 'No blocks found yet.'}</p>}
+    {createdBlocks.length > 0 && (
       <div class="overflow-x-auto rounded-xl border border-gray-800">
         <table class="w-full text-sm">
           <thead>
@@ -195,7 +209,7 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-800/60">
-            {createdBlocks.slice(0, 50).map(b => (
+            {createdBlocks.map(b => (
               <tr class="bg-gray-900 hover:bg-gray-800/60 transition-colors">
                 <td class="px-4 py-2.5 font-mono text-gray-300">#{b.height.toLocaleString()}</td>
                 <td class="px-4 py-2.5 font-mono text-xs text-gray-500 break-all">
@@ -224,12 +238,15 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
             ))}
           </tbody>
         </table>
-        {createdBlocks.length > 50 && (
-          <p class="text-xs text-gray-600 px-4 py-2">Showing 50 most recent of {createdBlocks.length} blocks.</p>
-        )}
       </div>
-    </section>
-  )}
+    )}
+    {(older || nextHref || historyError) && (
+      <nav aria-label="Block history" class="mt-3 flex flex-wrap items-center gap-4 text-sm">
+        {(older || historyError) && <a class="text-mint-400 underline py-2" href="/staking#blocks">Newest blocks</a>}
+        {nextHref && <a class="ml-auto text-mint-400 underline py-2" href={nextHref}>Older blocks →</a>}
+      </nav>
+    )}
+  </section>
 
   <!-- ── About staking ─────────────────────────────────────────────────────── -->
   <section>

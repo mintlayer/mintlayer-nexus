@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const RELEASE_VER = '1.0.0-rc13';
+  const RELEASE_VER = '1.0.0-rc14';
   const RELEASE_BASE = `https://github.com/mintlayer/mintlayer-nexus/releases/download/v${RELEASE_VER}`;
 
   function detectDevice(browser, high = {}) {

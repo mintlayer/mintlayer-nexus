@@ -175,6 +175,19 @@ describe('tool handlers - end to end under full permissions', () => {
     }
   });
 
+  it('passes a staking cursor and keeps the block array alongside the next cursor', async () => {
+    prefsDb('staking', { 'mcp.enabled': true });
+    const cursor = { id: '1'.repeat(64), height: 50 };
+    const next_cursor = { id: '2'.repeat(64), height: 49 };
+    const blocks = [{ ...next_cursor, pool_id: 'P' }];
+    okFetch({ blocks, next_cursor });
+    const response = await toolHandlers.get_staking_overview({ account: 2, limit: 1, cursor });
+    expect(JSON.parse(response.content[0].text)).toMatchObject({ created_blocks: blocks, next_cursor });
+    expect(vi.mocked(fetch).mock.calls.map(([, opts]) => JSON.parse(opts.body))).toContainEqual(
+      expect.objectContaining({ method: 'staking_list_created_block_ids_paginated', params: { account: 2, limit: 1, cursor } }),
+    );
+  });
+
   it('a spend tool is blocked when only read access is granted', async () => {
     prefsDb('readonly2', { 'mcp.enabled': true });
     okFetch({});

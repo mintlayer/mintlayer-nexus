@@ -13,7 +13,7 @@ vi.mock('./wallet-rpc', () => ({
   getBalance: async () => ({ coins: { atoms: '100' } }),
   walletBestBlock: async () => ({ height: 1 }),
   nodeBestBlockHeight: async () => 1,
-  listCreatedBlocks: feeds.blocks,
+  listCreatedBlocksPage: feeds.blocks,
   listTransactions: feeds.transactions,
 }));
 
@@ -32,8 +32,19 @@ beforeEach(() => {
   vi.clearAllMocks();
   feeds.id = 'A';
   feeds.staking = true;
-  feeds.blocks.mockResolvedValue([{}]);
+  feeds.blocks.mockResolvedValue({ blocks: [{ id: 'A', height: 1 }] });
   feeds.transactions.mockResolvedValue([]);
+});
+
+it('notifies once when a full page rolls forward, not on a reorg at the same height', async () => {
+  const state = freshState();
+  const poll = () => pollNotifications('test', 'chat', state);
+  const page = (...ids: string[]) => ({ blocks: ids.map(id => ({ id, height: Number(id[0]) })), next_cursor: {} });
+  feeds.blocks.mockResolvedValueOnce(page('3a', '2a')).mockResolvedValueOnce(page('4a', '3a')).mockResolvedValue(page('4b', '3a'));
+  await poll(); await poll(); await poll(); await poll();
+  expect(feeds.send).toHaveBeenCalledTimes(1);
+  expect(feeds.send.mock.calls[0][2]).toContain('1 new block');
+  expect(feeds.send.mock.calls[0][2]).not.toContain('Total blocks');
 });
 
 it('does not report a wallet switch as an incoming payment or confirmation', async () => {
@@ -52,7 +63,7 @@ it('reports a neutral balance increase when a staking alert would be disabled', 
   await pollNotifications('test', 'chat', state);
   feeds.staking = false;
   state.lastBalanceAtoms = 1n;
-  feeds.blocks.mockResolvedValue([{}, {}]);
+  feeds.blocks.mockResolvedValue({ blocks: [{ id: 'B', height: 2 }, { id: 'A', height: 1 }] });
   await pollNotifications('test', 'chat', state);
   expect(feeds.send).toHaveBeenCalledWith('test', 'chat', expect.stringContaining('Balance increased'));
 });
@@ -79,7 +90,7 @@ it('baselines each feed independently after an unavailable first poll', async ()
   await pollNotifications('test', 'chat', state);
   expect(feeds.send).not.toHaveBeenCalled();
   feeds.transactions.mockRejectedValueOnce(new Error('offline'));
-  feeds.blocks.mockResolvedValue([{}, {}]);
+  feeds.blocks.mockResolvedValue({ blocks: [{ id: 'B', height: 2 }, { id: 'A', height: 1 }] });
   await pollNotifications('test', 'chat', state);
   await pollNotifications('test', 'chat', state);
   expect(feeds.send).toHaveBeenCalledTimes(1);
