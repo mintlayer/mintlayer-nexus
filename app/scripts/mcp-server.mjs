@@ -210,20 +210,24 @@ registerTool(
 registerTool(
   'get_staking_overview',
   {
-    description: 'Staking overview: status, own pools, delegations, and blocks created by this wallet.',
-    inputSchema: { account },
+    description: 'Staking status, pools, delegations and one page of created blocks, newest first. Pass next_cursor as cursor for older blocks. Restart without a cursor after a chain reorganization.',
+    inputSchema: {
+      account,
+      limit: z.number().int().min(1).max(1000).default(50),
+      cursor: z.object({ id: z.string().regex(/^[a-fA-F0-9]{64}$/), height: z.number().int().nonnegative().safe() }).optional(),
+    },
   },
-  ({ account }) =>
+  ({ account, limit = 50, cursor }) =>
     guarded(
-      ['staking_status', 'staking_list_pools', 'delegation_list_ids', 'staking_list_created_block_ids'],
+      ['staking_status', 'staking_list_pools', 'delegation_list_ids', 'staking_list_created_block_ids_paginated'],
       async () => {
         const [status, pools, delegations, createdBlocks] = await Promise.all([
           tolerant('staking_status', { account }),
           tolerant('staking_list_pools', { account }),
           tolerant('delegation_list_ids', { account }),
-          tolerant('staking_list_created_block_ids', { account }),
+          tolerant('staking_list_created_block_ids_paginated', { account, limit, cursor }),
         ]);
-        return { status, pools, delegations, created_blocks: createdBlocks };
+        return { status, pools, delegations, created_blocks: createdBlocks.blocks ?? createdBlocks, next_cursor: createdBlocks.next_cursor };
       },
     ),
 );

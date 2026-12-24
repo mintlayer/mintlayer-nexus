@@ -6,7 +6,7 @@ import ReceiveModal from '@/components/ReceiveModal';
 import { readMintlayerSync } from '@/lib/dashboard-sync';
 import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
 import {
-  getBalance, walletBestBlock, getStakingStatus, listCreatedBlocks,
+  getBalance, walletBestBlock, getStakingStatus, listCreatedBlocksPage,
   nodePeerCount, nodeVersion, getTokensInfo,
   listPendingTransactions, openWallet, ensureWalletOpen, walletInfo,
   isWalletNotOpenError, isWalletRpcTimeoutError, WalletRpcError,
@@ -57,7 +57,7 @@ if (Astro.request.method === 'POST') {
 let balance: Awaited<ReturnType<typeof getBalance>> | null = null;
 let blockInfo: BlockInfo | null = null;
 let stakingStatus: string | null = null;
-let blocksFound: number | null = null;
+let blocksFound: string | null = null;
 let peerCount: number | null = null;
 let version: string | null = null;
 let pendingTxCount: number | null = null;
@@ -83,7 +83,9 @@ async function populateOpenWalletDashboard(firstBestBlock: BlockInfo) {
     nodeVersion().catch(() => null),
   ]);
   pendingTxCount = await listPendingTransactions(0).then(txs => txs.length).catch(() => null);
-  blocksFound = await listCreatedBlocks(0).then(b => b.length).catch(() => null);
+  blocksFound = await listCreatedBlocksPage(0, 100)
+    .then(({ blocks, next_cursor }) => blocks.length.toLocaleString() + (next_cursor ? '+' : ''))
+    .catch(() => null);
 
   if (balance && Object.keys(balance.tokens).length > 0) {
     const tokenIds = Object.keys(balance.tokens);
@@ -286,7 +288,7 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
     <div class="rounded-xl bg-gray-900 border border-gray-800 p-5">
       <p class="text-xs text-gray-500 uppercase tracking-wider mb-1">Blocks Found</p>
       {blocksFound !== null ? (
-        <p class="text-3xl font-bold text-gray-100 font-mono">{blocksFound.toLocaleString()}</p>
+        <p class="text-3xl font-bold text-gray-100 font-mono"><a href="/staking#blocks" class="hover:underline">{blocksFound}</a></p>
       ) : (
         <p class="text-3xl font-bold text-gray-700">-</p>
       )}

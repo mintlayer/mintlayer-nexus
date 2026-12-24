@@ -55,7 +55,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
 
 const WALLET_READS = new Set(['address_show', 'account_balance', 'order_list_own', 'account_utxos',
   'transaction_list_pending', 'transaction_list_by_address', 'staking_status', 'staking_list_pools',
-  'staking_list_created_block_ids', 'delegation_list_ids']);
+  'staking_list_created_block_ids_paginated', 'delegation_list_ids']);
 
 async function dispatch(method: string, rpcParams: Record<string, unknown>) {
   try {

@@ -417,8 +417,24 @@ export async function listPools(account = 0): Promise<PoolInfo[]> {
   return rpcCall<PoolInfo[]>('staking_list_pools', { account });
 }
 
-export async function listCreatedBlocks(account = 0): Promise<CreatedBlock[]> {
-  return rpcCall<CreatedBlock[]>('staking_list_created_block_ids', { account });
+export type BlockCursor = Pick<CreatedBlock, 'id' | 'height'>;
+export interface CreatedBlocksPage {
+  blocks: CreatedBlock[];
+  next_cursor?: BlockCursor;
+  restarted?: boolean;
+}
+
+export async function listCreatedBlocksPage(account = 0, limit = 50, cursor?: BlockCursor): Promise<CreatedBlocksPage> {
+  const read = (after?: BlockCursor) => rpcCall<CreatedBlocksPage>(
+    'staking_list_created_block_ids_paginated', { account, limit, cursor: after },
+  );
+  try {
+    return await read(cursor);
+  } catch (err) {
+    // A reorg can remove the cursor block. Restart once, never fetch the full history.
+    if (!cursor || !(err instanceof WalletRpcError) || err.code !== -32602) throw err;
+    return { ...await read(), restarted: true };
+  }
 }
 
 export async function listDelegations(account = 0): Promise<DelegationInfo[]> {

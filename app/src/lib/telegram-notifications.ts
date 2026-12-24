@@ -22,7 +22,8 @@ import {
   walletBestBlock,
   walletInfo,
   nodeBestBlockHeight,
-  listCreatedBlocks,
+  listCreatedBlocksPage,
+  type CreatedBlocksPage,
   listTransactions,
   WalletRpcError,
 } from './wallet-rpc';
@@ -44,7 +45,7 @@ export interface NotificationState {
   lastBalanceAtoms:     bigint;
   lastNodeHeight:       number;
   lastWalletHeight:     number;
-  lastCreatedBlockCount: number | null;
+  lastCreatedHeight: number | null;
   lastTxIds:            Set<string> | null;
   nodeOnline:           boolean;
   rpcFailures:          number;
@@ -57,7 +58,7 @@ export function freshState(): NotificationState {
     lastBalanceAtoms:      0n,
     lastNodeHeight:        0,
     lastWalletHeight:      0,
-    lastCreatedBlockCount: null,
+    lastCreatedHeight:     null,
     lastTxIds:             null,
     nodeOnline:            true,
     rpcFailures:           0,
@@ -86,7 +87,7 @@ export async function pollNotifications(
   let balanceAtoms = 0n;
   let nodeHeight   = 0;
   let walletHeight = 0;
-  let createdBlockCount: number | null;
+  let history: CreatedBlocksPage | null;
   let txIds: Set<string> | null;
 
   // ── Fetch current state ────────────────────────────────────────────────────
@@ -98,7 +99,7 @@ export async function pollNotifications(
         getBalance(0, 'Any'),
         walletBestBlock(),
         nodeBestBlockHeight(),
-        listCreatedBlocks(0).catch(() => null),
+        listCreatedBlocksPage(0, 100).catch(() => null),
         listTransactions(0, 20).catch(() => null),
       ]);
       return { key: `${walletNetwork()}:${id}`, values };
@@ -110,7 +111,7 @@ export async function pollNotifications(
     balanceAtoms      = BigInt(bal.coins.atoms);
     nodeHeight        = nh;
     walletHeight      = walletBlock.height;
-    createdBlockCount = blocks?.length ?? null;
+    history = blocks;
     txIds             = txList ? new Set(txList.map(t => t.id)) : null;
 
     // Node is reachable - reset failure counter
@@ -139,7 +140,7 @@ export async function pollNotifications(
     state.lastBalanceAtoms      = balanceAtoms;
     state.lastNodeHeight        = nodeHeight;
     state.lastWalletHeight      = walletHeight;
-    state.lastCreatedBlockCount = createdBlockCount;
+    state.lastCreatedHeight = history ? history.blocks[0]?.height ?? -1 : null;
     state.lastTxIds             = txIds;
     state.walletWasBehind       = nodeHeight - walletHeight > SYNC_BEHIND_THRESHOLD;
     state.initialized           = true;
@@ -147,8 +148,11 @@ export async function pollNotifications(
   }
 
   // ── Staking: new blocks created → reward earned ────────────────────────────
-  const newBlocks = createdBlockCount !== null && state.lastCreatedBlockCount !== null
-    ? createdBlockCount - state.lastCreatedBlockCount : null;
+  // A full first page keeps the same length as new blocks arrive.
+  const previousHeight = state.lastCreatedHeight;
+  const newBlocks = history && previousHeight !== null
+    ? history.blocks.filter(block => block.height > previousHeight).length : null;
+  const truncated = history?.next_cursor && newBlocks === history.blocks.length;
   if (newBlocks !== null && newBlocks > 0 && notifEnabled('staking', true)) {
     // Balance movement in the same tick can be block rewards, an incoming
     // deposit, or both - attribute honestly instead of claiming "reward".
@@ -157,8 +161,8 @@ export async function pollNotifications(
       ? `\nBalance: <code>+${formatAtoms(balanceDiff)} ML</code> (block rewards and/or incoming deposits).`
       : '';
     await maybeNotify(botToken, chatId, 'staking',
-      `🏆 <b>Your pool created ${newBlocks} new block${newBlocks > 1 ? 's' : ''}.</b>\n\n` +
-      `Total blocks: ${createdBlockCount}` + balanceNote, true);
+      `🏆 <b>Your pool created ${truncated ? 'at least ' : ''}${newBlocks} new block${newBlocks > 1 ? 's' : ''}.</b>` +
+      balanceNote, true);
   }
 
   // ── Balance changes ────────────────────────────────────────────────────────
@@ -222,7 +226,7 @@ export async function pollNotifications(
   state.lastBalanceAtoms      = balanceAtoms;
   state.lastNodeHeight        = nodeHeight;
   state.lastWalletHeight      = walletHeight;
-  if (createdBlockCount !== null) state.lastCreatedBlockCount = createdBlockCount;
+  if (history) state.lastCreatedHeight = history.blocks[0]?.height ?? -1;
   if (txIds !== null) state.lastTxIds = txIds;
   state.walletWasBehind       = nowBehind;
 }
