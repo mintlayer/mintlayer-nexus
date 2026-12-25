@@ -1,0 +1,19 @@
+name: Refresh downloads after publication
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      # Run the usual tests and Pages checks from main, not the release tag.
+      - name: Recheck public downloads on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref main
