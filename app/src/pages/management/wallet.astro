@@ -19,6 +19,7 @@ import { recoverUnderLease } from '@/lib/wallet-recovery';
 import { resumePreviousSelection, selectedWallet, confirmOpenedWallet } from '@/lib/wallet-selection';
 import { requireStepUp, verifyAndBurnTotpCode } from '@/lib/step-up';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
+import ActionDialog from '@/components/ActionDialog.astro';
 import { withWalletPasswordLimit } from '@/lib/password-change';
 import { normalizeSeedInput } from '@/lib/validation';
 import { getClientAddress } from '@/lib/auth';
@@ -259,13 +260,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         value="toggle_advanced"
         aria-pressed={advancedUi ? 'true' : 'false'}
         title="Show advanced wallet management"
-        class={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+        class={`rounded-lg border px-3 py-1 text-sm font-medium transition-colors ${
           advancedUi
             ? 'border-mint-600 bg-mint-950/50 text-mint-300 hover:bg-mint-900/50'
             : 'border-gray-700 text-gray-400 hover:bg-gray-800 hover:text-gray-200'
         }`}
       >
-        Advanced
+        {advancedUi ? 'Hide advanced settings' : 'Show advanced settings'}
       </button>
     </form>
   </div>
@@ -279,7 +280,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
   {info && (
     <div class="rounded-xl border border-gray-800 bg-gray-900 p-5 mb-8">
-      <h2 class="text-xs text-gray-500 uppercase tracking-wider mb-3">Wallet Info</h2>
+      <h2 class="text-base font-semibold text-gray-200 mb-3">Wallet details</h2>
       <dl class="space-y-2 text-sm">
         <div class="flex gap-3">
           <dt class="text-gray-500 w-32 shrink-0">Wallet ID</dt>
@@ -393,7 +394,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
     <!-- Show seed phrase -->
     <div class="rounded-xl border border-gray-800 bg-gray-900 p-5">
       <h2 class="text-sm font-medium text-gray-200 mb-1">Seed Phrase</h2>
-      <p class="text-xs text-gray-500 mb-4">Requires your authenticator code to reveal.</p>
+      <p class="text-xs text-gray-400 mb-4">Only reveal your recovery phrase in private.</p>
+      <ActionDialog title="Show Seed Phrase" description="Anyone with these words can spend your funds. Make sure nobody can see your screen.">
       <form method="POST" class="space-y-3">
         <input type="hidden" name="wallet_id" value={info?.wallet_id} />
         <input type="hidden" name="action" value="show_seed" />
@@ -421,6 +423,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           Show Seed Phrase
         </button>
       </form>
+      </ActionDialog>
     </div>
 
     <!-- Wallet file backup -->
@@ -439,6 +442,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           Anyone who asks for your wallet file is attempting to steal your funds.
         </p>
       </div>
+      <ActionDialog title="Download backup" disabled={!info || info.wallet_id !== Astro.locals.walletId}
+        description="Save the wallet file in a secure location. Never send it to anyone.">
       <form method="POST" action="/api/wallet-download" class="space-y-3">
         <input type="hidden" name="wallet_id" value={info?.wallet_id ?? ''} />
         <AuthenticatorCode id="wallet-download-code" />
@@ -446,6 +451,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           Download backup
         </button>
       </form>
+      </ActionDialog>
     </div>
     )}
 
@@ -462,9 +468,6 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       <p class={`text-xs mb-4 flex items-center gap-1.5 ${
         sessionState === 'open' ? 'text-emerald-400' : sessionState === 'closed' ? 'text-amber-400' : 'text-red-400'
       }`}>
-        <span class={`inline-block w-1.5 h-1.5 rounded-full ${
-          sessionState === 'open' ? 'bg-emerald-400' : sessionState === 'closed' ? 'bg-amber-400' : 'bg-red-400'
-        }`}></span>
         {sessionState === 'open'
           ? 'Wallet file is open.'
           : sessionState === 'closed'
@@ -473,6 +476,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       </p>
       <div class="flex gap-2 flex-wrap">
         {sessionState !== 'closed' && (
+          <ActionDialog title="Close Wallet" description="Syncing and staking will stop until you reopen the wallet." destructive>
           <form method="POST" class="space-y-3">
             <input type="hidden" name="wallet_id" value={info?.wallet_id} />
             <input type="hidden" name="action" value="close_wallet" />
@@ -484,6 +488,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               Close Wallet
             </button>
           </form>
+          </ActionDialog>
         )}
         {sessionState !== 'open' && (
           <form method="POST">
@@ -603,6 +608,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       </p>
     </div>
 
+    <ActionDialog title="Recover and switch wallet" destructive description="Nexus will close the current wallet and recover to a separate file. Keep a backup and leave this tab open while Nexus scans the chain.">
     <form method="POST" class="space-y-4" id="import-seed-form">
       <input type="hidden" name="wallet_id" value={info?.wallet_id ?? Astro.locals.walletId ?? ''} />
       {sessionState === 'closed' && <input type="hidden" name="closed" value="1" />}
@@ -671,6 +677,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         Recover and switch wallet
       </button>
     </form>
+    </ActionDialog>
   </div>
   )}
 </ManagementLayout>
@@ -699,5 +706,6 @@ Astro.response.headers.set('Cache-Control', 'no-store');
     importBtn.disabled = confirmInput.value !== 'I CONFIRM';
   }
   confirmInput?.addEventListener('input', updateImportBtn);
+  confirmInput?.form?.addEventListener('reset', () => queueMicrotask(updateImportBtn));
   updateImportBtn();
 </script>

@@ -49,8 +49,12 @@ export function ModalOverlay({ onClose, label, maxWidth = 'max-w-lg', maxHeight 
         // Trap Tab inside the dialog: cycle within the card's focusables.
         const items = Array.from(
           cardRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [],
-        ).filter(el => !el.hasAttribute('disabled'));
-        if (items.length === 0) return;
+        ).filter(el => !el.matches(':disabled'));
+        if (items.length === 0) {
+          e.preventDefault();
+          cardRef.current?.focus();
+          return;
+        }
         const first = items[0];
         const last = items[items.length - 1];
         const active = document.activeElement;

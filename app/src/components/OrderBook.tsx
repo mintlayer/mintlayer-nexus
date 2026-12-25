@@ -10,6 +10,10 @@ import { getTokensInfoByIds } from '@/lib/token-info-client';
 import { stakeTrade } from '@/lib/stake-trade-client';
 import { UNKNOWN_WRITE } from '@/lib/write-outcome';
 import { TotpField } from '@/components/ui/TotpField';
+import { createPortal } from 'react-dom';
+import { ModalOverlay } from '@/components/ui/ModalOverlay';
+import { AuthenticatedActionDialog } from '@/components/ui/AuthenticatedActionDialog';
+import { submitStakeTrade } from '@/lib/staking-client';
 import { aggregateLevels, fmtQty } from '@/components/orderBookDepth';
 import { mulDecimal, divDecimal } from '@/lib/decimal';
 import { isValidAmount } from '@/lib/validation';
@@ -146,6 +150,7 @@ function BuySellPanel({
   onCreated,
   onPairRefresh,
   onSubmitting,
+  onClose,
   prefill,
 }: {
   selectedTokenId: string | null;
@@ -159,6 +164,7 @@ function BuySellPanel({
   onCreated: () => void;
   onPairRefresh: () => void;
   onSubmitting: (pending: boolean) => void;
+  onClose: () => void;
   /** Order-book rows never execute here - a click prefills this form. */
   prefill: { side: "buy" | "sell"; price: string; amount: string } | null;
 }) {
@@ -171,6 +177,7 @@ function BuySellPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError]   = useState<string | null>(null);
   const [totp, setTotp]     = useState("");
+  const [uncertain, setUncertain] = useState(false);
   const totpRef             = useRef<HTMLInputElement>(null);
 
   // A click on an order-book row drops its price/size into this form as a
@@ -214,7 +221,7 @@ function BuySellPanel({
   // Same exact-decimal rule the submit path enforces: a lenient
   // parseFloat() here lets '1e5' reach the button and burn a TOTP code on
   // a request the daemon is guaranteed to reject.
-  const canSubmit = !loading && !!effectiveTokenId && totp.length === 6 && (
+  const canSubmit = !loading && !uncertain && !!effectiveTokenId && totp.length === 6 && (
     type === "limit"
       ? (mulDecimal(amount, "1") !== null && Number(amount) > 0 &&
          mulDecimal(price, "1") !== null && Number(price) > 0 &&
@@ -242,7 +249,7 @@ function BuySellPanel({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (loading) return;
+    if (!canSubmit) return;
     onSubmitting(true);
     setLoading(true);
     setError(null);
@@ -282,7 +289,8 @@ function BuySellPanel({
             },
           }, totp);
           if (!r.ok) {
-            if (r.code_consumed) failTotp();
+            if (r.outcome_unknown) setUncertain(true);
+            if (r.code_consumed || r.outcome_unknown) failTotp();
             throw new Error(r.error);
           }
           return r.results[0]?.tx_id as string ?? "submitted";
@@ -325,14 +333,15 @@ function BuySellPanel({
             },
           }, totp);
           if (!r.ok) {
-            if (r.code_consumed) failTotp();
+            if (r.outcome_unknown) setUncertain(true);
+            if (r.code_consumed || r.outcome_unknown) failTotp();
             throw new Error(r.error);
           }
           return r.results[0]?.tx_id as string ?? "submitted";
         }
       }, watchTx);
 
-      setAmount(""); setPrice(""); setMlAmount(""); setTotp("");
+      onClose();
       if (type === "limit") onCreated(); else onPairRefresh();
     } catch (err) {
       setError(friendlyError(err));
@@ -344,16 +353,20 @@ function BuySellPanel({
 
   const inputCls = "w-full rounded-lg bg-gray-800 border border-gray-700 text-gray-100 placeholder:text-gray-600 px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-mint-600 disabled:opacity-50";
 
-  return (
-    <form onSubmit={handleSubmit} className="space-y-4">
+  return createPortal(
+    <ModalOverlay label="Place Order" onClose={onClose} dismissible={!loading} maxHeight="max-h-[90dvh]">
+    <form onSubmit={handleSubmit} className="space-y-4 overflow-y-auto overscroll-contain p-5">
+      <h2 className="text-lg font-semibold text-gray-100">Place Order</h2>
+      {selectedTokenId && <p className="break-all font-mono text-xs text-gray-400">{selectedTokenId}</p>}
+      <fieldset disabled={loading || uncertain} className="space-y-4 min-w-0">
 
       {/* Side tabs */}
-      <div className="flex rounded-lg overflow-hidden border border-gray-700 w-fit">
-        <button type="button" onClick={() => setSide("buy")}
+      <div className="flex flex-wrap rounded-lg overflow-hidden border border-gray-700 w-fit">
+        <button type="button" onClick={() => { setSide('buy'); setTotp(''); }}
           className={`px-6 py-2 text-sm font-semibold transition-colors ${
             side === "buy" ? "bg-green-700 text-white" : "bg-gray-800 text-gray-400 hover:text-gray-200"
           }`}>Buy {effectiveTicker} with ML</button>
-        <button type="button" onClick={() => setSide("sell")}
+        <button type="button" onClick={() => { setSide('sell'); setTotp(''); }}
           className={`px-6 py-2 text-sm font-semibold transition-colors ${
             side === "sell" ? "bg-red-700 text-white" : "bg-gray-800 text-gray-400 hover:text-gray-200"
           }`}>Sell {effectiveTicker} for ML</button>
@@ -362,7 +375,7 @@ function BuySellPanel({
       {/* Order type underline tabs */}
       <div className="flex gap-4 border-b border-gray-800 pb-0">
         {(["limit", "market"] as const).map(t => (
-          <button key={t} type="button" onClick={() => setType(t)}
+          <button key={t} type="button" onClick={() => { setType(t); setTotp(''); }}
             className={`pb-2 text-xs font-medium capitalize transition-colors border-b-2 -mb-px ${
               type === t ? "border-mint-500 text-mint-400" : "border-transparent text-gray-500 hover:text-gray-300"
             }`}>{t}</button>
@@ -395,7 +408,7 @@ function BuySellPanel({
       {!selectedTokenId && (
         <div className="space-y-1.5">
           <label className="block text-xs text-gray-400">Token ID</label>
-          <input type="text" placeholder="mmltk1…"
+          <input aria-label="Token ID" type="text" placeholder="mmltk1…"
             value={tokenId} onChange={e => setTokenId(e.target.value)}
             className={inputCls} />
         </div>
@@ -407,13 +420,13 @@ function BuySellPanel({
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <label className="block text-xs text-gray-400">{effectiveTicker} amount</label>
-              <input type="number" min="0" step="any" placeholder="0.0"
+              <input aria-label={`${effectiveTicker} amount`} type="number" min="0" step="any" placeholder="0.0"
                 value={amount} onChange={e => setAmount(e.target.value)} disabled={loading}
                 className={inputCls} />
             </div>
             <div className="space-y-1.5">
               <label className="block text-xs text-gray-400">Price (ML/{effectiveTicker})</label>
-              <input type="number" min="0" step="any" placeholder="0.0"
+              <input aria-label={`Price (ML/${effectiveTicker})`} type="number" min="0" step="any" placeholder="0.0"
                 value={price} onChange={e => setPrice(e.target.value)} disabled={loading}
                 className={inputCls} />
             </div>
@@ -435,7 +448,7 @@ function BuySellPanel({
           }
           <div className="space-y-1.5">
             <label className="block text-xs text-gray-400">ML to spend</label>
-            <input type="number" min="0" step="any" placeholder="0.0"
+            <input aria-label="ML to spend" type="number" min="0" step="any" placeholder="0.0"
               value={mlAmount} onChange={e => setMlAmount(e.target.value)} disabled={loading}
               className={inputCls} />
           </div>
@@ -456,7 +469,7 @@ function BuySellPanel({
           }
           <div className="space-y-1.5">
             <label className="block text-xs text-gray-400">{effectiveTicker} to sell</label>
-            <input type="number" min="0" step="any" placeholder="0.0"
+            <input aria-label={`${effectiveTicker} to sell`} type="number" min="0" step="any" placeholder="0.0"
               value={amount} onChange={e => setAmount(e.target.value)} disabled={loading}
               className={inputCls} />
           </div>
@@ -482,7 +495,10 @@ function BuySellPanel({
         )}
         {loading ? "Submitting…" : `${side === "buy" ? "Buy" : "Sell"} ${type === "limit" ? "Limit" : "Market"}`}
       </button>
+      </fieldset>
+      <button type="button" disabled={loading} onClick={onClose} className="min-h-11 w-full rounded-lg border border-gray-700 text-sm text-gray-200">{uncertain ? 'Close' : 'Cancel'}</button>
     </form>
+    </ModalOverlay>, document.body,
   );
 }
 
@@ -490,76 +506,12 @@ function BuySellPanel({
 
 // ── My orders ─────────────────────────────────────────────────────────────────
 
-function MyOrderRow({ order, onAction, tickerMap, totp, onTotpChange, onTotpConsumed }: {
+function MyOrderRow({ order, onAction, tickerMap }: {
   order: OrderInfo;
   onAction: () => void;
   tickerMap: Map<string, string>;
-  totp: string;             // shared section-level 2FA code
-  onTotpChange: (v: string) => void;
-  onTotpConsumed: () => void; // clear + refocus after burn
 }) {
-  const [loading, setLoading] = useState(false);
-  const [error, setError]     = useState<string | null>(null);
-  const needsTotp = totp.length !== 6;
-
-  // Freeze is an on-chain transaction (fee-burning, funds-affecting), so it
-  // goes through the TOTP-gated /api/stake-trade like every other tx
-  // action - the plain-RPC allowlist is for read-only calls only.
-  const freeze = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      await submitWithToast(
-        async () => {
-          const r = await stakeTrade(
-            { action: "order_freeze", params: { account: 0, order_id: order.order_id } },
-            totp,
-          );
-          if (!r.ok) {
-            if (r.code_consumed) onTotpConsumed();
-            throw new Error(r.error);
-          }
-          onTotpConsumed(); // burned - clear the field
-          return r.results[0]?.tx_id as string ?? "frozen";
-        },
-        watchTx,
-      );
-      onAction();
-    } catch (err) {
-      setError(friendlyError(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Conclude settles the remaining order balance back on-chain - TOTP-gated
-  // via /api/stake-trade.
-  const conclude = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      await submitWithToast(
-        async () => {
-          const r = await stakeTrade(
-            { action: "order_conclude", params: { account: 0, order_id: order.order_id } },
-            totp,
-          );
-          if (!r.ok) {
-            if (r.code_consumed) onTotpConsumed();
-            throw new Error(r.error);
-          }
-          onTotpConsumed(); // burned - clear the field
-          return r.results[0]?.tx_id as string ?? "submitted";
-        },
-        watchTx,
-      );
-      onAction();
-    } catch (err) {
-      setError(friendlyError(err));
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [action, setAction] = useState<'order_freeze' | 'order_conclude' | null>(null);
 
   const data = order.existing_order_data;
   const isConcluded = order.is_marked_as_concluded_in_wallet || !data;
@@ -577,19 +529,17 @@ function MyOrderRow({ order, onAction, tickerMap, totp, onTotpChange, onTotpCons
         </div>
         <div className="flex gap-2 shrink-0">
           {!isConcluded && !isFrozen && (
-            <button onClick={freeze} disabled={loading || needsTotp}
-              title={needsTotp ? "Enter your 2FA code to freeze" : undefined}
+            <button type="button" aria-haspopup="dialog" onClick={() => setAction('order_freeze')}
               className="rounded-lg bg-gray-700 hover:bg-gray-600 border border-gray-600 px-3 py-1.5 text-xs
                          font-medium text-gray-300 transition-colors disabled:opacity-40">
               Freeze
             </button>
           )}
           {!isConcluded && (
-            <button onClick={conclude} disabled={loading || needsTotp}
-              title={needsTotp ? "Enter your 2FA code to conclude" : undefined}
+            <button type="button" aria-haspopup="dialog" onClick={() => setAction('order_conclude')}
               className="rounded-lg bg-red-900/40 hover:bg-red-800/60 border border-red-800 px-3 py-1.5 text-xs
                          font-medium text-red-300 transition-colors disabled:opacity-40">
-              {loading ? "…" : "Conclude"}
+              Conclude
             </button>
           )}
         </div>
@@ -638,7 +588,17 @@ function MyOrderRow({ order, onAction, tickerMap, totp, onTotpChange, onTotpCons
         )}
       </div>
 
-      {error && <p className="text-xs text-red-400 break-all" role="alert">{error}</p>}
+      {action && <AuthenticatedActionDialog title={action === 'order_freeze' ? 'Freeze order' : 'Conclude order'}
+        destructive onClose={() => setAction(null)} onSubmit={async (_, code) => {
+          if (isConcluded || (action === 'order_freeze' && isFrozen)) throw new Error('This order changed. Refresh before continuing.');
+          const result = await submitStakeTrade({ action, params: { account: 0, order_id: order.order_id } }, code);
+          if (!result.ok) return { ...result, error: friendlyError(new Error(result.error)) };
+          onAction();
+          return result;
+        }}>
+        <p className="text-sm text-gray-300 break-all">Order ID: {order.order_id}</p>
+        <p className="text-sm text-amber-300">{action === 'order_freeze' ? 'Freeze this order to prevent further fills. Network fees apply.' : 'Close this order and settle the remaining balance to your wallet.'}</p>
+      </AuthenticatedActionDialog>}
     </div>
   );
 }
@@ -675,16 +635,16 @@ function PairBookRow({
   const takeSide  = side === "ask" ? "buy" : "sell";
 
   return (
-    <tr className="hover:bg-gray-800/40 transition-colors">
+    <tr className="relative hover:bg-gray-800/40 focus-within:bg-gray-800/40 transition-colors">
       <td className={`px-3 py-2.5 font-mono text-sm ${side === "ask" ? "text-red-300" : "text-mint-300"}`}>{price}</td>
       <td className="px-3 py-2.5 font-mono text-sm text-gray-300">{tokenQty}</td>
       <td className="px-3 py-2.5 font-mono text-sm text-gray-400">{mlQty}</td>
       <td className="px-3 py-2.5">
         <button
           onClick={() => onTake(price, tokenQty, takeSide)}
-          title={`Pre-fill the order form to ${takeSide} at ${price}`}
-          className="rounded-lg bg-gray-800 hover:bg-mint-700 border border-gray-700 px-2.5 py-1.5 text-xs font-medium text-gray-200
-                     transition-colors"
+          aria-label={`Prepare ${takeSide} order for ${tokenQty} at ${price} ML`}
+          aria-haspopup="dialog"
+          className="whitespace-nowrap px-2 text-sm font-medium text-mint-400 after:absolute after:inset-0 after:content-['']"
         >
           Fill form
         </button>
@@ -853,21 +813,15 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
   const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'concluded' | 'frozen'>('all');
   const [filterDir, setFilterDir] = useState<'all' | 'buy' | 'sell'>('all');
 
-  // Shared 2FA codes: filling order-book rows and concluding own orders both
-  // move funds and burn a code server-side. One field per section keeps the
-  // rows uncluttered.
-  // Order-book rows never execute - a click on a row hands its price/size
-  // to the place-order form below.
+  // Copying a row opens a draft, never submits it.
+  const [placing, setPlacing] = useState(false);
   const [bookPrefill, setBookPrefill] = useState<{
     side: "buy" | "sell"; price: string; amount: string;
   } | null>(null);
   const takeFromBook = (price: string, amount: string, side: "buy" | "sell") => {
     setBookPrefill({ side, price, amount });
-    document.getElementById("place-order")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    setPlacing(true);
   };
-  const [concludeTotp, setConcludeTotp] = useState("");
-  const concludeTotpRef         = useRef<HTMLInputElement>(null);
-  const consumeConcludeTotp = () => { setConcludeTotp(""); setTimeout(() => concludeTotpRef.current?.focus(), 0); };
 
   useEffect(() => {
     (async () => {
@@ -1067,6 +1021,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
     setPairDecimalsOverride(null);
     // The form is keyed by pair; never reapply a previous row's terms.
     setBookPrefill(null);
+    setPlacing(false);
     if (id) loadPairOrders(id);
   };
 
@@ -1117,21 +1072,13 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
         <h2 className="text-base font-semibold text-gray-200 mb-3">Order Book</h2>
         <div className="rounded-xl bg-gray-900 border border-gray-800 p-4">
           {favourites.length === 0 ? (
-            <div className="rounded-lg border border-gray-700 bg-gray-800/50 px-4 py-5 text-sm text-gray-400">
-              <p className="font-medium text-gray-300 mb-1">No tokens in your watchlist</p>
-              <p>
-                To trade, you need at least one token added to your watchlist.{" "}
-                Go to{" "}
-                <a href="/token-management" className="text-mint-400 hover:text-mint-300 underline">
-                  Token Management
-                </a>
-                , search for a token, and pin it - then come back here to trade.
-              </p>
-            </div>
+            <a href="/token-management" className="block text-sm text-gray-300 hover:text-white">
+              Your watchlist is empty. <span className="text-mint-400 underline">Find tokens to trade</span>
+            </a>
           ) : (
             <div className="flex items-center gap-3 flex-wrap">
-              <label className="text-sm text-gray-400 shrink-0">Trading pair:</label>
-              <select
+              <label htmlFor="trading-pair" className="text-sm text-gray-400 shrink-0">Trading pair</label>
+              <select id="trading-pair"
                 disabled={submitting}
                 value={selectedTokenId ?? ""}
                 onChange={e => handlePairChange(e.target.value)}
@@ -1166,13 +1113,13 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
               <div className="rounded-lg border border-red-700 bg-red-900/30 p-3 text-red-300 text-sm">{pairError}</div>
             )}
             {pairLoading && (
-              <p className="text-sm text-gray-500">Loading orders…</p>
+              <p className="loading-state" role="status">Loading orders</p>
             )}
             {!pairLoading && (
               <div className="space-y-3">
                 <DepthStrip asks={pairAsks} bids={pairBids} ticker={selectedTicker} />
                 <p className="text-xs text-gray-500 -mt-1">
-                  "Fill form" pre-fills the order form below with that price and size - nothing is
+                  "Fill form" opens a draft with that price and size - nothing is
                   submitted from the book itself.
                 </p>
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1201,9 +1148,10 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
 
       {/* ── Buy / Sell ── */}
       <section>
-        <h2 id="place-order" className="text-base font-semibold text-gray-200 mb-3 scroll-mt-4">Place Order</h2>
-        <div className="rounded-xl bg-gray-900 border border-gray-800 p-6">
-          <BuySellPanel
+        <button id="place-order" type="button" aria-haspopup="dialog" onClick={() => setPlacing(true)}
+          className="min-h-11 rounded-lg bg-mint-700 hover:bg-mint-600 px-4 text-sm font-semibold text-white">Place Order</button>
+        {placing && <BuySellPanel
+            onClose={() => { setPlacing(false); setBookPrefill(null); }}
             key={selectedTokenId ?? 'manual'}
             selectedTokenId={selectedTokenId}
             ticker={selectedTicker}
@@ -1216,8 +1164,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
             onSubmitting={pending => { submittingRef.current = pending; setSubmitting(pending); }}
             onPairRefresh={() => selectedTokenId && loadPairOrders(selectedTokenId)}
             prefill={bookPrefill}
-          />
-        </div>
+          />}
       </section>
 
       {/* ── My orders ── */}
@@ -1291,13 +1238,8 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
           <p className="text-sm text-gray-500">No orders match the current filter.</p>
         ) : (
           <div className="space-y-3">
-            <TotpField value={concludeTotp} onChange={setConcludeTotp} inputRef={concludeTotpRef} />
-            <p className="text-xs text-gray-500 -mt-1">
-              Concluding an order settles the remaining balance back to your wallet and needs your 2FA code.
-            </p>
             {filteredOrders.map(o => (
-              <MyOrderRow key={o.order_id} order={o} onAction={refreshOwn} tickerMap={tickerMap}
-                totp={concludeTotp} onTotpChange={setConcludeTotp} onTotpConsumed={consumeConcludeTotp} />
+              <MyOrderRow key={o.order_id} order={o} onAction={refreshOwn} tickerMap={tickerMap} />
             ))}
           </div>
         )}

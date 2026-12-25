@@ -41,7 +41,7 @@ export default function AddressSuggestion({
           aria-label="Dismiss suggestion"
           className="ml-2 text-amber-400/70 hover:text-amber-200"
         >
-          ✕
+          Dismiss
         </button>
       )}
     </div>

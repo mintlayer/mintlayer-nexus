@@ -1,279 +1,168 @@
 // @vitest-environment jsdom
-/**
- * Tests for SyncStatus - real-time sync progress component.
- *
- * EventSource is mocked globally so we can control messages and connection events.
- * fetch is intercepted via MSW.
- */
-
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, act } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
-import { server } from '@/test/msw-handlers';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import SyncStatus from './SyncStatus';
 
-// ── EventSource mock ──────────────────────────────────────────────────────────
-
-class MockEventSource {
-  static readonly CONNECTING = 0;
-  static readonly OPEN = 1;
-  static readonly CLOSED = 2;
-  static instances: MockEventSource[] = [];
-
-  url: string;
-  readyState = MockEventSource.CONNECTING;
-  onopen: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  onmessage: ((e: { data: string }) => void) | null = null;
-
-  constructor(url: string) {
-    this.url = url;
-    MockEventSource.instances.push(this);
+const ready = { initialWalletHeight: 1000, initialNodeHeight: 1000, initialIsSyncing: false, indexerEnabled: false };
+const btc = { height: 981565, headers: 981565, syncing: false };
+let bitcoin: typeof btc | null;
+let indexer: { up: boolean; height: number | null; nodeUp?: boolean; synced?: boolean };
+let tip: number;
+let stream: { url: string; onmessage?: (e: {data: string}) => void; close: ReturnType<typeof vi.fn> };
+const request = vi.fn(async (url: string, options?: RequestInit) => {
+  if (url === '/api/sync-progress?chain=bitcoin') return Response.json({ bitcoin });
+  if (url === '/api/indexer-status') return Response.json(indexer);
+  if (url === '/api/chain-tip') return Response.json({ height: tip });
+  if (url === '/api/rpc') {
+    const method = JSON.parse(String(options?.body)).method;
+    const result = method === 'wallet_best_block' ? { height: 1001 } : { best_block_height: 1001, is_initial_block_download: false };
+    return Response.json({ ok: true, result });
   }
-
-  open() {
-    this.readyState = MockEventSource.OPEN;
-    this.onopen?.();
-  }
-
-  error() {
-    this.readyState = MockEventSource.CONNECTING;
-    this.onerror?.();
-  }
-
-  send(data: string) {
-    this.onmessage?.({ data });
-  }
-
-  close() {
-    this.readyState = MockEventSource.CLOSED;
-  }
-}
-
+  throw new Error(`Unexpected request: ${url}`);
+});
 beforeEach(() => {
-  MockEventSource.instances = [];
-  vi.stubGlobal('EventSource', MockEventSource);
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
-// ── Default props helper ──────────────────────────────────────────────────────
-
-const defaultProps = {
-  initialWalletHeight: 900,
-  initialNodeHeight: 950,
-  initialIsSyncing: true,
-  indexerEnabled: false,
-};
-
-// ── Rendering ─────────────────────────────────────────────────────────────────
-
-describe('SyncStatus - initial rendering (not yet synced)', () => {
-  it('renders the expanded "System Status" view when not synced', () => {
-    render(<SyncStatus {...defaultProps} />);
-    expect(screen.getByText('System Status')).toBeInTheDocument();
-  });
-
-  it('shows Node and Wallet sync rows', () => {
-    render(<SyncStatus {...defaultProps} />);
-    expect(screen.getByText('Node')).toBeInTheDocument();
-    expect(screen.getByText('Wallet')).toBeInTheDocument();
-  });
-
-  it('does not show Indexer row when indexerEnabled=false', () => {
-    render(<SyncStatus {...defaultProps} indexerEnabled={false} />);
-    expect(screen.queryByText('Indexer')).not.toBeInTheDocument();
-  });
-
-  it('shows Indexer row when indexerEnabled=true', () => {
-    render(<SyncStatus {...defaultProps} indexerEnabled={true} />);
-    expect(screen.getByText('Indexer')).toBeInTheDocument();
+  tip = 1000;
+  bitcoin = btc;
+  indexer = { up: true, height: 1000 };
+  vi.stubGlobal('fetch', request);
+  vi.stubGlobal('EventSource', class {
+    close = vi.fn();
+    constructor(public url: string) { stream = this; }
   });
 });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-describe('SyncStatus - "Mintlayer services in sync" collapsed view', () => {
-  it('shows collapsed view when node and wallet are in sync (isSyncing=false, heights match)', () => {
-    render(
-      <SyncStatus
-        initialWalletHeight={1000}
-        initialNodeHeight={1000}
-        initialIsSyncing={false}
-        indexerEnabled={false}
-      />,
-    );
-    expect(screen.getByText('Mintlayer services in sync')).toBeInTheDocument();
-  });
-
-  it('shows expanded view when wallet is behind node', () => {
-    render(
-      <SyncStatus
-        initialWalletHeight={900}
-        initialNodeHeight={1000}
-        initialIsSyncing={false}
-        indexerEnabled={false}
-      />,
-    );
-    expect(screen.queryByText('Mintlayer services in sync')).not.toBeInTheDocument();
-    expect(screen.getByText('System Status')).toBeInTheDocument();
-  });
-
-  it('shows expanded view when isSyncing=true even if heights match', () => {
-    render(
-      <SyncStatus
-        initialWalletHeight={1000}
-        initialNodeHeight={1000}
-        initialIsSyncing={true}
-        indexerEnabled={false}
-      />,
-    );
-    expect(screen.queryByText('Mintlayer services in sync')).not.toBeInTheDocument();
-  });
+it('summarizes all four services in one button and shows heights without full bars', async () => {
+  render(<SyncStatus {...ready} bitcoinEnabled indexerEnabled />);
+  const row = await screen.findByRole('button', { name: /All services in sync/ });
+  expect(row).toHaveAttribute('aria-expanded', 'false');
+  expect(row).toHaveTextContent(/Node, wallet, indexer and Bitcoin/);
+  expect(screen.queryByText(/981,565/)).toBeNull();
+  fireEvent.click(row);
+  expect(row).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByText(/981,565/)).toBeInTheDocument();
+  expect(screen.getAllByText('In sync')).toHaveLength(4);
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  fireEvent.click(row);
+  expect(screen.queryByText(/981,565/)).toBeNull();
 });
 
-// ── LiveDot ───────────────────────────────────────────────────────────────────
-
-describe('SyncStatus - LiveDot connection state', () => {
-  it('shows "connecting…" before EventSource connects', () => {
-    render(<SyncStatus {...defaultProps} />);
-    expect(screen.getByText('connecting…')).toBeInTheDocument();
-  });
-
-  it('shows "live" after EventSource opens', async () => {
-    render(<SyncStatus {...defaultProps} />);
-    const es = MockEventSource.instances[0];
-
-    act(() => {
-      es.open();
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText('live')).toBeInTheDocument();
-    });
-  });
-
-  it('reverts to "connecting…" when EventSource errors', async () => {
-    render(<SyncStatus {...defaultProps} />);
-    const es = MockEventSource.instances[0];
-
-    act(() => {
-      es.open();
-    });
-
-    await waitFor(() => expect(screen.getByText('live')).toBeInTheDocument());
-
-    act(() => {
-      es.error();
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText('connecting…')).toBeInTheDocument();
-    });
-  });
+it('does not poll or list disabled services', async () => {
+  render(<SyncStatus {...ready} />);
+  expect(screen.getByRole('button')).toHaveTextContent('Node and wallet');
+  expect(screen.queryByText(/Bitcoin|indexer/i)).toBeNull();
+  expect(request.mock.calls.map(([url]) => url)).toEqual(['/api/chain-tip']);
 });
 
-// ── Public chain tip fetch ────────────────────────────────────────────────────
-
-describe('SyncStatus - chain tip fetch', () => {
-  it('fetches /api/chain-tip on mount', async () => {
-    const handler = vi.fn(() => HttpResponse.json({ height: 5000, id: 'tipid' }));
-    server.use(http.get('/api/chain-tip', handler));
-
-    render(<SyncStatus {...defaultProps} />);
-
-    await waitFor(() => {
-      expect(handler).toHaveBeenCalled();
-    });
-  });
+it('does not report all synced while checking or when the indexer is down', async () => {
+  indexer = { up: false, height: null };
+  render(<SyncStatus {...ready} indexerEnabled />);
+  expect(screen.getByRole('button')).toHaveTextContent('Checking sync status');
+  await screen.findByText('Indexer unavailable');
+  fireEvent.click(screen.getByRole('button'));
+  expect(screen.getByText('Unavailable')).toBeInTheDocument();
+  expect(screen.queryByRole('progressbar')).toBeNull();
 });
 
-// ── Indexer status fetch ──────────────────────────────────────────────────────
-
-describe('SyncStatus - indexer status', () => {
-  it('fetches /api/indexer-status when indexerEnabled=true', async () => {
-    const handler = vi.fn(() => HttpResponse.json({ up: true, height: 940 }));
-    server.use(http.get('/api/indexer-status', handler));
-
-    render(<SyncStatus {...defaultProps} indexerEnabled={true} />);
-
-    await waitFor(() => {
-      expect(handler).toHaveBeenCalled();
-    });
-  });
-
-  it('does not fetch /api/indexer-status when indexerEnabled=false', async () => {
-    const handler = vi.fn(() => HttpResponse.json({ up: true, height: 940 }));
-    server.use(http.get('/api/indexer-status', handler));
-
-    render(<SyncStatus {...defaultProps} indexerEnabled={false} />);
-
-    // Give time for any potential fetch to occur
-    await new Promise(r => setTimeout(r, 50));
-    expect(handler).not.toHaveBeenCalled();
-  });
-
-  it('shows "offline" when indexer returns {up: false}', async () => {
-    server.use(
-      http.get('/api/indexer-status', () =>
-        HttpResponse.json({ up: false, height: null }),
-      ),
-    );
-
-    render(<SyncStatus {...defaultProps} indexerEnabled={true} />);
-
-    await waitFor(() => {
-      expect(screen.getByText('offline')).toBeInTheDocument();
-    });
-  });
+it('respects the indexer’s node probe even when the last known height matches', async () => {
+  indexer = { up: true, height: 1000, nodeUp: false, synced: false };
+  render(<SyncStatus {...ready} indexerEnabled />);
+  expect(await screen.findByText('Indexer unavailable')).toBeInTheDocument();
 });
 
-// ── Block stream messages ─────────────────────────────────────────────────────
+it('never claims a missing Bitcoin reading is synchronized', async () => {
+  bitcoin = null;
+  render(<SyncStatus {...ready} bitcoinEnabled />);
+  expect(await screen.findByText('Bitcoin unavailable')).toBeInTheDocument();
+  expect(screen.queryByRole('progressbar')).toBeNull();
+});
 
-describe('SyncStatus - block stream events', () => {
-  it('opens an EventSource for /api/block-stream', () => {
-    render(<SyncStatus {...defaultProps} />);
-    expect(MockEventSource.instances).toHaveLength(1);
-    expect(MockEventSource.instances[0].url).toBe('/api/block-stream');
-  });
+it('removes Bitcoin progress at completion without closing manually opened details', async () => {
+  vi.useFakeTimers();
+  bitcoin = { height: 900, headers: 1000, syncing: true };
+  render(<SyncStatus {...ready} bitcoinEnabled />);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  const row = screen.getByRole('button');
+  expect(row).toHaveTextContent('Bitcoin syncing');
+  fireEvent.click(row);
+  expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+  expect(screen.getByRole('progressbar', {name: 'Bitcoin'})).toHaveAttribute('value', '90');
+  bitcoin = btc;
+  await act(async () => vi.advanceTimersByTimeAsync(15000));
+  expect(row).toHaveAttribute('aria-expanded', 'true');
+  expect(row).toHaveTextContent('All services in sync');
+  expect(screen.queryByRole('progressbar')).toBeNull();
+});
 
-  it('fetches updated heights when a NewBlock message is received', async () => {
-    const rpcHandler = vi.fn(async ({ request }: { request: Request }) => {
-      const body = await request.json() as { method: string };
-      if (body.method === 'wallet_best_block') {
-        return HttpResponse.json({ ok: true, result: { height: 960, id: 'newblock' } });
-      }
-      if (body.method === 'node_chainstate_info') {
-        return HttpResponse.json({
-          ok: true,
-          result: { best_block_height: 960, best_block_id: 'x', is_initial_block_download: false, best_block_timestamp: { timestamp: 0 }, median_time: { timestamp: 0 } },
-        });
-      }
-      return HttpResponse.json({ ok: false, error: { message: 'unexpected' } }, { status: 502 });
-    });
-    server.use(http.post('/api/rpc', rpcHandler));
+it('keeps a compact summary and clears the progress indicator when Bitcoin catches up', async () => {
+  vi.useFakeTimers();
+  bitcoin = { height: 99999, headers: 100000, syncing: true };
+  render(<SyncStatus {...ready} bitcoinEnabled />);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(screen.getByRole('button')).not.toHaveTextContent('100%');
+  expect(screen.getByRole('progressbar')).toHaveAttribute('value', '99');
+  bitcoin = btc;
+  await act(async () => vi.advanceTimersByTimeAsync(15000));
+  expect(screen.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('progressbar')).toBeNull();
+});
 
-    render(<SyncStatus {...defaultProps} />);
-    const es = MockEventSource.instances[0];
+it('does not invent a percentage if a syncing node has no reliable target', async () => {
+  render(<SyncStatus {...ready} initialIsSyncing />);
+  expect(screen.queryByText(/100%/)).toBeNull();
+  expect(screen.getByRole('button')).toHaveTextContent('Node syncing');
+});
 
-    act(() => {
-      es.send(JSON.stringify({ type: 'NewBlock' }));
-    });
+it('shows real wallet progress and tolerates a one-block delay', () => {
+  const view = render(<SyncStatus {...ready} initialWalletHeight={990} />);
+  expect(screen.getByRole('button')).toHaveTextContent('Wallet syncing');
+  expect(screen.getByRole('progressbar')).toHaveAttribute('value', '99');
+  view.unmount();
+  render(<SyncStatus {...ready} initialWalletHeight={999} />);
+  expect(screen.getByRole('button')).toHaveTextContent('All services in sync');
+});
 
-    await waitFor(() => {
-      expect(rpcHandler).toHaveBeenCalled();
-    });
-  });
+it('uses the tip as a block reference, not a rounded 99% completion threshold', async () => {
+  tip = 1001500;
+  render(<SyncStatus {...ready} initialWalletHeight={1000000} initialNodeHeight={1000000} />);
+  expect(await screen.findByText('Node syncing')).toBeInTheDocument();
+});
 
-  it('ignores malformed JSON in block stream messages', () => {
-    render(<SyncStatus {...defaultProps} />);
-    const es = MockEventSource.instances[0];
+it('loses the synced state on a failed wallet check and recovers without waiting for a new block', async () => {
+  vi.useFakeTimers();
+  render(<SyncStatus {...ready} initialWalletBlockId="previous-block" />);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  const row = screen.getByRole('button');
+  fireEvent.click(row);
+  expect(screen.getByText('previous-block')).toBeInTheDocument();
+  request.mockResolvedValueOnce(Response.json({ ok: true, result: { best_block_height: 1000, is_initial_block_download: false } }))
+    .mockRejectedValueOnce(new Error('Wallet offline'));
+  await act(async () => vi.advanceTimersByTimeAsync(30000));
+  expect(row).toHaveTextContent('Wallet unavailable');
+  expect(screen.queryByText('previous-block')).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(30000));
+  expect(row).toHaveTextContent('All services in sync');
+});
 
-    // Should not throw
-    expect(() => {
-      act(() => {
-        es.send('not-valid-json');
-      });
-    }).not.toThrow();
-  });
+it('never averages progress for multiple chains', async () => {
+  bitcoin = { height: 100, headers: 500, syncing: true };
+  render(<SyncStatus {...ready} initialWalletHeight={400} bitcoinEnabled />);
+  await screen.findByText('2 services syncing');
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  fireEvent.click(screen.getByRole('button'));
+  expect(screen.getByRole('progressbar', { name: 'Bitcoin' })).toHaveAttribute('value', '20');
+  expect(screen.getByRole('progressbar', { name: 'Wallet' })).toHaveAttribute('value', '40');
+});
+
+it('refreshes on new blocks, ignores malformed events and closes the stream', async () => {
+  const view = render(<SyncStatus {...ready} />);
+  expect(stream.url).toBe('/api/block-stream');
+  act(() => stream.onmessage?.({data: 'bad'}));
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button'));
+  await act(async () => stream.onmessage?.({data: '{"type":"NewBlock"}'}));
+  expect(screen.getAllByText('1,001')).toHaveLength(2);
+  expect(within(screen.getByRole('button')).queryByText(/live/i)).toBeNull();
+  view.unmount();
+  expect(stream.close).toHaveBeenCalled();
 });

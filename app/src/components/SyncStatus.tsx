@@ -1,228 +1,133 @@
-"use client";
-
-import { useEffect, useState } from "react";
-import { Progress } from "@/components/ui/interfaces-progress";
+import { useEffect, useId, useState } from 'react';
+import { rpc } from '@/lib/client-rpc';
+import { CopyButton } from './CopyButton';
+import type { DashboardSyncProgress } from '@/lib/dashboard-sync';
+import { bitcoinService, chainService, progressOf, SyncBar, SyncRow, useSyncProbe, validHeight, type SyncService } from './ChainSyncProgress';
 
 interface Props {
   initialWalletHeight: number;
+  initialWalletBlockId?: string;
+  nodeVersion?: string | null;
+  peerCount?: number | null;
   initialNodeHeight: number;
   initialIsSyncing: boolean;
   indexerEnabled?: boolean;
+  bitcoinEnabled?: boolean;
 }
 
-export default function SyncStatus({ initialWalletHeight, initialNodeHeight, initialIsSyncing, indexerEnabled = true }: Props) {
-  const [walletHeight, setWalletHeight] = useState(initialWalletHeight);
-  const [nodeHeight,   setNodeHeight]   = useState(initialNodeHeight);
-  const [publicTip,    setPublicTip]    = useState<number | null>(null);
-  const [isSyncing,    setIsSyncing]    = useState(initialIsSyncing);
-  const [connected,    setConnected]    = useState(false);
+type NodeState = { best_block_height: number; is_initial_block_download: boolean };
+type IndexerState = { up: boolean; height: number | null; nodeUp?: boolean; nodeHeight?: number; synced?: boolean };
 
-  const [indexerHeight,  setIndexerHeight]  = useState<number | null>(null);
-  const [indexerChecked, setIndexerChecked] = useState(false);
-
-  // ── Fetch helpers ──────────────────────────────────────────────────────────
-
-  const fetchPublicTip = async () => {
-    try {
-      const res = await fetch('/api/chain-tip');
-      if (!res.ok) return;
-      const data = await res.json() as { height?: number };
-      if (typeof data.height === 'number') setPublicTip(data.height);
-    } catch { /* network unavailable */ }
-  };
-
-  const fetchLocalHeights = async () => {
-    try {
-      const [walletRes, chainstateRes] = await Promise.all([
-        fetch('/api/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ method: 'wallet_best_block', params: {} }) }),
-        fetch('/api/rpc', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ method: 'node_chainstate_info', params: {} }) }),
-      ]);
-      const [walletData, chainstateData] = await Promise.all([
-        walletRes.json() as Promise<{ ok: boolean; result?: { height: number } }>,
-        chainstateRes.json() as Promise<{ ok: boolean; result?: { best_block_height: number; is_initial_block_download: boolean } }>,
-      ]);
-      if (walletData.ok && walletData.result)
-        setWalletHeight(walletData.result.height);
-      if (chainstateData.ok && chainstateData.result) {
-        setNodeHeight(chainstateData.result.best_block_height);
-        setIsSyncing(chainstateData.result.is_initial_block_download);
-      }
-    } catch { /* ignore */ }
-  };
-
-  const fetchIndexerStatus = async () => {
-    try {
-      const res  = await fetch('/api/indexer-status');
-      const data = await res.json() as { up: boolean; height: number | null };
-      setIndexerHeight(data.up ? data.height : null);
-    } catch {
-      setIndexerHeight(null);
-    } finally {
-      setIndexerChecked(true);
-    }
-  };
-
-  // ── Effects ────────────────────────────────────────────────────────────────
-
+function useLocalHeights(props: Props) {
+  const [local, setLocal] = useState<{ node: NodeState | null; wallet: number | null; blockId?: string }>({
+    node: { best_block_height: props.initialNodeHeight, is_initial_block_download: props.initialIsSyncing },
+    wallet: props.initialWalletHeight, blockId: props.initialWalletBlockId,
+  });
   useEffect(() => {
-    fetchPublicTip();
-    if (indexerEnabled) fetchIndexerStatus();
-    else setIndexerChecked(true);
-
-    const tipInterval     = setInterval(fetchPublicTip,      60_000);
-    const indexerInterval = indexerEnabled ? setInterval(fetchIndexerStatus, 15_000) : null;
-
-    const es = new EventSource('/api/block-stream');
-    es.onopen    = () => setConnected(true);
-    es.onerror   = () => setConnected(false);
-    es.onmessage = (e) => {
+    let active = true;
+    let reading = false;
+    const update = async () => {
+      if (reading || document.hidden) return;
+      reading = true;
+      const [node, wallet] = await Promise.all([
+        rpc<NodeState>('node_chainstate_info').catch(() => null),
+        rpc<{ height: number; id: string }>('wallet_best_block').catch(() => null),
+      ]);
+      reading = false;
+      if (active) setLocal({ node: node ?? null, wallet: wallet?.height ?? null, blockId: wallet?.id });
+    };
+    const stream = new EventSource('/api/block-stream');
+    stream.onmessage = event => {
       try {
-        const msg = JSON.parse(e.data as string) as { type: string };
-        if (msg.type === 'connected') setConnected(true);
-        else if (msg.type === 'NewBlock') { setConnected(true); fetchLocalHeights(); }
-        else if (msg.type === 'TxUpdated' || msg.type === 'TxDropped') setConnected(true);
-        else if (msg.type === 'error') setConnected(false);
-      } catch { /* ignore */ }
+        if (JSON.parse(event.data).type === 'NewBlock') void update();
+      } catch { /* Ignore malformed events. */ }
     };
-
+    // The wallet can catch up without a new block, or the stream can disconnect.
+    const timer = setInterval(update, 30_000);
+    document.addEventListener('visibilitychange', update);
     return () => {
-      clearInterval(tipInterval);
-      if (indexerInterval) clearInterval(indexerInterval);
-      es.close();
+      active = false;
+      clearInterval(timer);
+      stream.close();
+      document.removeEventListener('visibilitychange', update);
     };
-  }, [indexerEnabled]);
+  }, []);
+  return local;
+}
 
-  // ── Derived sync state ─────────────────────────────────────────────────────
+function follower(label: string, height: number | null, target: number | undefined, tolerance: number): SyncService {
+  if (!validHeight(height)) return { label, state: 'Unavailable' };
+  if (!validHeight(target)) return { label, state: 'Waiting for node', height };
+  return { label, height, target, state: target - height > tolerance ? 'Syncing' : 'In sync' };
+}
 
-  // Node: progress against public chain tip (best available reference)
-  const nodeTip      = publicTip ?? nodeHeight;
-  const nodeProgress = nodeTip > 0 ? Math.min(100, Math.round((nodeHeight / nodeTip) * 100)) : null;
-  const nodeInSync   = !isSyncing && (nodeProgress === null || nodeProgress >= 99);
+function indexerService(data: IndexerState | null | undefined, nodeHeight?: number): SyncService {
+  if (data === undefined) return { label: 'Indexer', state: 'Checking' };
+  if (data?.up !== true || data.nodeUp === false) return { label: 'Indexer', state: 'Unavailable' };
+  const target = validHeight(data.nodeHeight) ? data.nodeHeight : nodeHeight;
+  const row = follower('Indexer', data.height, target, 2);
+  if (data.synced === false && row.state === 'In sync') row.state = 'Syncing';
+  return row;
+}
 
-  // Wallet: progress against local node (wallet tracks the node, not the network)
-  const walletProgress = nodeHeight > 0 ? Math.min(100, Math.round((walletHeight / nodeHeight) * 100)) : null;
-  const walletInSync   = walletHeight >= nodeHeight - 1 && nodeInSync;
-
-  // Indexer: progress against local node
-  const indexerProgress = (indexerHeight !== null && nodeHeight > 0)
-    ? Math.min(100, Math.round((indexerHeight / nodeHeight) * 100))
+export default function SyncStatus(props: Props) {
+  const { indexerEnabled = true, bitcoinEnabled = false } = props;
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const { node, wallet, blockId } = useLocalHeights(props);
+  const tip = useSyncProbe<{ height: number }>('/api/chain-tip', 60_000);
+  const indexer = useSyncProbe<IndexerState>(indexerEnabled ? '/api/indexer-status' : null);
+  const bitcoin = useSyncProbe<DashboardSyncProgress>(bitcoinEnabled ? '/api/sync-progress?chain=bitcoin' : null);
+  const height = node?.best_block_height;
+  const localNode = validHeight(height) && typeof node?.is_initial_block_download === 'boolean'
+    ? { height, syncing: node.is_initial_block_download || (validHeight(tip?.height) && tip.height > height + 1) }
     : null;
-  const indexerInSync = indexerHeight !== null && indexerHeight >= nodeHeight - 2 && nodeInSync;
+  const services = [chainService('Node', localNode, tip?.height), follower('Wallet', wallet, localNode?.height, 1)];
+  if (indexerEnabled) services.push(indexerService(indexer, localNode?.height));
+  if (bitcoinEnabled) services.push(bitcoinService(bitcoin));
 
-  // All synced: node+wallet done, and indexer either synced or not applicable
-  const allSynced = indexerChecked
-    && nodeInSync
-    && walletInSync
-    && (!indexerEnabled || indexerHeight === null || indexerInSync);
-
-  // ── Collapsed view ─────────────────────────────────────────────────────────
-
-  if (allSynced) {
-    return (
-      <div className="rounded-xl bg-gray-900 border border-gray-800 px-5 py-3 mb-6 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="text-mint-400">✓</span>
-          <span className="text-sm text-gray-200 font-medium">Mintlayer services in sync</span>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-xs text-gray-500">#{nodeHeight.toLocaleString()}</span>
-          <LiveDot connected={connected} />
-        </div>
-      </div>
-    );
-  }
-
-  // ── Expanded view ──────────────────────────────────────────────────────────
+  const unavailable = services.filter(s => s.state === 'Unavailable');
+  const syncing = services.filter(s => s.state === 'Syncing');
+  const ready = services.every(s => s.state === 'In sync');
+  const current = syncing.length === 1 && !unavailable.length ? syncing[0] : null;
+  const percent = current && progressOf(current);
+  const summary = ready ? 'All services in sync'
+    : unavailable.length === 1 ? `${unavailable[0].label} unavailable`
+    : unavailable.length ? `${unavailable.length} services unavailable`
+    : current ? `${current.label} syncing`
+    : syncing.length ? `${syncing.length} services syncing` : 'Checking sync status';
+  const names = services.map(({ label }) => label === 'Wallet' || label === 'Indexer' ? label.toLowerCase() : label);
 
   return (
-    <div className="rounded-xl bg-gray-900 border border-gray-800 p-5 mb-6 space-y-4">
-      <div className="flex items-center justify-between">
-        <p className="text-xs text-gray-500 uppercase tracking-wider">System Status</p>
-        <LiveDot connected={connected} />
-      </div>
-
-      <SyncRow
-        label="Node"
-        current={nodeHeight}
-        target={publicTip ?? null}
-        progress={nodeProgress ?? (nodeInSync ? 100 : 0)}
-        synced={nodeInSync}
-      />
-
-      <SyncRow
-        label="Wallet"
-        current={walletHeight}
-        target={nodeHeight}
-        progress={walletProgress ?? 0}
-        synced={walletInSync}
-      />
-
-      {indexerEnabled && (
-        !indexerChecked ? (
-          <SyncRow label="Indexer" current={0} target={null} progress={0} synced={false} loading />
-        ) : indexerHeight === null ? (
-          <SyncRow label="Indexer" current={0} target={null} progress={0} synced={false} offline />
-        ) : (
-          <SyncRow
-            label="Indexer"
-            current={indexerHeight}
-            target={nodeHeight}
-            progress={indexerProgress ?? 0}
-            synced={indexerInSync}
-          />
-        )
-      )}
-    </div>
-  );
-}
-
-// ── Sub-components ─────────────────────────────────────────────────────────────
-
-function LiveDot({ connected }: { connected: boolean }) {
-  return (
-    <div className="flex items-center gap-1.5">
-      <span className={`w-2 h-2 rounded-full ${connected ? 'bg-mint-400 animate-pulse' : 'bg-gray-600'}`} />
-      <span className="text-xs text-gray-500">{connected ? 'live' : 'connecting…'}</span>
-    </div>
-  );
-}
-
-function SyncRow({
-  label, current, target, progress, synced, offline = false, loading = false,
-}: {
-  label: string;
-  current: number;
-  target: number | null;
-  progress: number;
-  synced: boolean;
-  offline?: boolean;
-  loading?: boolean;
-}) {
-  const statusText  = loading ? '…' : offline ? 'offline' : synced ? 'in sync' : `${progress}%`;
-  const statusColor = loading ? 'text-gray-600' : offline ? 'text-red-400' : synced ? 'text-mint-400' : 'text-yellow-400';
-  const labelColor  = offline ? 'text-red-400' : 'text-gray-500';
-
-  return (
-    <div>
-      <div className="flex justify-between text-xs mb-1.5">
-        <span className={`uppercase tracking-wider ${labelColor}`}>{label}</span>
-        <span className="font-mono">
-          {!offline && !loading && (
-            <>
-              <span className="text-gray-200">#{current.toLocaleString()}</span>
-              {target !== null && (
-                <span className="text-gray-500"> / #{target.toLocaleString()}</span>
-              )}
-            </>
-          )}
-          <span className={`ml-2 ${statusColor}`}>{statusText}</span>
+    <section aria-label="Sync status" className="relative mb-6 rounded-xl border border-gray-800 bg-gray-900 text-sm">
+      <button type="button" aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(value => !value)}
+        className="flex w-full min-h-16 sm:min-h-12 items-center gap-3 rounded-xl px-4 py-2 text-left hover:bg-gray-800/60 focus-visible:outline-2 focus-visible:outline-mint-400">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+          className={`shrink-0 ${ready ? 'text-mint-400' : unavailable.length ? 'text-amber-300' : 'text-gray-400'}`}>
+          <circle cx="12" cy="12" r="9" />
+          <path d={ready ? 'm8 12 3 3 5-6' : unavailable.length ? 'M12 8v5m0 3v.01' : 'M12 7v5l3 2'} />
+        </svg>
+        <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+          <span aria-live="polite" className="font-medium text-gray-100">{summary}{!expanded && percent !== null && <span className="ml-2 tabular-nums">{percent}%</span>}</span>
+          <span className="text-xs text-gray-400">{names.slice(0, -1).join(', ')} and {names[names.length - 1]}</span>
         </span>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={`shrink-0 text-gray-400 ${expanded ? 'rotate-180' : ''}`}>
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      {!expanded && current && <div className="absolute inset-x-4 bottom-0"><SyncBar service={current} /></div>}
+      <div id={detailsId} hidden={!expanded} className="mx-4 border-t border-gray-800 divide-y divide-gray-800">
+        {expanded && services.map(service => <SyncRow key={service.label} service={service} />)}
+        {expanded && (props.nodeVersion || props.peerCount != null || blockId) && (
+          <dl className="flex flex-wrap gap-x-6 gap-y-2 py-3 text-xs text-gray-400">
+            {props.nodeVersion && <div className="flex gap-2"><dt>Node version</dt><dd className="text-gray-200">{props.nodeVersion}</dd></div>}
+            {props.peerCount != null && <div className="flex gap-2"><dt>Connected peers</dt><dd className="text-gray-200">{props.peerCount}</dd></div>}
+            {blockId && <div className="w-full"><dt>Wallet block ID</dt>
+              <dd className="flex items-center gap-2 text-gray-300"><code className="break-all">{blockId}</code><CopyButton value={blockId} title="Copy block ID" /></dd>
+            </div>}
+          </dl>
+        )}
       </div>
-      {!offline && (
-        <Progress value={loading ? 0 : progress} />
-      )}
-    </div>
+    </section>
   );
 }

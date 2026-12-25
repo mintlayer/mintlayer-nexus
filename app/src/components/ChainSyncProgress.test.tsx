@@ -34,8 +34,8 @@ describe('chain sync progress', () => {
   it('does not claim 100% while Mintlayer is still syncing past a stale tip', async () => {
     mockFetch(syncing, bitcoin, 700);
     render(<ChainSyncProgress initialMintlayer={syncing} bitcoinEnabled={false} />);
-    expect(await screen.findByText('Syncing · progress estimate unavailable')).toBeInTheDocument();
-    expect(screen.getByRole('progressbar', { name: 'Mintlayer node' })).not.toHaveAttribute('value');
+    expect(await screen.findByText('Syncing')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).toBeNull();
   });
 
   it('lets the user continue once Mintlayer is ready, even while Bitcoin is syncing', async () => {
@@ -45,11 +45,11 @@ describe('chain sync progress', () => {
     expect(await screen.findByText('40%')).toBeInTheDocument();
   });
 
-  it('polls Bitcoin alone on the normal dashboard', async () => {
-    const fetch = mockFetch();
-    render(<ChainSyncProgress bitcoinEnabled />);
-    expect(await screen.findByText('40%')).toBeInTheDocument();
-    expect(screen.queryByText('Mintlayer node')).not.toBeInTheDocument();
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/sync-progress?chain=bitcoin']);
+  it('only draws the unfinished chain during initial setup', async () => {
+    mockFetch(syncing, { height: 500, headers: 500, syncing: false });
+    render(<ChainSyncProgress initialMintlayer={syncing} bitcoinEnabled />);
+    expect(await screen.findByText('In sync')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar', { name: 'Bitcoin node' })).toBeNull();
+    expect(screen.getByRole('progressbar', { name: 'Mintlayer node' })).toHaveAttribute('value', '75');
   });
 });

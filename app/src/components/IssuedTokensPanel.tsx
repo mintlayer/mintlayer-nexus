@@ -319,7 +319,7 @@ export default function IssuedTokensPanel({ network }: Props) {
   }
 
   if (loading) {
-    return <p className="text-sm text-gray-500">Loading…</p>;
+    return <p className="loading-state" role="status">Loading tokens</p>;
   }
 
   if (stored.length === 0) {
@@ -336,7 +336,7 @@ export default function IssuedTokensPanel({ network }: Props) {
     }
     return (
       <p className="text-sm text-gray-500">
-        No authoritable tokens found. Use <strong className="text-gray-400">Mint Token</strong> above to create one.
+        This wallet does not manage any tokens yet.
       </p>
     );
   }

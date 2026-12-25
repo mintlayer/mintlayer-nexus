@@ -110,7 +110,7 @@ export default function TokenIntelSection({ tokenId, ticker }: { tokenId: string
 
       {open && (
         <div className="px-4 py-3 space-y-3">
-          {state.kind === 'loading' && <p className="text-sm text-gray-500">Loading chain statistics…</p>}
+          {state.kind === 'loading' && <p className="loading-state" role="status">Loading chain statistics</p>}
 
           {state.kind === 'unsupported' && (
             <p className="text-sm text-gray-400">{state.reason}</p>

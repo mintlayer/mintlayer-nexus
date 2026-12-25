@@ -1,15 +1,13 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import { watchTx } from "@/lib/txWatcher";
-import { submitWithToast } from "@/lib/toastStore";
+import { useState, useEffect } from "react";
 import { hexToText } from "@/lib/token-utils";
 import { nftImageUri as resolveUri } from "@/lib/safe-uri";
 import type { TokenCurrency, OrderInfo } from "@/lib/wallet-rpc";
 import { rpc } from '@/lib/client-rpc';
-import { stakeTrade } from '@/lib/stake-trade-client';
-import { mulDecimal } from '@/lib/decimal';
-import { TotpField } from '@/components/ui/TotpField';
+import { isValidAmount } from '@/lib/validation';
+import { AuthenticatedActionDialog } from '@/components/ui/AuthenticatedActionDialog';
+import { submitStakeTrade } from '@/lib/staking-client';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -86,76 +84,29 @@ function SellNFTModal({
   onClose: () => void;
   onDone: () => void;
 }) {
-  const [listPrice, setListPrice] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [totp, setTotp] = useState("");
-  const totpRef = useRef<HTMLInputElement>(null);
-
   const resolvedIcon = resolveUri(nft.iconUri);
   const [iconErrored, setIconErrored] = useState(false);
 
-  // Exact-decimal validity, not parseFloat: a scientific-notation input
-  // ('1e5') would sail past this check and hit the daemon raw.
-  const listPriceValid = mulDecimal(listPrice, '1') !== null && Number(listPrice) > 0;
-  const canSubmit = !loading && listPriceValid && totp.length === 6;
-
-  async function handleList(e: React.FormEvent) {
-    e.preventDefault();
-    setLoading(true);
-    setError(null);
-    try {
-      await submitWithToast(async () => {
-        const addrRes = await rpc<{ address: string }>("address_new", { account: 0 });
-        const r = await stakeTrade({
-          action: "order_create",
-          params: {
-            account: 0,
-            give: { type: "Token", content: { id: nft.tokenId, amount: { atoms: "1" } } },
-            ask:  { type: "Coin",  content: { amount: { decimal: listPrice } } },
-            conclude_address: addrRes.address,
-            options: {},
-          },
-        }, totp);
-        if (!r.ok) {
-          if (r.code_consumed) {
-            setTotp("");
-            setTimeout(() => totpRef.current?.focus(), 0);
-          }
-          throw new Error(r.error);
-        }
-        return r.results[0]?.tx_id as string ?? "submitted";
-      }, watchTx);
-      setTotp("");
-      onDone();
-    } catch (err) {
-      setError(friendlyError(err));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  // Close on backdrop click
-  function handleBackdrop(e: React.MouseEvent<HTMLDivElement>) {
-    if (e.target === e.currentTarget) onClose();
+  async function list(fields: FormData, code: string) {
+    const decimal = String(fields.get('price')).trim();
+    if (!isValidAmount(decimal, 11)) throw new Error('Enter a positive ML price with up to 11 decimal places.');
+    const { address } = await rpc<{ address: string }>('address_new', { account: 0 });
+    const result = await submitStakeTrade({
+      action: 'order_create',
+      params: {
+        account: 0,
+        give: { type: 'Token', content: { id: nft.tokenId, amount: { atoms: '1' } } },
+        ask: { type: 'Coin', content: { amount: { decimal } } },
+        conclude_address: address, options: {},
+      },
+    }, code);
+    if (!result.ok) return { ...result, error: friendlyError(new Error(result.error)) };
+    onDone();
+    return result;
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
-      onClick={handleBackdrop}
-    >
-      <div className="relative w-full max-w-sm rounded-2xl bg-gray-900 border border-gray-700 shadow-2xl p-6 flex flex-col gap-5">
-        {/* Close button */}
-        <button
-          onClick={onClose}
-          className="absolute top-4 right-4 text-gray-500 hover:text-gray-200 transition-colors text-xl leading-none"
-          aria-label="Close"
-        >
-          ✕
-        </button>
-
-        <h2 className="text-base font-semibold text-gray-100">List NFT for Sale</h2>
+    <AuthenticatedActionDialog title="List NFT for Sale" onClose={onClose} onSubmit={list}>
 
         {/* NFT preview */}
         <div className="flex gap-4 items-center">
@@ -178,57 +129,15 @@ function SellNFTModal({
                 {nft.ticker}
               </span>
             )}
-            <p className="text-xs text-gray-600 font-mono mt-1 truncate">{nft.tokenId.slice(0, 20)}…</p>
+            <p className="text-xs text-gray-400 font-mono mt-1 break-all">{nft.tokenId}</p>
           </div>
         </div>
 
-        {/* Price form */}
-        <form onSubmit={handleList} className="space-y-4">
-          <div>
-            <label className="block text-xs text-gray-500 mb-1.5 font-medium uppercase tracking-wide">
-              Price (ML)
-            </label>
-            <input
-              type="number"
-              min="0"
-              step="any"
-              placeholder="e.g. 100"
-              value={listPrice}
-              onChange={e => setListPrice(e.target.value)}
-              disabled={loading}
-              autoFocus
-              className="w-full rounded-lg bg-gray-800 border border-gray-700 text-gray-100 placeholder:text-gray-600 px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-mint-600 disabled:opacity-50"
-            />
-          </div>
-
-          {error && (
-            <div className="rounded-lg border border-red-700 bg-red-900/30 p-3 text-red-300 text-sm" role="alert">
-              {error}
-            </div>
-          )}
-
-          <TotpField value={totp} onChange={setTotp} inputRef={totpRef} disabled={loading} />
-
-          <div className="flex gap-3">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={loading}
-              className="flex-1 rounded-lg border border-gray-700 bg-gray-800 hover:bg-gray-700 px-4 py-2 text-sm font-medium text-gray-300 transition-colors disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={!canSubmit}
-              className="flex-1 rounded-lg bg-mint-700 hover:bg-mint-600 px-4 py-2 text-sm font-semibold text-white transition-colors disabled:opacity-50"
-            >
-              {loading ? "Listing…" : "List for Sale"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        <label className="block text-sm text-gray-300">Price (ML)
+          <input name="price" inputMode="decimal" required placeholder="e.g. 100"
+            className="mt-1 w-full rounded-lg bg-gray-800 border border-gray-700 text-gray-100 px-3 py-2 text-sm font-mono focus:ring-2 focus:ring-mint-600" />
+        </label>
+    </AuthenticatedActionDialog>
   );
 }
 
@@ -253,125 +162,19 @@ function NFTImage({ uri, name }: { uri: string | null; name: string }) {
   );
 }
 
-function BuyButton({ listing, onDone, totp, onTotpConsumed }: {
-  listing: NFTListing;
-  onDone: () => void;
-  totp: string;               // shared marketplace-level 2FA code
-  onTotpConsumed: () => void; // clear + refocus after burn
-}) {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const needsTotp = totp.length !== 6;
-
-  const handleBuy = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      await submitWithToast(async () => {
-        const r = await stakeTrade({
-          action: "order_fill",
-          params: {
-            account: 0,
-            order_id: listing.orderId,
-            fill_amount_in_ask_currency: { decimal: listing.priceML },
-            output_address: null,
-            options: {},
-          },
-        }, totp);
-        if (!r.ok) {
-          if (r.code_consumed) onTotpConsumed();
-          throw new Error(r.error);
-        }
-        onTotpConsumed(); // burned - clear the field
-        return r.results[0]?.tx_id as string ?? "submitted";
-      }, watchTx);
-      onDone();
-    } catch (err) {
-      setError(friendlyError(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div>
-      <button
-        onClick={handleBuy}
-        disabled={loading || needsTotp}
-        title={needsTotp ? "Enter your 2FA code above to buy" : undefined}
-        className="w-full rounded-lg bg-mint-700 hover:bg-mint-600 px-4 py-2 text-sm font-semibold text-white transition-colors disabled:opacity-50"
-      >
-        {loading ? "Buying…" : `Buy for ${listing.priceML} ML`}
-      </button>
-      {error && <p className="mt-1.5 text-xs text-red-400" role="alert">{error}</p>}
-    </div>
-  );
-}
-
-function CancelButton({ orderId, onDone, totp, onTotpConsumed }: {
-  orderId: string;
-  onDone: () => void;
-  totp: string;
-  onTotpConsumed: () => void;
-}) {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const needsTotp = totp.length !== 6;
-
-  const handleCancel = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      await submitWithToast(async () => {
-        const r = await stakeTrade(
-          { action: "order_conclude", params: { account: 0, order_id: orderId } },
-          totp,
-        );
-        if (!r.ok) {
-          if (r.code_consumed) onTotpConsumed();
-          throw new Error(r.error);
-        }
-        onTotpConsumed(); // burned - clear the field
-        return r.results[0]?.tx_id as string ?? "submitted";
-      }, watchTx);
-      onDone();
-    } catch (err) {
-      setError(friendlyError(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return (
-    <div>
-      <button
-        onClick={handleCancel}
-        disabled={loading || needsTotp}
-        title={needsTotp ? "Enter your 2FA code above to cancel" : undefined}
-        className="w-full rounded-lg bg-red-900/40 hover:bg-red-800/60 border border-red-800 px-3 py-1.5 text-xs font-medium text-red-300 transition-colors disabled:opacity-40"
-      >
-        {loading ? "Cancelling…" : "Cancel listing"}
-      </button>
-      {error && <p className="mt-1.5 text-xs text-red-400" role="alert">{error}</p>}
-    </div>
-  );
-}
-
 function NFTCard({
   listing,
   showBuy,
   showCancel,
   onAction,
-  totp,
-  onTotpConsumed,
 }: {
   listing: NFTListing;
   showBuy: boolean;
   showCancel: boolean;
   onAction: () => void;
-  totp: string;
-  onTotpConsumed: () => void;
 }) {
+  const [open, setOpen] = useState(false);
+  const label = showBuy ? `Buy for ${listing.priceML} ML` : 'Cancel listing';
   return (
     <div className="rounded-xl bg-gray-900 border border-gray-800 p-4 flex flex-col gap-3">
       <NFTImage uri={listing.iconUri} name={listing.name} />
@@ -392,8 +195,30 @@ function NFTCard({
           Frozen - cancel unavailable
         </span>
       )}
-      {showBuy && <BuyButton listing={listing} onDone={onAction} totp={totp} onTotpConsumed={onTotpConsumed} />}
-      {showCancel && !listing.frozen && <CancelButton orderId={listing.orderId} onDone={onAction} totp={totp} onTotpConsumed={onTotpConsumed} />}
+      {!listing.frozen && (showBuy || showCancel) && (
+        <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}
+          className={`w-full min-h-11 rounded-lg px-3 text-sm font-semibold ${showBuy ? 'bg-mint-700 text-white hover:bg-mint-600' : 'border border-red-800 text-red-300 hover:bg-red-900/40'}`}>
+          {label}
+        </button>
+      )}
+      {open && (
+        <AuthenticatedActionDialog title={label} destructive={!showBuy} onClose={() => setOpen(false)}
+          onSubmit={async (_, code) => {
+            if (listing.frozen || (!showBuy && !showCancel)) throw new Error('This listing is no longer available.');
+            const result = await submitStakeTrade(showBuy ? {
+              action: 'order_fill',
+              params: { account: 0, order_id: listing.orderId, fill_amount_in_ask_currency: { decimal: listing.priceML }, output_address: null, options: {} },
+            } : { action: 'order_conclude', params: { account: 0, order_id: listing.orderId } }, code);
+            if (!result.ok) return { ...result, error: friendlyError(new Error(result.error)) };
+            onAction();
+            return result;
+          }}>
+          <p className="text-sm text-gray-200 break-words">{listing.name} · {listing.priceML} ML</p>
+          <p className="text-xs text-gray-300 break-all">NFT ID: {listing.nftId}</p>
+          <p className="text-xs text-gray-300 break-all">Order ID: {listing.orderId}</p>
+          {!showBuy && <p className="text-sm text-amber-300">Cancelling settles the remaining listing balance to your wallet.</p>}
+        </AuthenticatedActionDialog>
+      )}
     </div>
   );
 }
@@ -422,11 +247,6 @@ export default function NFTMarketplace({
   const [myListingsLoading, setMyListingsLoading] = useState(false);
   const [myListingsError, setMyListingsError] = useState<string | null>(null);
 
-  // Shared 2FA code for buying (browse tab) and cancelling (sell tab) - both
-  // move funds and burn a code server-side via /api/stake-trade.
-  const [tradeTotp, setTradeTotp] = useState("");
-  const tradeTotpRef = useRef<HTMLInputElement>(null);
-  const consumeTradeTotp = () => { setTradeTotp(""); setTimeout(() => tradeTotpRef.current?.focus(), 0); };
 
   useEffect(() => { loadListings(); }, []);
   useEffect(() => { if (tab === "sell") loadMyListings(); }, [tab]);
@@ -436,13 +256,6 @@ export default function NFTMarketplace({
     const nft = ownedNFTs.find(n => n.tokenId === initialNFTId);
     if (nft) setSellModalNFT(nft);
   }, []);
-  // Close modal with Escape key
-  useEffect(() => {
-    if (!sellModalNFT) return;
-    const handler = (e: KeyboardEvent) => { if (e.key === "Escape") setSellModalNFT(null); };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [sellModalNFT]);
 
   // ── Data loaders ────────────────────────────────────────────────────────────
 
@@ -656,7 +469,7 @@ export default function NFTMarketplace({
           )}
 
           {browseLoading && listings.length === 0 && (
-            <div className="py-16 text-center text-gray-600 text-sm">Loading listings…</div>
+            <p className="loading-state" role="status">Loading listings</p>
           )}
 
           {!browseLoading && listings.length === 0 && !browseError && (
@@ -667,10 +480,6 @@ export default function NFTMarketplace({
 
           {listings.length > 0 && (
             <div className="space-y-3">
-              <TotpField value={tradeTotp} onChange={setTradeTotp} inputRef={tradeTotpRef} />
-              <p className="text-xs text-gray-500 -mt-1">
-                Buying an NFT moves funds and needs your 2FA code.
-              </p>
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
                 {listings.map(listing => (
                   <NFTCard
@@ -679,8 +488,6 @@ export default function NFTMarketplace({
                     showBuy={!listing.isOwn}
                     showCancel={false}
                     onAction={loadListings}
-                    totp={tradeTotp}
-                    onTotpConsumed={consumeTradeTotp}
                   />
                 ))}
               </div>
@@ -752,7 +559,7 @@ export default function NFTMarketplace({
             </div>
 
             {myListingsLoading && myListings.length === 0 && (
-              <div className="py-8 text-center text-gray-600 text-sm">Loading…</div>
+              <p className="loading-state" role="status">Loading your listings</p>
             )}
 
             {myListingsError && (
@@ -769,10 +576,6 @@ export default function NFTMarketplace({
 
             {myListings.length > 0 && (
               <div className="space-y-3">
-                <TotpField value={tradeTotp} onChange={setTradeTotp} inputRef={tradeTotpRef} />
-                <p className="text-xs text-gray-500 -mt-1">
-                  Cancelling a listing settles the NFT back to your wallet and needs your 2FA code.
-                </p>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
                   {myListings.map(listing => (
                     <NFTCard
@@ -781,8 +584,6 @@ export default function NFTMarketplace({
                       showBuy={false}
                       showCancel={true}
                       onAction={loadMyListings}
-                      totp={tradeTotp}
-                      onTotpConsumed={consumeTradeTotp}
                     />
                   ))}
                 </div>

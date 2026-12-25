@@ -78,7 +78,7 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
 ---
 
 <Layout title="Staking" activeNav="staking">
-  <div class="flex items-center justify-between mb-6">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
     <h1 class="text-2xl font-bold text-gray-100">Staking</h1>
     {!loadError && (
       <StakingControl client:load initialStatus={stakingStatus} />
@@ -93,14 +93,14 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
 
   <!-- ── My Pools ──────────────────────────────────────────────────────────── -->
   <section class="mb-8">
-    <div class="flex items-center justify-between mb-3">
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
       <h2 class="text-base font-semibold text-gray-200">My Pools</h2>
       <a class="text-sm text-mint-400 underline" href="/staking">Refresh pools</a>
       <CreatePoolModal client:load initialDecommissionAddress={decommAddress} />
     </div>
 
     {pools.length === 0 ? (
-      <p class="text-sm text-gray-500">No confirmed pools in this snapshot. Refresh after a new pool confirms.</p>
+      <p class="text-sm text-gray-500">No confirmed pools yet.</p>
     ) : (
       <div class="space-y-4">
         {pools.map((pool) => {
@@ -112,9 +112,9 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
           return (
             <div class="rounded-xl bg-gray-900 border border-gray-800 p-5">
               <!-- Pool header -->
-              <div class="flex items-start justify-between gap-4 mb-4">
+              <div class="flex flex-col sm:flex-row items-start justify-between gap-4 mb-4">
                 <div class="min-w-0">
-                  <p class="text-xs text-gray-500 uppercase tracking-wider mb-0.5">Pool ID</p>
+                  <p class="text-sm text-gray-300 mb-1">Pool ID</p>
                   <span class="inline-flex items-center gap-1 flex-wrap">
                     {explorerBase ? (
                       <a href={`${explorerBase}/pool/${pool.pool_id}`} target="_blank" rel="noopener"
@@ -181,7 +181,6 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
                 client:load
                 poolId={pool.pool_id}
                 initialDelegations={poolDelegs}
-                network={network}
               />
             </div>
           );
@@ -243,7 +242,7 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
     {(older || nextHref || historyError) && (
       <nav aria-label="Block history" class="mt-3 flex flex-wrap items-center gap-4 text-sm">
         {(older || historyError) && <a class="text-mint-400 underline py-2" href="/staking#blocks">Newest blocks</a>}
-        {nextHref && <a class="ml-auto text-mint-400 underline py-2" href={nextHref}>Older blocks →</a>}
+        {nextHref && <a class="ml-auto text-mint-400 underline py-2" href={nextHref}>Older blocks</a>}
       </nav>
     )}
   </section>
@@ -251,13 +250,10 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
   <!-- ── About staking ─────────────────────────────────────────────────────── -->
   <section>
     <div class="rounded-xl bg-gray-900 border border-gray-800 p-6">
-      <h2 class="text-base font-semibold text-gray-200 mb-3">About staking</h2>
-      <ul class="space-y-2 text-sm text-gray-400 list-disc list-inside">
-        <li>Staking requires at least <strong class="text-gray-300">40,000 ML</strong> to create a pool.</li>
-        <li>The wallet must remain online and connected to the node.</li>
-        <li>To start staking, create a pool then press <strong class="text-gray-300">Start</strong> above.</li>
-        <li>Staking rewards are collected automatically into your wallet.</li>
-      </ul>
+      <details>
+        <summary class="cursor-pointer text-sm font-medium text-gray-200">Staking requirements</summary>
+        <p class="mt-3 text-sm text-gray-300">Pledge at least 40,000 ML to create a pool. Keep the wallet online and connected to your node while staking. Rewards go to your wallet automatically.</p>
+      </details>
     </div>
   </section>
 </Layout>

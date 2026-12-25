@@ -19,9 +19,8 @@ const isDesktop = isDesktopRuntime();
 ---
 
 <Layout title="Bitcoin" activeNav="bitcoin">
-  <h1 class="text-2xl font-semibold text-gray-100 mb-1">Bitcoin</h1>
-  <p class="text-sm text-gray-500 mb-6">
-    Send and receive BTC alongside your Mintlayer wallet. Backed by your own Bitcoin node.
-  </p>
-  <BitcoinWallet client:only="react" explorerUrl={explorerUrl} advancedUi={advancedUi} isDesktop={isDesktop} />
+  <h1 class="text-2xl font-semibold text-gray-100 mb-6">Bitcoin</h1>
+  <BitcoinWallet client:only="react" explorerUrl={explorerUrl} advancedUi={advancedUi} isDesktop={isDesktop}>
+    <p slot="fallback" class="loading-state" role="status">Loading Bitcoin wallet</p>
+  </BitcoinWallet>
 </Layout>

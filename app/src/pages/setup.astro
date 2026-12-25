@@ -8,6 +8,7 @@ import { legacyWalletFiles, reopenLegacyWallet } from '@/lib/legacy-wallet';
 import { normalizeSeedInput } from '@/lib/validation';
 import { walletClose, openWallet, createWallet, recoverWallet, walletInfo, isWalletNotOpenError, isWalletRpcTimeoutError } from '@/lib/wallet-rpc';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
+import ActionDialog from '@/components/ActionDialog.astro';
 import {
   getDaemonWalletPath,
   legacyDesktopWalletPath,
@@ -368,14 +369,9 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       <div class="grid grid-cols-1 md:grid-cols-2 gap-5 max-w-5xl">
 
         {/* ── Create new wallet ───────────────────────────────────────────── */}
-        <div class="rounded-xl bg-gray-900 border border-mint-700/40 p-6 flex flex-col">
-          <div class="flex items-start justify-between mb-1">
-            <h2 class="text-base font-semibold text-gray-100">Create new wallet</h2>
-            <span class="text-xs rounded-full bg-mint-900/50 text-mint-400 px-2 py-0.5 border border-mint-700/50 ml-2 shrink-0">
-              New
-            </span>
-          </div>
-          <p class="text-xs text-gray-400 mb-5">Generate a fresh seed phrase and wallet file.</p>
+        <div class="rounded-xl bg-gray-900 border border-gray-800 p-6 flex flex-col">
+          <p class="text-sm text-gray-300 mb-4">Generate a new wallet and recovery phrase.</p>
+          <ActionDialog title="Create new wallet" description={`Network: ${walletNetwork()}`}>
 
           <form
             method="POST"
@@ -385,7 +381,6 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             <input type="hidden" name="network" value={walletNetwork()} />
             <input type="hidden" name="wallet_id" value={Astro.locals.walletId ?? ''} />
             <input type="hidden" name="action" value="create" />
-            <AuthenticatorCode id="create-wallet-code" />
 
             {/* Password - required by default */}
             <div id="create-pw-section" class="space-y-3">
@@ -418,7 +413,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 />
               </div>
               <p class="text-xs text-gray-500">
-                Remember this password - losing it will lock you out of your wallet permanently.
+                Keep this password safe. Without it, you’ll need your recovery phrase to regain access.
               </p>
             </div>
 
@@ -453,7 +448,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 </svg>
                 Advanced options
               </summary>
-              <div class="mt-3 space-y-1 pl-4 border-l border-gray-800">
+              <div class="mt-3 space-y-1">
                 <div class="flex items-center gap-2">
                   <input
                     id="create-store-seed"
@@ -469,13 +464,12 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                   </label>
                 </div>
                 <p id="create-seed-warn" class="text-xs text-yellow-400 pl-6" hidden>
-                  Without storing the seed phrase, wallet recovery is impossible if the file is lost.
+                  Keep a separate written backup. If you lose the wallet file, you’ll need your recovery phrase.
                 </p>
               </div>
             </details>
 
-            <div class="flex-1"></div>
-
+            <AuthenticatorCode id="create-wallet-code" />
             <button
               type="submit"
               class="w-full rounded-lg bg-mint-700 hover:bg-mint-600 px-4 py-2 text-sm font-semibold text-white transition-colors"
@@ -483,12 +477,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               Create Wallet
             </button>
           </form>
+          </ActionDialog>
         </div>
 
         {/* ── Import from seed phrase ─────────────────────────────────────── */}
         <div class="rounded-xl bg-gray-900 border border-gray-800 p-6 flex flex-col">
-          <h2 class="text-base font-semibold text-gray-200 mb-1">Import from seed phrase</h2>
-          <p class="text-xs text-gray-400 mb-5">Restore an existing wallet using your 12 or 24-word seed phrase.</p>
+          <p class="text-sm text-gray-300 mb-4">Restore a wallet with your recovery phrase.</p>
+          <ActionDialog title="Import from seed phrase" description={`Network: ${walletNetwork()}`}>
 
           <form
             method="POST"
@@ -498,7 +493,6 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             <input type="hidden" name="network" value={walletNetwork()} />
             <input type="hidden" name="wallet_id" value={Astro.locals.walletId ?? ''} />
             <input type="hidden" name="action" value="import" />
-            <AuthenticatorCode id="import-wallet-code" />
 
             <div>
               <label for="import-mnemonic" class="block text-xs text-gray-400 mb-1">Seed phrase</label>
@@ -520,7 +514,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 </svg>
                 Advanced options
               </summary>
-              <div class="mt-3 space-y-3 pl-4 border-l border-gray-800">
+              <div class="mt-3 space-y-3">
                 <div>
                   <label for="import-passphrase" class="block text-xs text-gray-400 mb-1">
                     Password <span class="text-gray-600">(optional)</span>
@@ -550,14 +544,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                     </label>
                   </div>
                   <p id="import-seed-warn" class="text-xs text-yellow-400 pl-6" hidden>
-                    Without storing the seed phrase, wallet recovery is impossible if the file is lost.
+                    Keep a separate written backup. If you lose the wallet file, you’ll need your recovery phrase.
                   </p>
                 </div>
               </div>
             </details>
 
-            <div class="flex-1"></div>
-
+            <AuthenticatorCode id="import-wallet-code" />
             <button
               type="submit"
               class="w-full rounded-lg bg-gray-700 hover:bg-gray-600 px-4 py-2 text-sm font-medium text-gray-100 transition-colors"
@@ -565,6 +558,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               Import Wallet
             </button>
           </form>
+          </ActionDialog>
         </div>
 
       </div>
@@ -593,7 +587,6 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           <input type="hidden" name="network" value={walletNetwork()} />
           <input type="hidden" name="wallet_id" value={Astro.locals.walletId ?? ''} />
           <input type="hidden" name="action" value="upload" />
-          <AuthenticatorCode id="upload-wallet-code" />
 
           <p class="text-xs text-gray-500">
             Open a separate copy of a Mintlayer wallet backup. Existing wallet files are not replaced.
@@ -633,6 +626,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             />
           </div>
 
+          <AuthenticatorCode id="upload-wallet-code" />
           <div class="flex items-center justify-end gap-3 pt-1">
             <button
               type="button"
@@ -663,6 +657,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
         // ── Upload modal ──────────────────────────────────────────────────────
         const uploadModal = document.getElementById('upload-modal') as HTMLDialogElement | null;
+        uploadModal?.addEventListener('close', () => uploadModal.querySelector('form')?.reset());
+        document.querySelectorAll<HTMLFormElement>('dialog[data-action-dialog] form').forEach(form => {
+          form.addEventListener('reset', () => queueMicrotask(() => {
+            form.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach(input => input.dispatchEvent(new Event('change')));
+            form.querySelectorAll<HTMLInputElement>('input[type="password"]').forEach(input => input.setCustomValidity(''));
+          }));
+        });
         uploadModal?.addEventListener('click', function (e) {
           if (e.target === this) (this as HTMLDialogElement).close();
         });

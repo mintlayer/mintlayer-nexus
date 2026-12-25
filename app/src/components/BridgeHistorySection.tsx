@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { ActionIcon } from './ui/ActionIcon';
 import {
   createBridgeSdk,
   deriveProgress,
@@ -91,15 +92,15 @@ function Row({
           {new Date(entry.startedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
         </span>
         <span className="text-xs text-gray-500">
-          {entry.direction === 'e2m' ? 'ETH → ML' : 'ML → ETH'}
+          {entry.direction === 'e2m' ? 'Ethereum to Mintlayer' : 'Mintlayer to Ethereum'}
         </span>
         <span className="font-medium">
           {entry.amount} {entry.asset}
         </span>
-        <span className={`ml-auto rounded border px-1.5 py-0.5 text-[10px] ${chip.cls}`}>
+        <span className={`ml-auto text-xs ${chip.cls}`}>
           {chip.label}
         </span>
-        <span aria-hidden="true" className="text-gray-600">{open ? '▴' : '▾'}</span>
+        <span className={open ? 'rotate-180' : ''}><ActionIcon name="expand" /></span>
       </button>
       {open && (
         <div className="px-1 pb-3 text-xs text-gray-400">
@@ -127,7 +128,7 @@ function Row({
                 rel="noopener noreferrer"
                 className="text-mint-300 underline hover:opacity-80"
               >
-                Deposit on Etherscan ↗
+                Deposit on Etherscan
               </a>
             )}
             {payoutHash && isTxHashLike(payoutHash) && (
@@ -145,8 +146,7 @@ function Row({
                     Mintlayer-side when it is ML - route by hash shape. */}
                 {isEthTxHash(payoutHash)
                   ? 'Payout on Etherscan'
-                  : 'Payout on the Mintlayer explorer'}{' '}
-                ↗
+                  : 'Payout on the Mintlayer explorer'}
               </a>
             )}
             {depositHash && !isEthTxHash(depositHash) && isTxHashLike(depositHash) && (
@@ -156,7 +156,7 @@ function Row({
                 rel="noopener noreferrer"
                 className="text-mint-300 underline hover:opacity-80"
               >
-                Deposit on the Mintlayer explorer ↗
+                Deposit on the Mintlayer explorer
               </a>
             )}
           </p>
@@ -195,9 +195,7 @@ export default function BridgeHistorySection({
         <h2 className="text-base font-semibold text-gray-100">
           Your recent bridges ({entries.length})
         </h2>
-        <span aria-hidden="true" className="text-gray-500 text-sm">
-          {expanded ? '▴' : '▾'}
-        </span>
+        <span className={expanded ? 'rotate-180' : ''}><ActionIcon name="expand" /></span>
       </button>
       {expanded && (
         <ul className="mt-2">

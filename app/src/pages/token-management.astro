@@ -25,12 +25,12 @@ const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
     <h1 class="text-2xl font-bold text-gray-100">Token Management</h1>
   </div>
 
-  <IndexerOfflineBanner description="Some features (browsing all on-chain tokens, token search) require the indexer." />
+  <IndexerOfflineBanner description="Token search requires the indexer." />
 
   <div id="indexer-syncing" style="display:none"
        class="rounded-lg border border-yellow-700 bg-yellow-900/20 p-4 mb-6 text-yellow-300 text-sm">
     <strong class="block mb-1">Indexer still syncing</strong>
-    Some features may not work as expected until the indexer catches up with the chain.
+    Token results may be incomplete until the scan finishes.
   </div>
 
   <!-- ── Tab bar ─────────────────────────────────────────────────────────────── -->
@@ -49,7 +49,7 @@ const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
   <div id="panel-tokens">
     <section class="mb-8">
       <div class="flex items-center justify-between mb-3">
-        <h2 class="text-base font-semibold text-gray-200">Authoritable Token</h2>
+        <h2 class="text-base font-semibold text-gray-200">Tokens you manage</h2>
         <IssueTokenButton client:load ipfsEnabled={ipfsEnabled} />
       </div>
       <IssuedTokensPanel client:load network={network} />
@@ -59,7 +59,7 @@ const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
       <h2 class="text-base font-semibold text-gray-200 mb-3">Search on-chain tokens</h2>
       <div class="rounded-xl border border-amber-800/50 bg-amber-950/20 px-4 py-3 mb-3 flex items-start gap-2.5 text-sm text-amber-300">
         <svg class="shrink-0 mt-0.5" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-        <span>Only add tokens you are certain are legitimate. Anyone can create a token with any name or ticker. Always verify the <strong class="font-semibold">token ID</strong> against a trusted source before interacting with it.</span>
+        <span>Names and tickers can be copied. Check the <strong>token ID</strong> against a trusted source before trading.</span>
       </div>
       <div class="rounded-xl bg-gray-900 border border-gray-800 p-6">
         <TokenSearch client:load network={network} />

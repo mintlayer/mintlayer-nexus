@@ -9,6 +9,7 @@ import { getPref, getStringPref, setPref } from '@/lib/prefs-db';
 import { saveTelegramChannel, setTelegramStakingControls, telegramStakingGrant, pendingStakingChange, approveStakingChange } from '@/lib/telegram-controls';
 import { startStaking, stopStaking } from '@/lib/wallet-rpc';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
+import ActionDialog from '@/components/ActionDialog.astro';
 import { sendTelegramMessage, getUpdates } from '@/lib/telegram';
 import { getCredentials, saveCredentials, isValidRpId, getRpId } from '@/lib/passkey';
 import { resolveMcpSettings } from '@/lib/mcp-settings';
@@ -207,7 +208,7 @@ if (Astro.request.method === 'POST') {
       if (!currentSecret) {
         // Missing secret must not read as "invalid code" (and burn attempts
         // against the IP throttle on first-run).
-        result = { action: 'error', section, message: '2FA is not configured yet - set it up in Security → Two-factor authentication first.' };
+        result = { action: 'error', section, message: 'Set up two-factor authentication in Security first.' };
       } else {
         // Changing the notification channel redirects every wallet alert - same
         // sensitivity class as a password change, so it needs a fresh 2FA code.
@@ -382,22 +383,22 @@ Astro.response.headers.set('Cache-Control', 'no-store');
   )}
   <div class="space-y-6">
 
-    <div class="flex items-center justify-end gap-3">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h1 class="text-2xl font-semibold text-gray-100">Settings</h1>
       <form method="post" action="/management/settings" class="flex items-center gap-2">
         <input type="hidden" name="section" value="ui_mode" />
         <input type="hidden" name="advanced" value={advancedUi ? '0' : '1'} />
-        <span class="text-xs text-gray-500">Advanced settings</span>
         <button
           type="submit"
           aria-pressed={advancedUi ? 'true' : 'false'}
           title="Show advanced sections: HTTPS, IPFS, MCP, update rollback, stopping services"
-          class={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+          class={`rounded-lg border px-3 py-1 text-sm font-medium transition-colors ${
             advancedUi
               ? 'border-mint-600 bg-mint-950/50 text-mint-300 hover:bg-mint-900/50'
               : 'border-gray-700 text-gray-400 hover:bg-gray-800 hover:text-gray-200'
           }`}
         >
-          {advancedUi ? 'On' : 'Off'}
+          {advancedUi ? 'Hide advanced settings' : 'Show advanced settings'}
         </button>
       </form>
     </div>
@@ -410,7 +411,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
         <!-- Change password -->
         <div>
-          <h3 id="change-password" class="text-sm font-medium text-gray-300 mb-3">Change Password</h3>
+          <span id="change-password"></span>
 
           {result.action === 'success' && result.section === 'password' && (
             <div role="status" class="mb-3 px-3 py-2 rounded-lg border border-emerald-800 bg-emerald-950/50 text-emerald-300 text-sm">
@@ -423,6 +424,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             </div>
           )}
 
+          <ActionDialog title="Change password">
           <form method="post" action="/management/settings#change-password" class="space-y-3">
             <input type="hidden" name="section" value="password" />
             <div>
@@ -460,15 +462,12 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               Update Password
             </button>
           </form>
+          </ActionDialog>
         </div>
 
         <!-- Reset 2FA -->
         <div>
-          <h3 id="reset-2fa" class="text-sm font-medium text-gray-300 mb-3">Reset Two-Factor Authentication</h3>
-          <p class="text-xs text-gray-500 mb-3">
-            Use your current code to start. Your current authenticator stays active until you confirm the replacement.
-            Confirmation signs you out on all devices.
-          </p>
+          <span id="reset-2fa"></span>
 
           {result.action === 'success' && result.section === 'reset_2fa' && (
             <div role="status" class="mb-3 px-3 py-2 rounded-lg border border-emerald-800 bg-emerald-950/50 text-emerald-300 text-sm">
@@ -481,6 +480,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             </div>
           )}
 
+          <ActionDialog title={newTotpUri ? 'Confirm replacement authenticator' : 'Replace authenticator'} openOnLoad={!!newTotpUri}
+            description="Your current authenticator stays active until you confirm the replacement. Confirmation signs you out on all devices.">
           {newTotpUri && (
             <div class="mb-4 space-y-3">
               <TotpQrCode client:load uri={newTotpUri} />
@@ -517,6 +518,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               {newTotpUri ? 'Confirm replacement and sign out' : 'Set up replacement authenticator'}
             </button>
           </form>
+          </ActionDialog>
         </div>
 
         <!-- Passkeys -->
@@ -560,12 +562,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                           {new Date(pk.createdAt).toLocaleDateString()}
                         </span>
                       </div>
-                      <form method="post" action="/management/settings#passkeys" class="flex items-center gap-2">
+                      <ActionDialog title={`Remove passkey: ${pk.name}`} label="Remove" destructive>
+                      <form method="post" action="/management/settings#passkeys" class="space-y-3">
                         <input type="hidden" name="section" value="remove_passkey" />
                         <input type="hidden" name="credential_id" value={pk.id} />
                         <input
-                          type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code"
-                          placeholder="2FA" aria-label={`2FA code to remove ${pk.name}`}
+                          type="text" name="totp_code" inputmode="numeric" autocomplete="one-time-code" required pattern="[0-9]{6}" maxlength="6"
+                          placeholder="Authenticator code" aria-label={`Authenticator code to remove ${pk.name}`}
                           class="w-20 rounded-md border border-gray-700 bg-gray-900 px-2 py-1 text-xs text-gray-100 focus:border-mint-600 focus:outline-none"
                         />
                         <button
@@ -575,6 +578,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                           Remove
                         </button>
                       </form>
+                      </ActionDialog>
                     </li>
                   ))}
                 </ul>
@@ -614,7 +618,6 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         {localCaPem ? (
           <div class="space-y-4">
             <div class="flex items-center gap-3">
-              <span class="w-2 h-2 rounded-full bg-emerald-400 shrink-0"></span>
               <span class="text-sm text-gray-300">CA root certificate is ready.</span>
               <a
                 href="/api/https/root-ca"
@@ -638,20 +641,19 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 </svg>
                 How to install the root certificate on your device
               </summary>
-              <div class="mt-3 space-y-3 text-xs text-gray-400 leading-relaxed pl-4 border-l border-gray-800">
-                <p><span class="text-gray-200 font-medium">macOS:</span> double-click the downloaded file (opens Keychain Access), add it to the <em>System</em> keychain, then open it there and set “Trust → When using this certificate” to <em>Always Trust</em>.</p>
-                <p><span class="text-gray-200 font-medium">Windows:</span> double-click the file → <em>Install Certificate</em> → Local Machine → “Place all certificates in the following store” → <em>Trusted Root Certification Authorities</em>.</p>
+              <div class="mt-3 space-y-3 text-sm text-gray-400 leading-relaxed">
+                <p><span class="text-gray-200 font-medium">macOS:</span> open the file in Keychain Access and add it to the System keychain. Under Trust, set When using this certificate to Always Trust.</p>
+                <p><span class="text-gray-200 font-medium">Windows:</span> open the file, choose Install Certificate and select Local Machine. Place it in Trusted Root Certification Authorities.</p>
                 <p><span class="text-gray-200 font-medium">Linux (Debian/Ubuntu):</span> <code class="font-mono text-gray-300">sudo cp {DOWNLOAD_FILENAME} /usr/local/share/ca-certificates/ && sudo update-ca-certificates</code></p>
                 <p><span class="text-gray-200 font-medium">Linux (Arch/Fedora):</span> <code class="font-mono text-gray-300">sudo cp {DOWNLOAD_FILENAME} /etc/ca-certificates/trust-source/anchors/ && sudo update-ca-trust</code> (Arch: <code class="font-mono text-gray-300">/etc/ca-certificates/anchors/</code> + <code class="font-mono text-gray-300">update-ca-trust</code>)</p>
-                <p><span class="text-gray-200 font-medium">iOS:</span> open the download link in Safari → allow the profile → Settings → General → VPN &amp; Device Management → install → then Settings → General → About → Certificate Trust Settings → enable for this certificate.</p>
-                <p><span class="text-gray-200 font-medium">Android:</span> Settings → Security → More security settings → Encryption &amp; credentials → Install a certificate → CA certificate. (App-level traffic may still not honor user CAs; browsers do.)</p>
-                <p class="text-gray-500">Firefox keeps its own certificate store: Settings → Privacy &amp; Security → Certificates → View Certificates → Authorities → Import.</p>
+                <p><span class="text-gray-200 font-medium">iOS:</span> download the profile in Safari. In Settings, open General, then VPN &amp; Device Management to install it. Under General, open About, then Certificate Trust Settings and enable trust for this certificate.</p>
+                <p><span class="text-gray-200 font-medium">Android:</span> open Security in Settings. Under More security settings, select Encryption &amp; credentials, then Install a certificate and CA certificate. Some apps may not accept it.</p>
+                <p class="text-gray-500">Firefox uses a separate certificate store. Under Privacy &amp; Security, select View Certificates, then Authorities and Import.</p>
               </div>
             </details>
           </div>
         ) : (
           <div class="flex items-center gap-3">
-            <span class="w-2 h-2 rounded-full bg-yellow-400 animate-pulse shrink-0"></span>
             <span class="text-sm text-gray-400">
               The CA root hasn’t been generated yet. Start the gateway once on the host:
               <code class="font-mono text-gray-300 ml-1">docker compose --profile web up -d</code>, then reload this page.
@@ -680,6 +682,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </div>
       )}
 
+      <p class="mb-3 text-sm text-gray-300">Current provider: {ipfsProvider || 'Disabled'}</p>
+      <ActionDialog title="Edit IPFS settings">
       <form method="post" action="/management/settings#ipfs" class="space-y-4 max-w-md" id="ipfs-form">
         <input type="hidden" name="section" value="ipfs" />
 
@@ -740,6 +744,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           Save IPFS Settings
         </button>
       </form>
+      </ActionDialog>
 
       <script>
         const select = document.getElementById('ipfs_provider') as HTMLSelectElement;
@@ -752,6 +757,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         }
 
         select.addEventListener('change', updateFields);
+        select.form?.addEventListener('reset', () => queueMicrotask(updateFields));
       </script>
     </section>
     )}
@@ -799,11 +805,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           </div>
           <p id="update-note" class="text-xs text-gray-400 mb-1"></p>
           {!isDesktop && (
-          <form id="update-upgrade-form" class="hidden mt-3 space-y-3 max-w-md" novalidate>
+          <ActionDialog title="Upgrade Nexus" triggerId="update-upgrade-toggle">
+          <form id="update-upgrade-form" class="space-y-3">
+            <p id="upgrade-target" class="text-sm text-gray-300"></p>
             <div>
               <label class="block text-xs text-gray-400 mb-1" for="update-totp">2FA code</label>
               <input
-                id="update-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code"
+                id="update-totp" required pattern="[0-9]{6}" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code"
                 maxlength="6" placeholder="••••••"
                 class="w-full tracking-[0.4em] text-center bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-gray-100 placeholder:text-gray-600 focus:outline-none focus:ring-2 focus:ring-mint-600 focus:border-transparent transition"
               />
@@ -813,6 +821,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               <button type="button" data-cancel class="py-1.5 px-3 rounded-lg border border-gray-700 hover:bg-gray-800 text-gray-300 text-xs font-medium transition-colors">Cancel</button>
             </div>
           </form>
+          </ActionDialog>
           )}
         </div>
 
@@ -829,7 +838,9 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               data-testid="auto-update-toggle"
             >Off</button>
           </div>
-          <form id="auto-form" class="hidden mt-3 space-y-3 max-w-md" novalidate>
+          <ActionDialog title="Automatic installs" triggerId="auto-toggle">
+          <form id="auto-form" class="space-y-3">
+            <p id="auto-target" class="text-sm text-gray-300"></p>
             <p class="text-xs text-amber-400/90 bg-amber-950/40 border border-amber-900/50 rounded-lg px-3 py-2">
               Auto-install restarts the whole stack without anyone at the keyboard. Turning it on
               requires a fresh 2FA code.
@@ -841,7 +852,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             <div>
               <label class="block text-xs text-gray-400 mb-1" for="auto-totp">2FA code</label>
               <input
-                id="auto-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code"
+                id="auto-totp" required pattern="[0-9]{6}" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code"
                 maxlength="6" placeholder="••••••"
                 class="w-full tracking-[0.4em] text-center bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-gray-100 placeholder:text-gray-600 focus:outline-none focus:ring-2 focus:ring-mint-600 focus:border-transparent transition"
               />
@@ -851,6 +862,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               <button type="button" data-cancel class="py-1.5 px-3 rounded-lg border border-gray-700 hover:bg-gray-800 text-gray-300 text-xs font-medium transition-colors">Cancel</button>
             </div>
           </form>
+          </ActionDialog>
         </div>
         )}
 
@@ -868,11 +880,12 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             >Roll back…</button>
           </div>
           <p id="rollback-note" class="text-xs text-gray-400"></p>
-          <form id="rollback-form" class="hidden mt-3 space-y-3 max-w-md" novalidate>
+          <ActionDialog title="Roll back Nexus" triggerId="rollback-toggle" description="Restore the previous images and restart the services.">
+          <form id="rollback-form" class="space-y-3">
             <div>
               <label class="block text-xs text-gray-400 mb-1" for="rollback-totp">2FA code</label>
               <input
-                id="rollback-totp" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code"
+                id="rollback-totp" required pattern="[0-9]{6}" name="totp_code" type="text" inputmode="numeric" autocomplete="one-time-code"
                 maxlength="6" placeholder="••••••"
                 class="w-full tracking-[0.4em] text-center bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-gray-100 placeholder:text-gray-600 focus:outline-none focus:ring-2 focus:ring-mint-600 focus:border-transparent transition"
               />
@@ -882,6 +895,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               <button type="button" data-cancel class="py-1.5 px-3 rounded-lg border border-gray-700 hover:bg-gray-800 text-gray-300 text-xs font-medium transition-colors">Cancel</button>
             </div>
           </form>
+          </ActionDialog>
         </div>
         )}
       </div>
@@ -974,12 +988,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             }, 4000);
           }
 
-          upgradeToggle?.addEventListener('click', () => upgradeForm?.classList.toggle('hidden'));
-          rollbackToggle?.addEventListener('click', () => rollbackForm?.classList.toggle('hidden'));
-          autoToggle?.addEventListener('click', () => autoForm?.classList.toggle('hidden'));
-          for (const form of [upgradeForm, autoForm, rollbackForm]) {
-            form?.querySelector('[data-cancel]')?.addEventListener('click', () => form.classList.add('hidden'));
-          }
+          upgradeToggle?.addEventListener('click', () => {
+            document.getElementById('upgrade-target')!.textContent = `Install ${latestTag} and restart services.`;
+          });
+          autoToggle?.addEventListener('click', () => {
+            const on = autoToggle.getAttribute('aria-pressed') === 'true';
+            document.getElementById('auto-target')!.textContent = on ? 'Turn off automatic installs?' : 'Turn on automatic installs?';
+          });
 
           upgradeForm?.addEventListener('submit', async (ev) => {
             ev.preventDefault();
@@ -987,7 +1002,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             if (!/^[0-9]{6}$/.test(totp)) { setNote(noteEl, 'Enter your 6-digit 2FA code.', 'error'); return; }
             if (!latestTag) { setNote(noteEl, 'No release tag available.', 'error'); return; }
             upgradeToggle!.disabled = true;
-            upgradeForm.classList.add('hidden');
+            upgradeForm.closest('dialog')?.close();
             const r = await postJson('/api/features/upgrade', {
               totp_code: totp,
               tag: latestTag,
@@ -1013,7 +1028,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             const totp = (document.getElementById('rollback-totp') as HTMLInputElement | null)?.value.trim() ?? '';
             if (!/^[0-9]{6}$/.test(totp)) { setNote(rollbackNote, 'Enter your 6-digit 2FA code.', 'error'); return; }
             rollbackToggle!.disabled = true;
-            rollbackForm.classList.add('hidden');
+            rollbackForm.closest('dialog')?.close();
             const r = await postJson('/api/features/rollback', { totp_code: totp });
             if (!r.ok) {
               setNote(rollbackNote, r.error ?? 'Could not queue the rollback.', 'error');
@@ -1033,17 +1048,18 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             if (!/^[0-9]{6}$/.test(totp)) { setNote(noteEl, 'Enter your 6-digit 2FA code.', 'error'); return; }
             const turnOn = autoToggle!.getAttribute('aria-pressed') !== 'true';
             const includePrereleases = (document.getElementById('auto-prereleases') as HTMLInputElement | null)?.checked === true;
+            autoToggle!.disabled = true;
+            autoForm.closest('dialog')?.close();
             const r = await postJson('/api/update-check', {
               auto_install: turnOn,
               include_prereleases: includePrereleases,
               totp_code: totp,
             });
+            autoToggle!.disabled = false;
             if (!r.ok) {
               setNote(noteEl, r.error ?? 'Could not change the setting.', 'error');
               return;
             }
-            (document.getElementById('auto-totp') as HTMLInputElement).value = '';
-            autoForm.classList.add('hidden');
             applyAutoState(turnOn, includePrereleases);
           });
 
@@ -1055,7 +1071,10 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               on ? 'bg-mint-600 hover:bg-mint-700 text-white' : 'border border-gray-700 hover:bg-gray-800 text-gray-300'
             }`;
             const pre = document.getElementById('auto-prereleases') as HTMLInputElement | null;
-            if (pre) pre.checked = includePrereleases;
+            if (pre) {
+              pre.defaultChecked = includePrereleases;
+              pre.checked = includePrereleases;
+            }
           }
 
           (async () => {
@@ -1171,9 +1190,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 </div>
               ) : (
                 <span
-                  class={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-                    bitcoinEnabled ? 'border-emerald-800 bg-emerald-950/50 text-emerald-300' : 'border-gray-700 bg-gray-800 text-gray-400'
-                  }`}
+                  class="text-sm text-gray-300"
                 >
                   {bitcoinEnabled ? 'Enabled' : 'Disabled'}
                 </span>
@@ -1197,6 +1214,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 >
                   {bitcoinPruned ? 'Switch to Full Archival (~700 GB)' : 'Switch to Pruned (~55 GB)'}
                 </button>
+                <ActionDialog title={bitcoinPruned ? 'Switch to full storage' : 'Switch to pruned storage'} triggerId="svc-bitcoin-mode-btn">
+                  <form id="bitcoin-storage-form" class="space-y-4 text-sm">
+                    <p>{bitcoinPruned ? 'Bitcoin Core will download the full blockchain and restart. Check that you have enough free space.' : 'Bitcoin Core will discard older blocks on restart. Restoring older payments will require downloading the full chain again.'}</p>
+                    <button type="submit" class="rounded-lg bg-mint-700 px-4 text-white">Change storage mode</button>
+                    <button type="button" data-cancel class="ml-2 px-3 text-gray-300">Cancel</button>
+                  </form>
+                </ActionDialog>
               </div>
             )}
             {isDesktop && !bitcoinEnabled && (
@@ -1227,7 +1251,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 >
                   Enable Bitcoin…
                 </button>
-                <form id="svc-bitcoin-form" data-action="enable" class="hidden mt-3 space-y-3 max-w-md" novalidate>
+                <ActionDialog title="Start Bitcoin" triggerId="svc-bitcoin-toggle">
+                <form id="svc-bitcoin-form" data-action="enable" class="space-y-3">
                   <div>
                     <label class="block text-xs text-gray-400 mb-1" for="svc-bitcoin-network">Network</label>
                     <select
@@ -1278,6 +1303,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                     </button>
                   </div>
                 </form>
+                </ActionDialog>
               </div>
             )}
             {!isDesktop && bitcoinEnabled && advancedUi && (
@@ -1287,7 +1313,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 >
                   Stop Bitcoin…
                 </button>
-                <form id="svc-bitcoin-form" data-action="disable" class="hidden mt-3 space-y-3 max-w-md" novalidate>
+                <ActionDialog title="Disable Bitcoin" triggerId="svc-bitcoin-toggle">
+                <form id="svc-bitcoin-form" data-action="disable" class="space-y-3">
                   <p class="text-xs text-yellow-500/90">
                     The Bitcoin node and its wallet stop. Wallet data stays on disk; the Bitcoin page
                     leaves the sidebar until the service is started again.
@@ -1316,6 +1343,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                     </button>
                   </div>
                 </form>
+                </ActionDialog>
               </div>
             )}
             {showBitcoinPurge && (
@@ -1341,7 +1369,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                     {bitcoinEnabled ? 'Stop & Clear Bitcoin Chain Data…' : 'Clear Bitcoin Chain Data…'}
                   </button>
                 </div>
-                <form id="svc-bitcoin-purge-form" class="hidden mt-3 space-y-3 max-w-md rounded-lg border border-red-900/50 bg-gray-950/60 p-3.5" novalidate>
+                <ActionDialog title="Delete downloaded Bitcoin data" triggerId="svc-bitcoin-purge-toggle">
+                <form id="svc-bitcoin-purge-form" class="space-y-3">
                   <p class="text-xs text-amber-300/90 leading-relaxed">
                     Stops Bitcoin and removes downloaded blocks, chainstate and indexes for all local Bitcoin networks.
                     Your Bitcoin and Mintlayer wallets and recovery seeds are kept. Re-enabling Bitcoin requires a full resync.
@@ -1370,6 +1399,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                     </button>
                   </div>
                 </form>
+                </ActionDialog>
               </div>
             )}
           </div>
@@ -1409,9 +1439,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 </div>
               ) : (
                 <span
-                  class={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-                    indexerEnabled ? 'border-emerald-800 bg-emerald-950/50 text-emerald-300' : 'border-gray-700 bg-gray-800 text-gray-400'
-                  }`}
+                  class="text-sm text-gray-300"
                 >
                   {indexerEnabled ? 'Enabled' : 'Disabled'}
                 </span>
@@ -1431,7 +1459,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 >
                   Enable Indexer…
                 </button>
-                <form id="svc-indexer-form" data-action="enable" class="hidden mt-3 space-y-3 max-w-md" novalidate>
+                <ActionDialog title="Start indexer" triggerId="svc-indexer-toggle">
+                <form id="svc-indexer-form" data-action="enable" class="space-y-3">
                   <p class="text-xs text-yellow-500/90">
                     The indexer builds its own copy of chain data and follows the network from then
                     on. The first build can take a while and uses disk space.
@@ -1460,6 +1489,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                     </button>
                   </div>
                 </form>
+                </ActionDialog>
               </div>
             )}
             {!isDesktop && indexerEnabled && advancedUi && (
@@ -1469,7 +1499,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                 >
                   Stop Indexer…
                 </button>
-                <form id="svc-indexer-form" data-action="disable" class="hidden mt-3 space-y-3 max-w-md" novalidate>
+                <ActionDialog title="Disable indexer" triggerId="svc-indexer-toggle">
+                <form id="svc-indexer-form" data-action="disable" class="space-y-3">
                   <p class="text-xs text-yellow-500/90">
                     The indexer stops and pages that rely on live lookups lose fresh data until it is
                     started again. Its database is kept on disk.
@@ -1498,6 +1529,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
                     </button>
                   </div>
                 </form>
+                </ActionDialog>
               </div>
             )}
           </div>
@@ -1644,16 +1676,12 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
         const btcModeBtn = document.getElementById('svc-bitcoin-mode-btn') as HTMLButtonElement | null;
         if (btcModeBtn) {
-          btcModeBtn.addEventListener('click', async () => {
+          const storageForm = document.getElementById('bitcoin-storage-form');
+          storageForm?.addEventListener('submit', async event => {
+            event.preventDefault();
+            if (btcModeBtn.disabled) return;
+            storageForm.closest('dialog')?.close();
             const targetPruned = btcModeBtn.dataset.targetPruned === 'true';
-            if (
-              targetPruned &&
-              !window.confirm(
-                'Switch local Bitcoin node to Pruned mode (~55 GB)? Old historical block files will be discarded on restart.',
-              )
-            ) {
-              return;
-            }
             btcModeBtn.disabled = true;
             setNote(
               'bitcoin',
@@ -1687,9 +1715,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           const form = document.getElementById(`svc-${svc}-form`) as HTMLFormElement | null;
           if (!toggle || !form) continue;
 
-          toggle.addEventListener('click', () => form.classList.toggle('hidden'));
           const cancel = form.querySelector<HTMLButtonElement>('button[type="button"]');
-          cancel?.addEventListener('click', () => form.classList.add('hidden'));
+          cancel?.addEventListener('click', () => form.closest('dialog')?.close());
 
           form.addEventListener('submit', async (ev) => {
             ev.preventDefault();
@@ -1701,7 +1728,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               return;
             }
             toggle.disabled = true;
-            form.classList.add('hidden');
+            form.closest('dialog')?.close();
             setNote(svc, 'Sending request…', 'info');
             const outcome = await postFeatureRequest(svc, action, totp);
             if (!outcome.ok) {
@@ -1719,8 +1746,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         const btcPurgeForm = document.getElementById('svc-bitcoin-purge-form') as HTMLFormElement | null;
         const btcPurgeCancel = document.getElementById('svc-bitcoin-purge-cancel') as HTMLButtonElement | null;
         if (btcPurgeToggle && btcPurgeForm) {
-          btcPurgeToggle.addEventListener('click', () => btcPurgeForm.classList.toggle('hidden'));
-          btcPurgeCancel?.addEventListener('click', () => btcPurgeForm.classList.add('hidden'));
+          btcPurgeCancel?.addEventListener('click', () => btcPurgeForm.closest('dialog')?.close());
           btcPurgeForm.addEventListener('submit', async (ev) => {
             ev.preventDefault();
             const totpInput = btcPurgeForm.querySelector<HTMLInputElement>('input[name="totp_code"]');
@@ -1730,7 +1756,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
               return;
             }
             btcPurgeToggle.disabled = true;
-            btcPurgeForm.classList.add('hidden');
+            btcPurgeForm.closest('dialog')?.close();
             setNote('bitcoin', 'Stopping Bitcoin (if running) and deleting downloaded Bitcoin chain data…', 'info');
             const outcome = await postFeatureRequest('bitcoin', 'purge', totp);
             if (!outcome.ok) {
@@ -1807,23 +1833,22 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
               if (!data.status || !data.status.node.reachable) {
                 const isDesktopRuntimeClient = document.body?.dataset?.runtime === 'desktop';
-                el.innerHTML = isDesktopRuntimeClient
-                  ? '<span class="text-red-400">● Node offline</span> - check the Local Bitcoin Node switch in Optional services above'
-                  : '<span class="text-red-400">● Node offline</span> - start it with <code class="font-mono text-xs">docker compose --profile bitcoin up -d</code>';
+                el.textContent = isDesktopRuntimeClient
+                  ? 'Bitcoin node offline. Check Optional services.'
+                  : 'Bitcoin node offline. Start it with docker compose --profile bitcoin up -d.';
                 return;
               }
 
               const node = data.status.node;
-              const dot = node.synced ? '<span class="text-mint-400">● Node synced</span>' : '<span class="text-yellow-400">● Node syncing…</span>';
               const blocks = node.synced
-                ? `at block #${node.blocks.toLocaleString()}`
-                : `#${node.blocks.toLocaleString()} / #${node.headers.toLocaleString()}`;
+                ? `In sync at block ${node.blocks.toLocaleString()}`
+                : `Syncing block ${node.blocks.toLocaleString()} of ${node.headers.toLocaleString()}`;
               const wallet = !data.status.walletExists
-                ? ' - wallet not created yet (open the Bitcoin page to create one)'
-                : data.status.walletLoaded ? '' : ' - wallet loading…';
-              el.innerHTML = `${dot} <span class="uppercase tracking-wider text-gray-500">${data.status.network}</span> ${blocks}${wallet}`;
+                ? ' Open Bitcoin to create a wallet.'
+                : data.status.walletLoaded ? '' : ' Loading wallet.';
+              el.textContent = `${data.status.network}: ${blocks}.${wallet}`;
             } catch {
-              el.innerHTML = '<span class="text-red-400">● Bitcoin service unreachable</span>';
+              el.textContent = 'Bitcoin service unavailable.';
             }
           }
 
@@ -1839,8 +1864,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       <p class="text-sm text-gray-500 mb-5">
         Receive wallet alerts via a Telegram bot. Create a bot with
         <a href="https://t.me/BotFather" target="_blank" rel="noopener" class="text-mint-400 hover:text-mint-300 transition-colors">@BotFather</a>,
-        message your bot privately, enter the bot token, then click
-        <strong class="text-gray-400">Detect chat ID</strong> below
+        message your bot privately, then choose <strong class="text-gray-400">Configure Telegram</strong>.
+        Enter the bot token and select <strong class="text-gray-400">Detect chat ID</strong>
         (or ask <a href="https://t.me/userinfobot" target="_blank" rel="noopener" class="text-mint-400 hover:text-mint-300 transition-colors">@userinfobot</a>).
       </p>
 
@@ -1855,6 +1880,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </div>
       )}
 
+      <ActionDialog title="Configure Telegram" openOnLoad={result.action !== 'none' && result.section === 'telegram_detect'}>
       <form id="telegram-channel" method="post" action="/management/settings#telegram" class="space-y-4 max-w-md">
         <input type="hidden" name="section" value="telegram" />
 
@@ -1929,6 +1955,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </div>
       )}
 
+      </ActionDialog>
       <!-- Notification preferences -->
       <form method="post" action="/management/settings#telegram" class="mt-6 pt-6 border-t border-gray-800 space-y-4 max-w-md" id="notif-form">
         <input type="hidden" name="section" value="telegram_notif" />
@@ -1992,20 +2019,23 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           Save Notification Preferences
         </button>
       </form>
-      <form method="post" action="/management/settings#telegram" class="mt-6 pt-6 border-t border-gray-800 space-y-3 max-w-md">
+      <h3 class="mt-6 pt-6 border-t border-gray-800 text-sm font-medium text-gray-300">Telegram Staking Commands</h3>
+      {result.action !== 'none' && result.section === 'telegram_controls' && (
+        <p role={result.action === 'error' ? 'alert' : 'status'} class="my-3 text-sm text-gray-300">{result.message}</p>
+      )}
+      <ActionDialog title={stakingControls ? 'Disable Staking Commands' : 'Enable Staking Commands'}>
+      <form method="post" action="/management/settings#telegram" class="space-y-3">
         <input type="hidden" name="section" value="telegram_controls" />
         <input type="hidden" name="enable" value={stakingControls ? '0' : '1'} />
-        <h3 class="text-sm font-medium text-gray-300">Telegram Staking Commands</h3>
         <p class="text-xs text-gray-400">The configured chat may request a staking change. Approve here within five minutes. Never send an authenticator code in Telegram.</p>
-        {result.action !== 'none' && result.section === 'telegram_controls' && (
-          <p role={result.action === 'error' ? 'alert' : 'status'} class={result.action === 'error' ? 'text-red-300 text-sm' : 'text-emerald-300 text-sm'}>{result.message}</p>
-        )}
         {!stakingControls && <AuthenticatorCode id="telegram-controls-code" />}
         <button type="submit" class="py-2 px-4 rounded-lg bg-gray-700 hover:bg-gray-600 text-white text-sm font-medium">
           {stakingControls ? 'Disable Staking Commands' : 'Enable Staking Commands'}
         </button>
       </form>
+      </ActionDialog>
       {stakingRequest && (
+        <ActionDialog title={`Review Telegram request: ${stakingRequest.enabled ? 'start' : 'stop'} staking`}>
         <form method="post" action="/management/settings#telegram" class="mt-4 space-y-3">
           <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
           <input type="hidden" name="section" value="telegram_approve" />
@@ -2014,6 +2044,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           <AuthenticatorCode id="telegram-approval-code" />
           <button type="submit" class="px-4 py-2 rounded-lg bg-mint-700 text-white">Approve {stakingRequest.enabled ? 'start' : 'stop'} staking</button>
         </form>
+        </ActionDialog>
       )}
     </section>
 
@@ -2038,6 +2069,8 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </div>
       )}
 
+      <p class="mb-3 text-sm text-gray-300">Current access: {mcpEnabled ? (mcpAllowSpend ? 'Fund-moving operations enabled' : mcpAllowActions ? 'Wallet actions enabled' : 'Read only') : 'Disabled'}</p>
+      <ActionDialog title="Edit MCP permissions">
       <form method="post" action="/management/settings#mcp" class="space-y-4 max-w-xl">
         <input type="hidden" name="section" value="mcp" />
 
@@ -2101,6 +2134,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
           Save MCP Settings
         </button>
       </form>
+      </ActionDialog>
 
       <details class="mt-6 pt-6 border-t border-gray-800">
         <summary class="text-sm text-gray-400 cursor-pointer hover:text-gray-300 transition-colors">

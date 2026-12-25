@@ -29,6 +29,14 @@ it('keeps expert metadata local until an authorized mint', () => {
   fireEvent.change(screen.getByLabelText('Upload token metadata'), { target: { files: [new File(['{}'], 'fixture.json')] } });
   expect(send).not.toHaveBeenCalled();
   expect(screen.getByText('fixture.json')).toBeInTheDocument();
+  const consent = screen.getByRole('checkbox', { name: /Publish the selected files/ });
+  fireEvent.click(consent);
+  expect(consent).toBeChecked();
+  fireEvent.change(screen.getByLabelText('Upload token metadata'), { target: { files: [new File(['{}'], 'other.json')] } });
+  expect(consent).not.toBeChecked();
+  fireEvent.submit(consent.closest('form')!);
+  expect(send).not.toHaveBeenCalled();
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
 });
 
 it.each([IssueNFTModal, IssueTokenModal])('keeps file controls focusable in both issuance modes', Modal => {
