@@ -75,15 +75,15 @@ export default function PostWalletServicesStep({
 
   function buildCtaLabel(): string {
     if (willEnableIndexer && willEnableBitcoin) {
-      return 'Activate Indexer & Bitcoin and Go to Dashboard →';
+      return 'Enable indexer and Bitcoin';
     }
     if (willEnableIndexer) {
-      return 'Activate Indexer and Go to Dashboard →';
+      return 'Enable indexer';
     }
     if (willEnableBitcoin) {
-      return 'Activate Bitcoin and Go to Dashboard →';
+      return 'Enable Bitcoin';
     }
-    return 'Continue to Dashboard →';
+    return 'Open dashboard';
   }
 
   function originBannerTitle(): string {
@@ -256,18 +256,13 @@ export default function PostWalletServicesStep({
   return (
     <div className="max-w-5xl space-y-6">
       {/* Wallet initialized confirmation banner */}
-      <div className="rounded-xl border border-mint-700/60 bg-mint-900/20 px-5 py-4">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-mint-600/30 text-mint-300 text-sm font-bold">
-            ✓
-          </span>
-          <h2 className="text-base font-semibold text-mint-300">{originBannerTitle()}</h2>
-        </div>
+      <div role="status" className="text-sm text-gray-300">
+        <p>{originBannerTitle()}</p>
         {walletPath && (
           <p className="mt-1.5 text-xs text-gray-400">
             Wallet file: <span className="font-mono text-gray-300 break-all">{walletPath}</span>
             {walletOrigin === 'create' && (seedStored ? (
-              <span> · You can view your seed phrase later in Management → Wallet → Show Seed Phrase.</span>
+              <span className="block">You can view your seed phrase later in Wallet settings.</span>
             ) : (
               <span className="block text-amber-300">This wallet cannot show your seed phrase again. Keep your written backup safe.</span>
             ))}
@@ -278,13 +273,8 @@ export default function PostWalletServicesStep({
 
       {/* Heading */}
       <div>
-        <h1 className="text-2xl font-bold text-gray-100">Choose Your Local Node Services</h1>
-        <p className="mt-1 text-sm text-gray-400">
-          The <strong className="text-gray-200">Local Blockchain Indexer is ON by default</strong> to power tokens,
-          NFTs, and DEX trading, while the <strong className="text-gray-200">Bitcoin Node &amp; Wallet is OFF by default</strong>{' '}
-          to save disk space (~55–700 GB). Review the pros and trade-offs below · you can toggle either service
-          anytime in <strong className="text-gray-300">Settings → Optional services</strong>.
-        </p>
+        <h1 className="text-2xl font-semibold text-gray-100">Choose local services</h1>
+        <p className="mt-1 text-sm text-gray-400">You can change these choices later in Settings.</p>
       </div>
 
       {!canControl && !indexerAlreadyEnabled && !bitcoinAlreadyEnabled && (
@@ -303,25 +293,16 @@ export default function PostWalletServicesStep({
           {/* ── BOX 1: LOCAL BLOCKCHAIN INDEXER ──────────────────────────────── */}
           <div
             data-testid="onboarding-box-indexer"
-            className={`rounded-xl border p-6 flex flex-col transition-colors ${
-              indexerOn
-                ? 'bg-gray-900 border-mint-600/60 shadow-lg shadow-mint-950/20'
-                : 'bg-gray-900/60 border-gray-800'
-            }`}
+            className="rounded-xl border border-gray-800 bg-gray-900 p-5"
           >
             <div className="flex items-start justify-between gap-4 mb-3">
               <div>
                 <div className="flex items-center gap-2">
                   <h2 className="text-base font-semibold text-gray-100">Local Blockchain Indexer</h2>
                   {indexerAlreadyEnabled && (
-                    <span className="rounded-full border border-emerald-800 bg-emerald-950/60 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                      Already active
-                    </span>
+                    <span className="text-sm text-mint-400">Active</span>
                   )}
                 </div>
-                <p className="text-xs text-gray-400 mt-1">
-                  Embedded PostgreSQL database + Mintlayer scanner running locally on this machine.
-                </p>
               </div>
 
               <div className="flex items-center gap-2.5 shrink-0">
@@ -350,96 +331,22 @@ export default function PostWalletServicesStep({
               </div>
             </div>
 
-            <div className="space-y-4 mt-2 flex-1">
-              <div className="rounded-lg bg-emerald-950/20 border border-emerald-900/40 p-3.5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-2">
-                  Pros (Why keep it ON)
-                </p>
-                <ul className="space-y-1.5 text-xs text-gray-300 leading-relaxed">
-                  <li className="flex gap-2">
-                    <span className="text-emerald-400 shrink-0">✓</span>
-                    <span>
-                      <strong className="text-gray-100">Unlocks full DeFi &amp; Asset pages:</strong> Enables{' '}
-                      <strong>Token Management</strong>, <strong>NFT gallery</strong>, and the{' '}
-                      <strong>DEX Trading &amp; Order Book</strong> views.
-                    </span>
-                  </li>
-                  <li className="flex gap-2">
-                    <span className="text-emerald-400 shrink-0">✓</span>
-                    <span>
-                      <strong className="text-gray-100">100% private local queries:</strong> Every token, pool, and
-                      address lookup stays on <code className="font-mono text-gray-200">127.0.0.1</code>—never leaked
-                      to public API servers.
-                    </span>
-                  </li>
-                  <li className="flex gap-2">
-                    <span className="text-emerald-400 shrink-0">✓</span>
-                    <span>
-                      <strong className="text-gray-100">Rich asset metadata:</strong> Resolves token tickers, decimals,
-                      icons, and Bridge swap history automatically.
-                    </span>
-                  </li>
-                </ul>
-              </div>
-
-              <div className="rounded-lg bg-amber-950/15 border border-amber-900/35 p-3.5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-amber-400 mb-2">
-                  Cons &amp; Trade-offs
-                </p>
-                <ul className="space-y-1.5 text-xs text-gray-400 leading-relaxed">
-                  <li className="flex gap-2">
-                    <span className="text-amber-400 shrink-0">•</span>
-                    <span>
-                      <strong className="text-gray-300">Extra CPU, RAM &amp; disk:</strong> Runs a local PostgreSQL
-                      instance and scanner (~200–500 MB RAM and several GB of disk space).
-                    </span>
-                  </li>
-                  <li className="flex gap-2">
-                    <span className="text-amber-400 shrink-0">•</span>
-                    <span>
-                      <strong className="text-gray-300">Initial scan time:</strong> Token and DEX tables populate
-                      progressively while the local scanner indexes Mintlayer blocks.
-                    </span>
-                  </li>
-                </ul>
-              </div>
-            </div>
-
-            <p className="mt-4 pt-3 border-t border-gray-800 text-xs text-gray-500">
-              {indexerOn ? (
-                <span className="text-mint-300">
-                  Selected: Token Management, NFTs, and DEX Trading will be enabled.
-                </span>
-              ) : (
-                <span>
-                  Turned OFF: Core ML wallet, send/receive, and staking still work with minimal resource usage.
-                </span>
-              )}
-            </p>
+            <p className="text-sm text-gray-300">The indexer scans Mintlayer blocks on this device for token, NFT and trading data. It uses additional disk space and memory. You can send, receive and stake ML without it.</p>
           </div>
 
           {/* ── BOX 2: LOCAL BITCOIN NODE & WALLET ───────────────────────────── */}
           <div
             data-testid="onboarding-box-bitcoin"
-            className={`rounded-xl border p-6 flex flex-col transition-colors ${
-              bitcoinOn
-                ? 'bg-gray-900 border-mint-600/60 shadow-lg shadow-mint-950/20'
-                : 'bg-gray-900/60 border-gray-800'
-            }`}
+            className="rounded-xl border border-gray-800 bg-gray-900 p-5"
           >
             <div className="flex items-start justify-between gap-4 mb-3">
               <div>
                 <div className="flex items-center gap-2">
                   <h2 className="text-base font-semibold text-gray-100">Bitcoin Node &amp; Wallet</h2>
                   {bitcoinAlreadyEnabled && (
-                    <span className="rounded-full border border-emerald-800 bg-emerald-950/60 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
-                      Already active
-                    </span>
+                    <span className="text-sm text-mint-400">Active</span>
                   )}
                 </div>
-                <p className="text-xs text-gray-400 mt-1">
-                  Local Bitcoin Core (<code className="font-mono">bitcoind</code>) + BIP84 BTC wallet alongside Mintlayer.
-                </p>
               </div>
 
               <div className="flex items-center gap-2.5 shrink-0">
@@ -469,58 +376,7 @@ export default function PostWalletServicesStep({
             </div>
 
             <div className="space-y-4 mt-2 flex-1">
-              <div className="rounded-lg bg-emerald-950/20 border border-emerald-900/40 p-3.5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-2">
-                  Pros (Why turn it ON)
-                </p>
-                <ul className="space-y-1.5 text-xs text-gray-300 leading-relaxed">
-                  <li className="flex gap-2">
-                    <span className="text-emerald-400 shrink-0">✓</span>
-                    <span>
-                      <strong className="text-gray-100">True Bitcoin sovereignty:</strong> Verifies blocks and
-                      broadcasts BTC transactions via your own Bitcoin Core node—no third-party servers tracking your
-                      addresses or balances.
-                    </span>
-                  </li>
-                  <li className="flex gap-2">
-                    <span className="text-emerald-400 shrink-0">✓</span>
-                    <span>
-                      <strong className="text-gray-100">One seed, both chains:</strong> Derive your BTC wallet from
-                      your Mintlayer seed phrase (or restore an independent BTC seed).
-                    </span>
-                  </li>
-                  <li className="flex gap-2">
-                    <span className="text-emerald-400 shrink-0">✓</span>
-                    <span>
-                      <strong className="text-gray-100">Unified ML + BTC management:</strong> Hold, receive, and send
-                      BTC right inside Mintlayer Nexus for cross-chain swaps.
-                    </span>
-                  </li>
-                </ul>
-              </div>
-
-              <div className="rounded-lg bg-amber-950/15 border border-amber-900/35 p-3.5">
-                <p className="text-xs font-semibold uppercase tracking-wider text-amber-400 mb-2">
-                  Cons &amp; Trade-offs
-                </p>
-                <ul className="space-y-1.5 text-xs text-gray-400 leading-relaxed">
-                  <li className="flex gap-2">
-                    <span className="text-amber-400 shrink-0">•</span>
-                    <span>
-                      <strong className="text-gray-300">Substantial disk &amp; bandwidth:</strong> Stores{' '}
-                      <strong>~55 GB</strong> in Pruned mode or <strong>~700 GB</strong> in Full Archival mode, and
-                      downloads the Bitcoin chain to verify it locally.
-                    </span>
-                  </li>
-                  <li className="flex gap-2">
-                    <span className="text-amber-400 shrink-0">•</span>
-                    <span>
-                      <strong className="text-gray-300">Hours-to-days first sync:</strong> Initial Bitcoin sync runs in
-                      the background and takes hours to days depending on SSD and connection speed.
-                    </span>
-                  </li>
-                </ul>
-              </div>
+              <p className="text-sm text-gray-300">Bitcoin Core downloads the Bitcoin blockchain to verify transactions locally. The first sync can take hours or days. Choose full storage to restore an existing wallet.</p>
 
               {/* Storage mode selector when turning Bitcoin ON */}
               {bitcoinOn && !bitcoinAlreadyEnabled && canControl && (
@@ -537,11 +393,7 @@ export default function PostWalletServicesStep({
                     />
                     <span className="text-xs text-gray-300 leading-relaxed">
                       <strong className="text-gray-100">Pruned node (~55 GB)</strong>
-                      {walletOrigin === 'create' && (
-                        <span className="ml-1.5 rounded bg-mint-900/50 px-1.5 py-0.5 text-[10px] text-mint-300 border border-mint-700/50">
-                          Recommended
-                        </span>
-                      )}
+
                       <span className="block text-gray-500">
                         Keeps recent blocks only. Ideal for fresh wallets; cannot rescan historical BTC from an old seed.
                       </span>
@@ -558,11 +410,7 @@ export default function PostWalletServicesStep({
                     />
                     <span className="text-xs text-gray-300 leading-relaxed">
                       <strong className="text-gray-100">Full archival node (~700 GB)</strong>
-                      {walletOrigin !== 'create' && (
-                        <span className="ml-1.5 rounded bg-mint-900/50 px-1.5 py-0.5 text-[10px] text-mint-300 border border-mint-700/50">
-                          Recommended for existing seeds
-                        </span>
-                      )}
+
                       <span className="block text-gray-500">
                         Keeps all blocks &amp; <code className="font-mono">txindex=1</code>. Required if your seed
                         received BTC in the past.
@@ -573,17 +421,7 @@ export default function PostWalletServicesStep({
               )}
             </div>
 
-            <p className="mt-4 pt-3 border-t border-gray-800 text-xs text-gray-500">
-              {bitcoinOn ? (
-                <span className="text-mint-300">
-                  Selected: Local Bitcoin Core ({bitcoinPruned ? 'Pruned ~55 GB' : 'Full ~700 GB'}) + BTC Wallet will start.
-                </span>
-              ) : (
-                <span>
-                  Default OFF: Saves ~55–700 GB of SSD space and bandwidth; turn ON anytime if you want a local Bitcoin node.
-                </span>
-              )}
-            </p>
+
           </div>
         </div>
 
@@ -625,7 +463,7 @@ export default function PostWalletServicesStep({
               onClick={() => navigate('/')}
               className="text-xs font-medium text-gray-200 underline hover:text-white shrink-0"
             >
-              Skip for now &amp; go to dashboard →
+              Skip setup and open dashboard
             </button>
           </div>
         )}
@@ -645,7 +483,7 @@ export default function PostWalletServicesStep({
                 onClick={() => navigate('/')}
                 className="text-xs font-medium text-mint-200 underline hover:text-white"
               >
-                Open dashboard now (startup continues in background) →
+                Open dashboard while services start
               </button>
             )}
           </div>
@@ -661,9 +499,6 @@ export default function PostWalletServicesStep({
           >
             {phase === 'applying' ? 'Activating services…' : buildCtaLabel()}
           </button>
-          <span className="text-xs text-gray-500">
-            Both Mintlayer and Bitcoin sync progress will be shown live on your Dashboard.
-          </span>
         </div>
       </form>
     </div>

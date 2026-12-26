@@ -1,5 +1,7 @@
 ---
 import ManagementLayout from '@/layouts/ManagementLayout.astro';
+import ActionDialog from '@/components/ActionDialog.astro';
+import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import { getInstalledPlugins } from '@/lib/plugins';
 import { getPref } from '@/lib/prefs-db';
 import { readFormWithinLimit } from '@/lib/api-utils';
@@ -94,35 +96,11 @@ const plugins = getInstalledPlugins().map((p) => ({
 <ManagementLayout title="Plugins" activeTab="plugins">
   <div class="space-y-8">
 
-    <div>
-      <h2 class="text-lg font-semibold text-gray-100 mb-1">Plugins</h2>
-      <p class="text-sm text-gray-400">
-        Install community plugins to extend the wallet UI.
-      </p>
-    </div>
+    <h1 class="text-2xl font-semibold text-gray-100">Plugins</h1>
 
     <!-- Security warning -->
-    <div class="rounded-xl border-2 border-red-600 bg-red-950/60 px-6 py-5">
-      <div class="flex items-start gap-4">
-        <span class="text-3xl leading-none select-none mt-0.5">⚠️</span>
-        <div class="space-y-2">
-          <p class="text-base font-bold text-red-400 uppercase tracking-wide">
-            Plugins can steal everything
-          </p>
-          <p class="text-sm text-red-300 leading-relaxed">
-            A plugin runs with <strong class="text-red-200">full, unrestricted server-side access</strong> to this wallet.
-            It can read your <strong class="text-red-200">seed phrase</strong>, drain your
-            <strong class="text-red-200">entire balance</strong>, exfiltrate your
-            <strong class="text-red-200">private keys</strong>, and send your funds anywhere -
-            with no confirmation, no warning, and no way to recover them.
-          </p>
-          <p class="text-sm text-red-300 leading-relaxed">
-            Installing a plugin means <strong class="text-red-200">trusting its developer with complete control
-            over your wallet</strong>, exactly as if you had given them your seed phrase directly.
-            Only install plugins you wrote yourself or whose source code you have fully read and understood.
-          </p>
-        </div>
-      </div>
+    <div class="rounded-xl border border-amber-800 bg-amber-950/30 p-4 text-sm text-amber-200">
+      <strong>Plugins have full access to your wallet.</strong> They can read your seed phrase and private keys and transfer all your funds without confirmation. Only install plugins whose code you have reviewed and trust.
     </div>
 
     {result.action !== 'none' && (
@@ -139,27 +117,11 @@ const plugins = getInstalledPlugins().map((p) => ({
     )}
 
     <!-- Install form -->
-    <div class="rounded-xl border border-gray-800 bg-gray-900/40 p-6">
-      <h3 class="text-sm font-semibold text-gray-200 mb-4">Install plugin</h3>
-      <form method="post" enctype="multipart/form-data" class="flex items-end gap-3">
+    <div>
+      <ActionDialog title="Install plugin" description="Only install plugin archives from sources you trust.">
+      <form method="post" enctype="multipart/form-data" class="flex flex-col gap-4">
         <input type="hidden" name="action" value="install" />
         <div>
-          <label class="block text-xs text-gray-400 mb-1.5" for="install-totp">
-            2FA code
-          </label>
-          <input
-            id="install-totp"
-            type="text"
-            name="totp_code"
-            inputmode="numeric"
-            autocomplete="one-time-code"
-            pattern="[0-9]*"
-            required
-            placeholder="123456"
-            class="w-28 rounded bg-gray-800 border border-gray-700 text-gray-100 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-mint-600"
-          />
-        </div>
-        <div class="flex-1">
           <label class="block text-xs text-gray-400 mb-1.5" for="plugin-file">
             Plugin archive (.tgz)
           </label>
@@ -172,6 +134,7 @@ const plugins = getInstalledPlugins().map((p) => ({
             class="block w-full text-sm text-gray-300 file:mr-3 file:py-1.5 file:px-3 file:rounded file:border-0 file:bg-gray-700 file:text-gray-200 file:text-sm file:cursor-pointer hover:file:bg-gray-600"
           />
         </div>
+        <AuthenticatorCode id="install-totp" />
         <button
           type="submit"
           class="px-4 py-2 rounded bg-mint-600 hover:bg-mint-500 text-white text-sm font-medium transition-colors shrink-0"
@@ -179,6 +142,7 @@ const plugins = getInstalledPlugins().map((p) => ({
           Install
         </button>
       </form>
+      </ActionDialog>
     </div>
 
     <!-- Installed plugins list -->
@@ -202,28 +166,13 @@ const plugins = getInstalledPlugins().map((p) => ({
               <p class="text-xs text-gray-500 mt-0.5">ID: {plugin.id}</p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <form method="post">
+              <ActionDialog title={`${plugin.enabled ? 'Disable' : 'Enable'} ${plugin.name}`} label={plugin.enabled ? 'Disable' : 'Enable'}
+                description={plugin.enabled ? 'The plugin will stay installed.' : 'Only enable this plugin if you trust its source.'}>
+              <form method="post" class="space-y-4">
                 <input type="hidden" name="action" value="toggle" />
                 <input type="hidden" name="plugin_id" value={plugin.id} />
                 <input type="hidden" name="enabled" value={plugin.enabled ? 'false' : 'true'} />
-                {!plugin.enabled && (
-                  <div class="flex flex-col items-end">
-                    <input
-                      type="text"
-                      name="totp_code"
-                      aria-label="2FA code (required to enable)"
-                      inputmode="numeric"
-                      autocomplete="one-time-code"
-                      pattern="[0-9]{6}"
-                      maxlength="6"
-                      required
-                      placeholder="2FA"
-                      title="Enabling dormant plugin code needs a fresh 2FA code"
-                      class="w-20 rounded bg-gray-800 border border-gray-700 text-gray-100 px-2 py-1.5 text-sm tracking-[0.2em] focus:outline-none focus:ring-2 focus:ring-mint-600"
-                    />
-                    <span class="text-[10px] text-gray-500 mt-1">Enabling needs a fresh 2FA code</span>
-                  </div>
-                )}
+                {!plugin.enabled && <AuthenticatorCode id={`enable-${plugin.id}`} />}
                 <button
                   type="submit"
                   class:list={[
@@ -236,15 +185,16 @@ const plugins = getInstalledPlugins().map((p) => ({
                   {plugin.enabled ? 'Disable' : 'Enable'}
                 </button>
               </form>
-              <button
-                type="button"
-                data-plugin-id={plugin.id}
-                data-plugin-name={plugin.name}
-                onclick="openUninstallModal(this.dataset.pluginId, this.dataset.pluginName)"
-                class="px-3 py-1.5 rounded text-sm font-medium bg-red-900/40 hover:bg-red-900/70 text-red-400 border border-red-900 transition-colors"
-              >
-                Uninstall
-              </button>
+              </ActionDialog>
+              <ActionDialog title={`Uninstall ${plugin.name}`} label="Uninstall" destructive
+                description={`This permanently removes ${plugin.id} and all its files. You cannot undo this action.`}>
+                <form method="post" class="space-y-4">
+                  <input type="hidden" name="action" value="uninstall" />
+                  <input type="hidden" name="plugin_id" value={plugin.id} />
+                  <AuthenticatorCode id={`uninstall-${plugin.id}`} />
+                  <button type="submit" class="px-4 rounded-lg bg-red-700 hover:bg-red-600 text-white text-sm font-medium">Uninstall</button>
+                </form>
+              </ActionDialog>
             </div>
           </div>
         ))}
@@ -253,88 +203,5 @@ const plugins = getInstalledPlugins().map((p) => ({
 
   </div>
 
-  <!-- Uninstall confirmation modal -->
-  <div
-    id="uninstall-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="uninstall-modal-title"
-    class="hidden fixed inset-0 z-50 flex items-center justify-center"
-  >
-    <div class="absolute inset-0 bg-black/60" onclick="closeUninstallModal()"></div>
-    <div class="relative bg-gray-900 border border-gray-700 rounded-xl shadow-2xl w-full max-w-sm mx-4 p-6 space-y-4">
-      <h3 id="uninstall-modal-title" class="text-base font-semibold text-gray-100">Uninstall plugin?</h3>
-      <p class="text-sm text-gray-400">
-        This will permanently remove <strong id="uninstall-plugin-name" class="text-gray-200"></strong> and delete all its files. This action cannot be undone.
-      </p>
-      <div>
-        <label class="block text-xs text-gray-400 mb-1.5" for="uninstall-totp">2FA code</label>
-        <input
-          id="uninstall-totp"
-          type="text"
-          name="totp_code"
-          form="uninstall-form"
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          pattern="[0-9]*"
-          required
-          placeholder="123456"
-          class="w-full rounded bg-gray-800 border border-gray-700 text-gray-100 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-mint-600"
-        />
-      </div>
-      <div class="flex justify-end gap-3 pt-1">
-        <button
-          type="button"
-          onclick="closeUninstallModal()"
-          class="px-4 py-2 rounded text-sm font-medium bg-gray-700 hover:bg-gray-600 text-gray-200 transition-colors"
-        >
-          Cancel
-        </button>
-        <form id="uninstall-form" method="post">
-          <input type="hidden" name="action" value="uninstall" />
-          <input type="hidden" id="uninstall-plugin-id" name="plugin_id" value="" />
-          <button
-            type="submit"
-            class="px-4 py-2 rounded text-sm font-medium bg-red-700 hover:bg-red-600 text-white transition-colors"
-          >
-            Uninstall
-          </button>
-        </form>
-      </div>
-    </div>
-  </div>
-
-  <script is:inline>
-    let lastFocusedBeforeModal = null;
-    function openUninstallModal(id, name) {
-      lastFocusedBeforeModal = document.activeElement;
-      document.getElementById('uninstall-plugin-id').value = id;
-      document.getElementById('uninstall-plugin-name').textContent = name;
-      document.getElementById('uninstall-modal').classList.remove('hidden');
-      const totp = document.getElementById('uninstall-totp');
-      if (totp) totp.focus();
-    }
-    function closeUninstallModal() {
-      document.getElementById('uninstall-modal').classList.add('hidden');
-      if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === 'function') {
-        lastFocusedBeforeModal.focus();
-        lastFocusedBeforeModal = null;
-      }
-    }
-    document.addEventListener('keydown', function(e) {
-      if (e.key === 'Escape') { e.preventDefault(); closeUninstallModal(); }
-    });
-    // One submission per form: the POST re-renders the page, but a slow
-    // upload (install) or double-click would otherwise fire two requests
-    // and burn two 2FA codes.
-    document.querySelectorAll('form[method="post"]').forEach(function (f) {
-      f.addEventListener('submit', function (e) {
-        if (f.dataset.submitted === 'true') { e.preventDefault(); return; }
-        f.dataset.submitted = 'true';
-        var btn = f.querySelector('button[type="submit"]');
-        if (btn) btn.disabled = true;
-      });
-    });
-  </script>
 
 </ManagementLayout>

@@ -4,6 +4,7 @@ import { showAddresses, newAddress, isWalletNotOpenError, WalletRpcError, type A
 import { consolidateWallet } from '@/lib/consolidate-wallet';
 import { readFormWithinLimit, LOGIN_BODY_LIMIT } from '@/lib/api-utils';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
+import ActionDialog from '@/components/ActionDialog.astro';
 
 let addresses: AddressEntry[] = [];
 let error: string | null = null;
@@ -49,7 +50,7 @@ try {
     <h1 class="text-2xl font-bold text-gray-100">Addresses</h1>
 
     <div class="flex items-center gap-2">
-      <!-- Consolidate button -->
+      <ActionDialog title="Consolidate" description="Combine funded addresses into one new wallet address. Network fees apply.">
       <form method="POST" class="space-y-2">
         <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
         <input type="hidden" name="action" value="consolidate" />
@@ -62,6 +63,7 @@ try {
           Consolidate
         </button>
       </form>
+      </ActionDialog>
       <!-- Generate new address button -->
       <form method="POST">
         <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
@@ -70,7 +72,7 @@ try {
           type="submit"
           class="rounded-lg bg-mint-700 hover:bg-mint-600 px-4 py-2 text-sm text-white font-medium transition-colors"
         >
-          + New Address
+          Generate address
         </button>
       </form>
     </div>
@@ -154,12 +156,7 @@ try {
                 </button>
               </td>
               <td class="px-4 py-3 text-right">
-                <span class:list={[
-                  'inline-block rounded-full px-2 py-0.5 text-xs font-medium',
-                  addr.used
-                    ? 'bg-gray-700 text-gray-400'
-                    : 'bg-mint-900/50 text-mint-400',
-                ]}>
+                <span class="text-sm text-gray-300">
                   {addr.used ? 'Used' : 'Unused'}
                 </span>
                 {addr.purpose === 'Change' && (

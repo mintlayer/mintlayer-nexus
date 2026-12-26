@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActionModal } from './ui/ActionModal';
+import { TotpField } from './ui/TotpField';
+import { SyncRow, bitcoinService } from './ChainSyncProgress';
 import { walletHeaders } from '@/lib/wallet-client';
 import { QRCodeSVG } from 'qrcode.react';
 import { normalizeSeedInput } from '@/lib/validation';
@@ -91,6 +94,8 @@ export default function BitcoinWallet({
   const [setupTotp, setSetupTotp] = useState('');
   const [createTotp, setCreateTotp] = useState('');
   const [restoreOpen, setRestoreOpen] = useState(false);
+  const [setupAction, setSetupAction] = useState<'link' | 'create' | null>(null);
+  const [review, setReview] = useState<{ address: string; amount: string; rate: number | null; network: string } | null>(null);
   const [restoreSeed, setRestoreSeed] = useState('');
   // Destructive-action gate: the submit stays disabled until the user types
   // the confirmation phrase - the wallet is then created from the typed seed.
@@ -186,6 +191,7 @@ export default function BitcoinWallet({
         method: 'POST',
         body: JSON.stringify({ seed: seed ?? null, totp_code: code }),
       });
+      setSetupAction(null);
       setRestoreOpen(false);
       setRestoreSeed('');
       setSetupTotp('');
@@ -201,6 +207,7 @@ export default function BitcoinWallet({
       const status = (err as { status?: number }).status;
       // A prior wallet can exist independently of the submitted seed.
       if (status === 409 && /already exists/i.test((err as Error).message)) {
+        setSetupAction(null);
         setRestoreOpen(false);
         setRestoreSeed('');
         setRestoreConfirm('');
@@ -219,6 +226,7 @@ export default function BitcoinWallet({
    *  mnemonic is read server-side (wallet-rpc → sidecar) and never sent
    *  to the browser; this call only carries the password + 2FA code. */
   async function linkSeed() {
+    if (busy || switchingNodeMode || !linkPassword || linkTotp.length !== 6) return;
     setBusy(true);
     setLinkError(null);
     try {
@@ -230,6 +238,7 @@ export default function BitcoinWallet({
           ...(linkScanFromNow ? { scan_from_now: true } : {}),
         }),
       });
+      setSetupAction(null);
       setLinkPassword('');
       setLinkTotp('');
       showNotice(
@@ -243,6 +252,7 @@ export default function BitcoinWallet({
       const status = (err as { status?: number }).status;
       // An existing wallet could have an entirely independent recovery phrase.
       if (status === 409 && /already exists/i.test((err as Error).message)) {
+        setSetupAction(null);
         setLinkError(null);
         setLinkPassword('');
         showNotice('A Bitcoin wallet already exists. Nexus cannot confirm it is linked to this Mintlayer seed. Keep its separate recovery phrase.', true);
@@ -336,8 +346,7 @@ export default function BitcoinWallet({
         setRestoreOpen(false);
         setSetupError(null);
         setRestoreConfirm('');
-        // Shared with the create flow below - clear so a burned code from the
-        // modal never lingers in the inline create form.
+        setRestoreSeed('');
         setSetupTotp('');
       }
       // Light focus trap: keep Tab cycling inside the dialog.
@@ -384,23 +393,15 @@ export default function BitcoinWallet({
 
   // ── Send ────────────────────────────────────────────────────────────────────
 
-  async function submitSend(e: React.FormEvent) {
+  async function reviewSend(e: React.FormEvent) {
     e.preventDefault();
-    if (busy || checkHistory) return;
+    if (busy || checkHistory || review || !overview?.status || offline || overview.status.syncing) return;
     setSendError(null);
     setSentTxid(null);
     if (!sendAmount.trim() || !sendTo.trim()) {
       setSendError('Address and amount are required.');
       return;
     }
-    if (!/^\d{6}$/.test(sendTotp.trim())) {
-      setSendError('Enter your 6-digit 2FA code to confirm the send.');
-      return;
-    }
-    // One fresh estimate right before signing - the mount-time fetch may
-    // predate a node that only became reachable.
-    let rate = feeSatVb;
-    if (typeof rate !== 'number') rate = await fetchFeeEstimate();
 
     // Typo recovery: checksum failure with a within-2-chars fix offers a
     // suggestion instead of sending. Never auto-replaces the input.
@@ -414,21 +415,32 @@ export default function BitcoinWallet({
       }
     }
 
-    if (
-      !window.confirm(
-        `Send ${sendAmount.trim()} BTC to\n${sendTo.trim()}?\n\nThis cannot be undone.`,
-      )
-    ) {
+    setBusy(true);
+    try {
+      const rate = feeSatVb ?? await fetchFeeEstimate();
+      setSendTotp('');
+      setReview({ address: sendTo.trim(), amount: sendAmount.trim(), rate, network: overview.status.network });
+    } finally { setBusy(false); }
+  }
+
+  async function submitSend(e: React.FormEvent) {
+    e.preventDefault();
+    if (!review || busy || checkHistory || sendTotp.length !== 6) return;
+    const { address, amount, rate, network } = review;
+    setReview(null);
+    setSendTotp('');
+    if (offline || !overview?.status || overview.status.syncing || network !== overview.status.network ||
+        address !== sendTo.trim() || amount !== sendAmount.trim()) {
+      setSendError('The payment or wallet status changed. Review the payment again.');
       return;
     }
-
     setBusy(true);
     try {
       const res = await api<{ txid: string }>('/api/bitcoin/send', {
         method: 'POST',
         body: JSON.stringify({
-          address: sendTo.trim(),
-          amount_btc: sendAmount.trim(),
+          address,
+          amount_btc: amount,
           totp_code: sendTotp.trim(),
           // The fetched estimate is the real fee rate (fallback: the BDK
           // default of 1 sat/vB, which can sit unconfirmed for days - the
@@ -476,9 +488,8 @@ export default function BitcoinWallet({
           <p className="text-sm text-gray-400 mb-4">
             Make sure the Local Bitcoin Node &amp; Wallet switch is turned ON in{' '}
             <a href="/management/settings#optional-services" className="text-mint-400 underline hover:text-mint-300">
-              Settings → Optional services
-            </a>
-            .
+              Settings under Optional services
+            </a>.
           </p>
         ) : (
           <>
@@ -497,8 +508,7 @@ export default function BitcoinWallet({
   if (!overview) {
     return (
       <div className={card}>
-        <div className="h-4 w-40 rounded bg-gray-800 animate-pulse mb-3" />
-        <div className="h-24 rounded bg-gray-800/60 animate-pulse" />
+        <p role="status" className="loading-state">Loading Bitcoin wallet</p>
       </div>
     );
   }
@@ -513,35 +523,27 @@ export default function BitcoinWallet({
     <div className="space-y-6">
       {/* Hot wallet warning */}
       <div className="rounded-lg border border-amber-800 bg-amber-900/20 px-4 py-3 text-amber-300 text-xs">
-        BTC funds are held by a <span className="font-semibold">hot wallet</span> on this machine.
-        Keep only spending amounts here and back up your seed phrase.
+        This is a hot wallet. Keep only spending money here and back up your recovery phrase.
       </div>
 
       {/* Node status strip */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-gray-400">
-        <span className="inline-flex items-center gap-1.5">
-          <span className={`w-2 h-2 rounded-full ${offline ? 'bg-red-500' : node?.synced ? 'bg-mint-400' : 'bg-yellow-400 animate-pulse'}`} />
-          {offline
-            ? 'Node offline'
-            : node!.synced
-              ? `Node synced (#${node!.blocks.toLocaleString()})`
-              : `Syncing… #${node!.blocks.toLocaleString()} / #${node!.headers.toLocaleString()}`}
-        </span>
-        {overview.status && (
-          <span className="uppercase tracking-wider text-gray-500">{overview.status.network}</span>
-        )}
+      <div className="rounded-xl border border-gray-800 bg-gray-900 px-5">
+        <SyncRow service={bitcoinService({ mintlayer: null, bitcoin: node?.reachable
+          ? { height: node.blocks, headers: node.headers, syncing: node.initialBlockDownload || !node.synced } : null }, 'Bitcoin node')} />
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-800 py-2 text-sm text-gray-300">
+        {overview.status && <span>{overview.status.network}</span>}
         {overview.status?.syncing && (
           <span
             title="The wallet is scanning the chain - balances and history update as it progresses."
-            className="rounded border border-mint-700 px-1.5 py-0.5 text-[10px] text-mint-300"
+            className="text-gray-300"
           >
-            scanning
+            Scanning wallet
           </span>
         )}
         {overview.status?.lastSyncError && (
           <span
             title={overview.status.lastSyncError}
-            className="max-w-[26rem] truncate rounded border border-amber-700 px-1.5 py-0.5 text-[10px] text-amber-300"
+            className="break-words text-amber-300"
           >
             sync problem: {overview.status.lastSyncError}
           </span>
@@ -549,9 +551,9 @@ export default function BitcoinWallet({
         {node?.reachable && node.pruned && (
           <span
             title={`Pruned node: keeps blocks from #${(node.pruneHeight ?? 0).toLocaleString()} onward. Creating a wallet works normally, but restoring an old seed needs a full node.`}
-            className="rounded border border-gray-700 px-1.5 py-0.5 text-[10px] text-gray-400"
+            className="text-gray-400"
           >
-            pruned node
+            Pruned node
           </span>
         )}
         <button onClick={refresh} disabled={busy} className="ml-auto text-mint-400 hover:text-mint-300 disabled:opacity-50">
@@ -562,6 +564,7 @@ export default function BitcoinWallet({
             Sync wallet
           </button>
         )}
+        </div>
       </div>
 
       {offline && (
@@ -571,7 +574,7 @@ export default function BitcoinWallet({
             <p className="text-sm text-gray-400">
               Turn ON the Local Bitcoin Node &amp; Wallet in{' '}
               <a href="/management/settings#optional-services" className="text-mint-400 underline hover:text-mint-300">
-                Settings → Optional services
+                Settings under Optional services
               </a>{' '}
               or wait a few seconds while <code className="font-mono text-xs text-gray-300">bitcoind</code> initializes.
             </p>
@@ -607,9 +610,7 @@ export default function BitcoinWallet({
         <div className={card}>
           <h2 className="text-base font-semibold text-gray-100 mb-2">Use my Mintlayer seed</h2>
           <p className="text-sm text-gray-400 mb-4">
-            Recommended: derive the BTC wallet from the <span className="text-gray-200 font-medium">same seed phrase as your Mintlayer wallet</span> -
-            one seed, both chains (Bitcoin keys derive via BIP84 from the same words).
-            Your password and 2FA code are verified on the server; the words themselves never leave it.
+            Use your Mintlayer recovery phrase for Bitcoin. The phrase stays on this machine.
           </p>
           {node?.pruned && (
             <div className="mb-4 rounded-lg border border-amber-700/60 bg-amber-950/30 p-3.5 text-xs text-amber-200 space-y-2.5">
@@ -658,6 +659,11 @@ export default function BitcoinWallet({
               )}
             </div>
           )}
+          <button type="button" aria-haspopup="dialog" className={primaryBtn} disabled={busy || switchingNodeMode}
+            onClick={() => { setLinkError(null); setSetupAction('link'); }}>Link Mintlayer seed</button>
+          {setupAction === 'link' && (
+          <ActionModal title="Link Mintlayer seed" busy={busy} onClose={() => { setLinkPassword(''); setLinkTotp(''); setLinkError(null); setSetupAction(null); }}>
+          <p>{linkScanFromNow ? 'Only transactions from today onward will be tracked.' : 'Scan the full chain for transactions received by this seed.'}</p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -694,6 +700,7 @@ export default function BitcoinWallet({
               {busy ? 'Linking…' : 'Link BTC wallet to my Mintlayer seed'}
             </button>
           </form>
+          </ActionModal>)}
           <p className="mt-3 text-xs text-gray-500">
             {node?.pruned && linkScanFromNow
               ? 'Pruned mode: the BTC wallet will track transactions from today onward.'
@@ -703,7 +710,7 @@ export default function BitcoinWallet({
 
         {advancedUi && (
         <div className={card}>
-          <h2 className="text-base font-semibold text-gray-100 mb-2">Or restore from a different seed</h2>
+          <h2 className="text-base font-semibold text-gray-100 mb-2">Independent Bitcoin wallet</h2>
           <p className="text-sm text-gray-400 mb-4">
             Use a <span className="text-gray-200 font-medium">different seed phrase</span> for the BTC wallet (12, 15, 18, 21 or 24 words).
             The words are then stored by the BTC sidecar on this machine.
@@ -711,11 +718,11 @@ export default function BitcoinWallet({
           <button onClick={() => { setCreateTotp(''); setRestoreOpen(true); setSetupError(null); setRestoreConfirm(''); }} disabled={busy || switchingNodeMode} className={`${primaryBtn} mb-4`}>
             Restore from seed
           </button>
-          <div className="rounded-lg border border-yellow-700/50 bg-yellow-900/10 px-3 py-2.5">
-            <p className="text-xs text-yellow-400 mb-2">
-              Or create an independent BTC wallet - this generates a <span className="font-semibold">separate seed phrase,
-              not linked to your Mintlayer wallet</span>. Only pick this if you want the two wallets unrelated.
-            </p>
+          <button type="button" aria-haspopup="dialog" className="ml-2 min-h-11 px-3 text-sm text-mint-400" disabled={busy || switchingNodeMode}
+            onClick={() => { setSetupError(null); setSetupAction('create'); }}>Create independent wallet</button>
+          {setupAction === 'create' && (
+          <ActionModal title="Create independent wallet" busy={busy} onClose={() => { setCreateTotp(''); setSetupError(null); setSetupAction(null); }}>
+            <p>This wallet has its own recovery phrase. Your Mintlayer phrase cannot restore it.</p>
             <label htmlFor="btc-create-totp" className="block text-xs text-gray-400 mb-1">2FA code for new wallet</label>
             <input id="btc-create-totp" value={createTotp} inputMode="numeric" autoComplete="one-time-code"
               onChange={e => setCreateTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
@@ -724,8 +731,8 @@ export default function BitcoinWallet({
               className="rounded-lg border border-gray-700 px-4 py-2 text-sm text-gray-300 hover:bg-gray-800 transition-colors disabled:opacity-50">
               Create new wallet
             </button>
-          </div>
-          {setupError && <p role="alert" className="mt-2 text-sm text-red-400">{setupError}</p>}
+            {setupError && <p role="alert" className="text-sm text-red-400">{setupError}</p>}
+          </ActionModal>)}
         </div>
         )}
         </div>
@@ -762,6 +769,7 @@ export default function BitcoinWallet({
           onClick={(e) => {
             if (e.target === e.currentTarget && !busy) {
               setRestoreOpen(false);
+              setRestoreSeed('');
               setSetupError(null);
               setSetupTotp('');
               setRestoreConfirm('');
@@ -841,7 +849,7 @@ export default function BitcoinWallet({
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setRestoreOpen(false); setSetupTotp(''); setSetupError(null); setRestoreConfirm(''); }}
+                  onClick={() => { setRestoreOpen(false); setRestoreSeed(''); setSetupTotp(''); setSetupError(null); setRestoreConfirm(''); }}
                   disabled={busy}
                   className="rounded-lg border border-gray-700 px-4 py-2 text-sm text-gray-300 hover:bg-gray-800 transition-colors disabled:opacity-50"
                 >
@@ -861,14 +869,14 @@ export default function BitcoinWallet({
               rewards, which wallet users never receive. */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className={card}>
-              <p className="text-xs text-gray-500 uppercase tracking-wider mb-1">Confirmed</p>
+              <p className="text-sm text-gray-300 mb-1">Confirmed balance</p>
               <p className="text-2xl font-semibold text-gray-100">
                 {balance ? satsToBtc(balance.confirmed) : '-'} <span className="text-sm font-normal text-gray-500">BTC</span>
               </p>
             </div>
             <div className={card}>
-              <p className="text-xs text-gray-500 uppercase tracking-wider mb-1">Pending</p>
-              <p className="text-2xl font-semibold text-yellow-400">
+              <p className="text-sm text-gray-300 mb-1">Pending balance</p>
+              <p className="text-2xl font-semibold text-gray-100">
                 {balance ? satsToBtc(BigInt(balance.trustedPending) + BigInt(balance.untrustedPending)) : '-'} <span className="text-sm font-normal text-gray-500">BTC</span>
               </p>
             </div>
@@ -896,7 +904,7 @@ export default function BitcoinWallet({
                       rel="noopener noreferrer"
                       className="text-xs text-gray-500 hover:text-mint-400 transition-colors"
                     >
-                      View in explorer ↗
+                      View in explorer
                     </a>
                   )}
                 </div>
@@ -911,7 +919,7 @@ export default function BitcoinWallet({
                   {!overview.status?.loadError && (
                     <p>
                       {isDesktop
-                        ? 'Try Sync, and if it persists toggle the Local Bitcoin service off and back on in Settings → Optional services.'
+                        ? 'Try Sync wallet. If the problem persists, restart Bitcoin under Optional services in Settings.'
                         : 'Try Sync, and if it persists restart the bitcoin wallet service (docker compose --profile bitcoin up -d).'}
                     </p>
                   )}
@@ -923,13 +931,13 @@ export default function BitcoinWallet({
               <h2 className="text-base font-semibold text-gray-100 mb-4">Send</h2>
               {sentTxid && (
                 <div role="status" className="mb-4 px-3 py-2 rounded-lg border border-emerald-800 bg-emerald-950/50 text-emerald-300 text-sm">
-                  Sent! Transaction <code className="font-mono text-xs break-all">{sentTxid}</code>{' '}
+                  Transaction submitted: <code className="font-mono text-xs break-all">{sentTxid}</code>{' '}
                   <CopyButton value={sentTxid} title="Copy transaction id" />
                   {explorer && (
                     <>
                       {' '}
                       <a href={`${explorer}/tx/${sentTxid}`} target="_blank" rel="noopener noreferrer" className="underline hover:text-emerald-200">
-                        View ↗
+                        View transaction
                       </a>
                     </>
                   )}
@@ -943,7 +951,7 @@ export default function BitcoinWallet({
                   <input type="checkbox" onChange={() => setCheckHistory(false)} /> I checked Bitcoin history and verified this payment was not sent.
                 </label>
               )}
-              <form onSubmit={submitSend} className="space-y-3">
+              <form onSubmit={reviewSend} className="space-y-3">
                 <div>
                   <label htmlFor="btc-send-to" className="block text-xs text-gray-400 mb-1">To address</label>
                   <input
@@ -987,19 +995,6 @@ export default function BitcoinWallet({
                     </p>
                   )}
                 </div>
-                <div>
-                  <label htmlFor="btc-send-totp" className="block text-xs text-gray-400 mb-1">2FA code</label>
-                  <input
-                    id="btc-send-totp"
-                    value={sendTotp}
-                    onChange={e => setSendTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="123456"
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    className={totpInput}
-                    required
-                  />
-                </div>
                 <button
                   type="submit"
                   disabled={busy || checkHistory || overview.status?.syncing || offline}
@@ -1012,9 +1007,18 @@ export default function BitcoinWallet({
                   }
                   className={`${primaryBtn} w-full disabled:opacity-40 disabled:cursor-not-allowed`}
                 >
-                  {overview.status?.syncing ? 'Scanning - sending paused' : busy ? 'Signing…' : 'Review & send'}
+                  {overview.status?.syncing ? 'Waiting for wallet sync' : busy ? 'Processing payment' : 'Review payment'}
                 </button>
               </form>
+              {review && <ActionModal title="Review Bitcoin payment" onClose={() => { setReview(null); setSendTotp(''); }}>
+                <p className="break-all">Send <strong>{review.amount} BTC</strong> on {review.network} to <code>{review.address}</code></p>
+                <p>{review.rate === null ? 'Fee estimate unavailable. The default of 1 sat/vB may confirm slowly.' : `Fee rate: ${review.rate} sat/vB`}</p>
+                <p className="text-amber-300">You cannot reverse this payment.</p>
+                <form onSubmit={submitSend} className="space-y-4">
+                  <TotpField value={sendTotp} onChange={setSendTotp} />
+                  <button type="submit" className={`${primaryBtn} w-full`} disabled={busy || offline || checkHistory || overview.status.syncing || sendTotp.length !== 6}>Send {review.amount} BTC</button>
+                </form>
+              </ActionModal>}
             </div>
           </div>
 
@@ -1035,7 +1039,7 @@ export default function BitcoinWallet({
                   const received = BigInt(tx.received) > BigInt(tx.sent);
                   const amount = BigInt(tx.received) - BigInt(tx.sent);
                   return (
-                    <div key={tx.txid} className="flex items-center justify-between py-2.5 gap-3">
+                    <div key={tx.txid} className="relative flex items-center justify-between py-2.5 gap-3 focus-within:bg-gray-800/50">
                       <div className="min-w-0">
                         <p className="text-sm text-gray-200">
                           {received ? '+' : ''} {satsToBtc(amount.toString())} BTC
@@ -1045,10 +1049,10 @@ export default function BitcoinWallet({
                             href={`${explorer}/tx/${tx.txid}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-xs text-gray-500 font-mono truncate hover:text-mint-400 transition-colors"
+                            className="block text-xs text-gray-400 font-mono truncate hover:text-mint-400 transition-colors after:absolute after:inset-0 after:content-['']"
                             title={explorerHost ? `View on ${explorerHost}` : 'View in explorer'}
                           >
-                            {tx.txid} ↗
+                            {tx.txid}
                           </a>
                         ) : (
                           <p className="text-xs text-gray-500 font-mono truncate">{tx.txid}</p>

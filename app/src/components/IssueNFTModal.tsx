@@ -6,6 +6,8 @@ import { rpc } from '@/lib/client-rpc';
 import { tokenManage } from '@/lib/token-manage-client';
 import { toHexField } from '@/lib/token-utils';
 import { TotpField } from '@/components/ui/TotpField';
+import { ActionIcon } from './ui/ActionIcon';
+import { PublicationConsent } from './ui/PublicationConsent';
 import { ModalOverlay } from '@/components/ui/ModalOverlay';
 
 type Mode = 'easy' | 'expert';
@@ -96,19 +98,19 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
     setError(null);
   }
 
+  const [approved, setApproved] = useState(false);
+  const publishMedia = ipfsEnabled && mediaFile && !mediaUri;
+  const publishIcon = ipfsEnabled && iconFile && !iconUri;
+  const publishMetadata = mode === 'easy' && ipfsEnabled && description;
+  const publish = Boolean(publishMedia || publishIcon || publishMetadata);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (submitting || mediaUploading || !mediaHash) return;
+    if (submitting || mediaUploading || !mediaHash || (publish && !approved)) return;
     setError(null);
     setSubmitting(true);
 
     try {
-      const publishMedia = ipfsEnabled && mediaFile && !mediaUri;
-      const publishIcon = ipfsEnabled && iconFile && !iconUri;
-      const publishMetadata = mode === 'easy' && ipfsEnabled && description;
-      if ((publishMedia || publishIcon || publishMetadata) && !window.confirm(
-        'Publish the selected files and metadata to public IPFS? Files, embedded information and descriptions may remain public even if minting fails. Cancel to keep them local.',
-      )) return;
 
       let newTokenId = '';
       await submitWithToast(async () => {
@@ -164,7 +166,6 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
     return (
       <ModalOverlay onClose={onClose} label="NFT issued">
         <div className="px-6 py-8 text-center">
-          <div className="w-12 h-12 rounded-full bg-green-900/40 border border-green-700 flex items-center justify-center mx-auto mb-4 text-xl">✓</div>
           <h2 className="text-lg font-semibold text-gray-100 mb-2">NFT Issued!</h2>
           <p className="text-sm text-gray-400 mb-4">Your new NFT token ID:</p>
           <span className="inline-flex items-center gap-1 flex-wrap justify-center">
@@ -185,13 +186,13 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
       <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800 shrink-0">
         <h2 className="text-base font-semibold text-gray-100">Mint NFT</h2>
         <div className="flex items-center gap-3">
-          <ModeToggle mode={mode} onChange={setMode} />
-          <button disabled={submitting} onClick={onClose} className="text-gray-500 hover:text-gray-300 text-xl leading-none">✕</button>
+          <ModeToggle mode={mode} onChange={next => { if (!submitting) { setApproved(false); setMode(next); } }} />
+          <button aria-label="Close" disabled={submitting} onClick={onClose} className="grid place-items-center text-gray-400 hover:text-white"><ActionIcon name="close" /></button>
         </div>
       </div>
 
       <form onSubmit={handleSubmit} className="overflow-y-auto flex-1">
-        <div className="px-6 py-4 space-y-4">
+        <div className="px-6 py-4 space-y-4" onChangeCapture={() => setApproved(false)}>
 
           <div>
             <div className="flex justify-between items-baseline mb-1">
@@ -398,15 +399,16 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
           )}
         </div>
 
-        <div className="px-6 pt-3 pb-1 text-xs text-amber-400/80 bg-gray-900 sticky bottom-0 border-t border-gray-800">
+        <div className="px-6 pt-3 pb-1 text-sm text-amber-300 border-t border-gray-800">
           Issuance burns <span className="font-semibold">5 ML</span> from your wallet (Mintlayer network fee, section 7.2).
         </div>
         <div className="px-6 pt-3 shrink-0 bg-gray-900">
+          {publish && <PublicationConsent checked={approved} onChange={setApproved} disabled={submitting || mediaUploading} />}
           <TotpField value={totp} onChange={setTotp} inputRef={totpRef} disabled={submitting} />
         </div>
         <div className="flex gap-3 px-6 py-4 shrink-0 sticky bottom-0 bg-gray-900">
           <button type="button" disabled={submitting} onClick={onClose} className={cancelBtn}>Cancel</button>
-          <button type="submit" disabled={submitting || mediaUploading || !mediaHash || totp.length !== 6} className={submitBtn}>
+          <button type="submit" disabled={submitting || mediaUploading || !mediaHash || (publish && !approved) || totp.length !== 6} className={submitBtn}>
             {submitting ? 'Minting…' : 'Mint NFT'}
           </button>
         </div>

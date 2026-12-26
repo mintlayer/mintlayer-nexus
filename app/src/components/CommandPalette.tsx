@@ -48,13 +48,15 @@ export default function CommandPalette({ items }: Props) {
 
   // Listen for global Cmd+K and cp:open event
   useEffect(() => {
+    const onOpen = () => {
+      if (!document.querySelector('dialog[open], [role="dialog"]:not(.hidden):not([hidden]):not([aria-hidden="true"])')) setOpen(true);
+    };
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault();
-        setOpen(true);
+        onOpen();
       }
     };
-    const onOpen = () => setOpen(true);
     document.addEventListener('keydown', onKey);
     document.addEventListener('cp:open', onOpen);
     return () => {
@@ -242,8 +244,8 @@ export default function CommandPalette({ items }: Props) {
 
         {/* Footer hint */}
         <div className="border-t border-gray-800 px-4 py-2 flex items-center gap-4 text-xs text-gray-600">
-          <span><kbd className="font-mono">↑↓</kbd> navigate</span>
-          <span><kbd className="font-mono">↵</kbd> go</span>
+          <span>Arrow keys to navigate</span>
+          <span>Enter to open</span>
           <span><kbd className="font-mono">esc</kbd> close</span>
         </div>
       </div>

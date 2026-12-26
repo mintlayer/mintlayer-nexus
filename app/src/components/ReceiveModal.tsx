@@ -87,13 +87,7 @@ export default function ReceiveModal() {
             </div>
 
             {state.status === "loading" && (
-              <div className="flex flex-col items-center py-10 gap-3 text-gray-400 text-sm">
-                <svg className="animate-spin w-6 h-6 text-mint-400" viewBox="0 0 24 24" fill="none">
-                  <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2" strokeOpacity="0.3" />
-                  <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                </svg>
-                Loading address…
-              </div>
+              <p role="status" className="loading-state justify-center py-10">Loading address</p>
             )}
 
             {state.status === "error" && (

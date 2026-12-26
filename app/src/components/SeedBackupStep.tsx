@@ -101,7 +101,7 @@ function PrintArea({ words, walletPath }: { words: string[]; walletPath: string 
         }}
       >
         <p style={{ fontSize: '0.75rem', color: '#c00', fontWeight: 'bold', marginBottom: '0.75rem' }}>
-          ⚠ KEEP THIS PAPER SAFE. Never photograph, scan, or store these words digitally.
+          Keep this paper safe. Never photograph, scan, or store these words digitally.
         </p>
         <div
           style={{
@@ -147,7 +147,6 @@ function SeedDisplayPanel({
       </p>
 
       <div className="rounded-lg border border-yellow-700 bg-yellow-900/20 px-4 py-3 mb-5 text-yellow-300 text-xs flex gap-2 items-start">
-        <span className="mt-0.5 shrink-0">⚠</span>
         <span>
           These words are the only way to recover your wallet if the file is lost.
           Anyone with access to them can steal your funds.
@@ -169,7 +168,7 @@ function SeedDisplayPanel({
           onClick={onConfirm}
           className="rounded-lg bg-mint-700 hover:bg-mint-600 px-5 py-2 text-sm font-semibold text-white transition-colors"
         >
-          I've written it down →
+          I've written it down
         </button>
       </div>
     </div>
@@ -244,14 +243,14 @@ function SeedVerifyPanel({
           onClick={onBack}
           className="rounded-lg border border-gray-700 bg-gray-800 hover:bg-gray-700 px-4 py-2 text-sm text-gray-300 transition-colors"
         >
-          ← Back to seed phrase
+          Back to seed phrase
         </button>
         <button
           type="button"
           onClick={onSubmit}
           className="rounded-lg bg-mint-700 hover:bg-mint-600 px-5 py-2 text-sm font-semibold text-white transition-colors"
         >
-          Verify →
+          Verify backup
         </button>
       </div>
 
@@ -283,8 +282,7 @@ function SeedSuccessPanel({
     <div className="max-w-md">
       <div className="rounded-xl border border-mint-700 bg-mint-900/30 p-6">
         <div className="flex items-center gap-3 mb-3">
-          <span className="text-2xl">✓</span>
-          <h2 className="text-lg font-bold text-mint-300">Backup verified!</h2>
+          <h2 className="text-lg font-semibold text-gray-100">Backup verified</h2>
         </div>
         <p className="text-sm text-gray-300 mb-1">
           Your wallet is ready. Wallet file:
@@ -298,7 +296,7 @@ function SeedSuccessPanel({
           ) : (
             <>
               To view your seed phrase again, go to{' '}
-              <strong className="text-gray-400">Management → Show Seed Phrase</strong>.
+              <strong className="text-gray-400">Management, then Show Seed Phrase</strong>.
             </>
           )}
         </p>
@@ -306,7 +304,7 @@ function SeedSuccessPanel({
           href="/"
           className="inline-block rounded-lg bg-mint-700 hover:bg-mint-600 px-5 py-2 text-sm font-semibold text-white transition-colors"
         >
-          Go to dashboard →
+          Open dashboard
         </a>
       </div>
     </div>

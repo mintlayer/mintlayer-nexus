@@ -158,45 +158,37 @@ if (!syncOnly && !passwordError) {
 }
 
 const isStaking = stakingStatus === 'Staking';
-const totalTokens = fungibleCount + nftCount;
+// Keep fractional ML intact, including amounts below one coin.
+const [whole, fraction] = balance?.coins.decimal.split('.') ?? [];
+const confirmedML = whole && whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (fraction ? `.${fraction}` : '');
+const assets = [
+  fungibleCount ? `${fungibleCount} token${fungibleCount === 1 ? '' : 's'}` : '',
+  nftCount ? `${nftCount} NFT${nftCount === 1 ? '' : 's'}` : '',
+].filter(Boolean).join(', ');
 const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
 ---
 
 <Layout title="Dashboard" activeNav="dashboard" syncOnly={syncOnly}>
   <div class="flex items-center justify-between mb-6">
     <h1 class="text-2xl font-bold text-gray-100">Dashboard</h1>
-    {!syncOnly && <ReceiveModal client:load />}
+    {!syncOnly && balance && <ReceiveModal client:load />}
   </div>
 
   {syncOnly ? (
     <ChainSyncProgress initialMintlayer={chainstate} bitcoinEnabled={bitcoinEnabled} client:load />
   ) : <>
-  {bitcoinEnabled && <ChainSyncProgress bitcoinEnabled client:load />}
 
   <!-- Wallet catch-up sync banner (shown when wallet-rpc-daemon is scanning a large block gap) -->
   {walletSyncing && (
-    <div id="wallet-syncing-screen" role="status" class="rounded-xl border border-mint-700/60 bg-mint-950/30 p-6 mb-6">
-      <div class="flex items-start gap-3.5">
-        <div class="mt-0.5 inline-block w-5 h-5 shrink-0 border-2 border-mint-400 border-t-transparent rounded-full animate-spin"></div>
-        <div class="space-y-1.5">
-          <p class="text-sm font-semibold text-mint-300">
-            Scanning wallet history up to block #{chainstate ? chainstate.height.toLocaleString() : 'tip'}…
-          </p>
-          <p class="text-xs text-gray-400 leading-relaxed">
-            Your local Mintlayer node is in sync, and the wallet daemon is catching up across historical blocks.
-            This page will load your balances automatically as soon as the scan completes.
-          </p>
-        </div>
-      </div>
+    <div id="wallet-syncing-screen" role="status" class="mb-6 rounded-xl border border-gray-800 bg-gray-900 p-4 text-sm text-gray-300">
+      Scanning wallet history. Your balance will appear when the scan finishes.
     </div>
   )}
 
   <!-- Wallet opening screen (shown client-side when no wallet is open yet) -->
   {!balance && !daemonOffline && !walletSyncing && !walletError && !needsPassword && (
     <div id="wallet-opening-screen" class="rounded-lg border border-gray-700 bg-gray-900 p-8 mb-6 text-center">
-      <div class="inline-block w-6 h-6 border-2 border-mint-500 border-t-transparent rounded-full animate-spin mb-4"></div>
-      <p class="text-gray-300 font-medium mb-1">Opening wallet…</p>
-      <p id="wallet-opening-msg" role="alert" tabindex="-1" class="text-sm text-gray-500 focus:outline-none">Loading the selected wallet…</p>
+      <p id="wallet-opening-msg" role="status" tabindex="-1" class="text-sm text-gray-300 focus:outline-none">Opening wallet</p>
       <div id="wallet-opening-actions" class="hidden mt-4 flex gap-3 justify-center">
         <button type="button" id="wallet-open-retry" class="rounded-lg bg-mint-600 hover:bg-mint-700 px-4 py-2 text-sm font-semibold text-white transition-colors">Retry</button>
         <a href="/setup" class="rounded-lg border border-gray-700 hover:bg-gray-800 px-4 py-2 text-sm font-semibold text-gray-300 transition-colors">Wallet setup</a>
@@ -216,138 +208,49 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
     <section class="mb-6 max-w-xl rounded-xl border border-gray-700 bg-gray-900 p-6" aria-labelledby="reopen-title">
       <h2 id="reopen-title" class="text-lg font-semibold text-gray-100">Reopen your wallet after the update</h2>
       <p class="my-3 text-sm text-gray-300">{walletError}</p>
-      <a href="/setup#reopen" class="inline-flex min-h-11 items-center rounded-lg bg-mint-600 px-4 text-sm font-semibold text-white hover:bg-mint-700">Continue to Setup →</a>
+      <a href="/setup#reopen" class="inline-flex min-h-11 items-center rounded-lg bg-mint-600 px-4 text-sm font-semibold text-white hover:bg-mint-700">Continue to Setup</a>
     </section>
   )}
   {walletError && !legacyUpload && !daemonOffline && (
     <div role="alert" class="rounded-lg border border-red-700 bg-red-900/30 p-4 mb-6 text-red-300 text-sm">
       <strong class="font-semibold">Error:</strong> {walletError}
-      <a href="/setup" class="ml-2 underline hover:text-red-100">Open Setup →</a>
+      <a href="/setup" class="ml-2 underline hover:text-red-100">Open Setup</a>
     </div>
   )}
 
-  <!-- Live sync status -->
+  <!-- Service status -->
   {blockInfo && chainstate && (
     <SyncStatus
       client:load
       initialWalletHeight={blockInfo.height}
+      initialWalletBlockId={blockInfo.id}
+      nodeVersion={version}
+      peerCount={peerCount}
       initialNodeHeight={chainstate.height}
       initialIsSyncing={chainstate.syncing}
       indexerEnabled={indexerEnabled}
+      bitcoinEnabled={bitcoinEnabled}
     />
   )}
 
-  <!-- Stats grid -->
-  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
-    <div class="rounded-xl bg-gray-900 border border-gray-800 p-5">
-      <p class="text-xs text-gray-500 uppercase tracking-wider mb-1">Balance (confirmed)</p>
-      {balance ? (
-        <p class="text-3xl font-bold text-mint-400 font-mono">
-          ~{Math.floor(parseFloat(balance.coins.decimal)).toLocaleString()}
-          <span class="text-base text-gray-400 ml-1">ML</span>
-        </p>
-      ) : (
-        <p class="text-3xl font-bold text-gray-700">-</p>
-      )}
-      {totalTokens > 0 && (
-        <a href="/balances" class="inline-flex items-center gap-1.5 mt-2 text-xs text-gray-500 hover:text-gray-300 transition-colors">
-          {fungibleCount > 0 && <span>{fungibleCount} token{fungibleCount !== 1 ? 's' : ''}</span>}
-          {fungibleCount > 0 && nftCount > 0 && <span class="text-gray-700">·</span>}
-          {nftCount > 0 && <span>{nftCount} NFT{nftCount !== 1 ? 's' : ''}</span>}
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+  {balance && (
+    <section aria-label="Wallet overview" class="overflow-hidden rounded-xl border border-gray-800 bg-gray-900 divide-y divide-gray-800 text-sm tabular-nums">
+      <a href="/balances" class="flex flex-wrap items-center justify-between gap-3 px-5 py-6 hover:bg-gray-800/60">
+        <span class="text-gray-300">Confirmed balance{assets && <span class="mt-1 block text-xs text-gray-400">{assets}</span>}</span>
+        <strong class="break-all text-2xl font-semibold text-gray-100">{confirmedML} ML</strong>
+      </a>
+      {[
+        { label: 'Pending transactions', href: `/management/transactions?wallet=${encodeURIComponent(Astro.locals.walletId ?? '')}`, value: pendingTxCount },
+        { label: 'Staking for account 0', href: '/staking', value: stakingStatus ? (isStaking ? 'Active' : 'Inactive') : null },
+        { label: 'Blocks found', href: '/staking#blocks', value: blocksFound },
+      ].map(row => (
+        <a href={row.href} class="flex min-h-14 items-center gap-3 px-5 py-3 hover:bg-gray-800/60">
+          <span class="flex-1 text-gray-300">{row.label}</span>
+          <span class="font-medium text-gray-100">{row.value ?? 'Unavailable'}</span>
+          <svg aria-hidden="true" class="text-gray-400" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 6 6 6-6 6" /></svg>
         </a>
-      )}
-    </div>
-
-    <div class="rounded-xl bg-gray-900 border border-gray-800 p-5">
-      <p class="text-xs text-gray-500 uppercase tracking-wider mb-1">Wallet Block</p>
-      {blockInfo ? (
-        <p class="text-3xl font-bold text-gray-100 font-mono">#{blockInfo.height.toLocaleString()}</p>
-      ) : (
-        <p class="text-3xl font-bold text-gray-700">-</p>
-      )}
-      {chainstate && blockInfo && (
-        <p class="text-xs text-gray-500 mt-1">
-          Node: <span class="font-mono">#{chainstate.height.toLocaleString()}</span>
-        </p>
-      )}
-    </div>
-
-    <div class="rounded-xl bg-gray-900 border border-gray-800 p-5">
-      <p class="text-xs text-gray-500 uppercase tracking-wider mb-1">Staking (account 0)</p>
-      {stakingStatus ? (
-        <div class="flex items-center gap-2 mt-1">
-          <span class:list={[
-            'inline-block w-2.5 h-2.5 rounded-full',
-            isStaking ? 'bg-mint-400 animate-pulse' : 'bg-gray-600',
-          ]} />
-          <span class:list={[
-            'text-xl font-semibold',
-            isStaking ? 'text-mint-400' : 'text-gray-400',
-          ]}>
-            {isStaking ? 'Active' : 'Inactive'}
-          </span>
-        </div>
-      ) : (
-        <p class="text-xl font-bold text-gray-700 mt-1">-</p>
-      )}
-    </div>
-
-    <div class="rounded-xl bg-gray-900 border border-gray-800 p-5">
-      <p class="text-xs text-gray-500 uppercase tracking-wider mb-1">Blocks Found</p>
-      {blocksFound !== null ? (
-        <p class="text-3xl font-bold text-gray-100 font-mono"><a href="/staking#blocks" class="hover:underline">{blocksFound}</a></p>
-      ) : (
-        <p class="text-3xl font-bold text-gray-700">-</p>
-      )}
-    </div>
-
-    <div class="rounded-xl bg-gray-900 border border-gray-800 p-5">
-      <p class="text-xs text-gray-500 uppercase tracking-wider mb-1">Connected Peers</p>
-      {peerCount !== null ? (
-        <p class="text-3xl font-bold text-gray-100 font-mono">{peerCount.toLocaleString()}</p>
-      ) : (
-        <p class="text-3xl font-bold text-gray-700">-</p>
-      )}
-    </div>
-  </div>
-
-  <!-- Node info block -->
-  {(version !== null || pendingTxCount !== null) && (
-    <div class="rounded-xl bg-gray-900 border border-gray-800 p-5 mb-4">
-      <p class="text-xs text-gray-500 uppercase tracking-wider mb-3">Node Info</p>
-      <div class="grid grid-cols-2 sm:grid-cols-3 gap-4">
-        {version !== null && (
-          <div>
-            <p class="text-xs text-gray-500 mb-0.5">Version</p>
-            <p class="text-sm font-mono text-gray-200">{version}</p>
-          </div>
-        )}
-        {pendingTxCount !== null && (
-          <div>
-            <p class="text-xs text-gray-500 mb-0.5">Pending Txs (wallet)</p>
-            <p class="text-sm font-mono text-gray-200">{pendingTxCount}</p>
-          </div>
-        )}
-      </div>
-    </div>
-  )}
-
-  {blockInfo && (
-    <div class="rounded-xl bg-gray-900 border border-gray-800 p-5 mb-4">
-      <p class="text-xs text-gray-500 uppercase tracking-wider mb-2">Wallet Best Block ID</p>
-      <span class="inline-flex items-center gap-1 flex-wrap">
-        <span class="font-mono text-xs text-gray-400 break-all">{blockInfo.id}</span>
-        <button type="button"
-          class="ml-1.5 inline-flex items-center align-middle text-gray-600 hover:text-mint-400 transition-colors shrink-0"
-          data-copy-value={blockInfo.id} title="Copy block ID">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="9" y="9" width="13" height="13" rx="2" />
-            <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-          </svg>
-        </button>
-      </span>
-    </div>
+      ))}
+    </section>
   )}
 
   {/* ── Password modal - auto-opens when wallet file exists but is encrypted ── */}

@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
+import { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { ActionIcon } from './ui/ActionIcon';
 import { submitWithToast } from '@/lib/toastStore';
 import { watchTx } from '@/lib/txWatcher';
 import { CopyButton } from '@/components/CopyButton';
@@ -54,13 +55,25 @@ function supplyLabel(total_supply: FungibleContent['total_supply']): string {
 
 // ── Section wrapper ────────────────────────────────────────────────────────────
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+const OperationContext = createContext<{
+  current: string | null;
+  select: (title: string | null) => void;
+  busy: boolean;
+  setBusy: (value: boolean) => void;
+} | null>(null);
+
+// Keep a single action in the existing token dialog. Unmounting the previous
+// operation discards its code and draft instead of sharing them across actions.
+function Operation({ title, children }: { title: string; children: React.ReactNode }) {
+  const { current, select, busy } = useContext(OperationContext)!;
+  const open = current === title;
   return (
-    <div className="border border-gray-800 rounded-lg overflow-hidden">
-      <div className="bg-gray-800/50 px-4 py-2.5 text-xs font-semibold text-gray-400 uppercase tracking-wider">
-        {title}
-      </div>
-      <div className="px-4 py-4">{children}</div>
+    <div className="border-b border-gray-800">
+      <button type="button" aria-expanded={open} disabled={busy} onClick={() => select(open ? null : title)}
+        className="flex w-full items-center justify-between min-h-12 gap-2 text-left text-sm font-medium text-gray-200 hover:text-white">
+        {title}<span className={open ? 'rotate-180' : ''}><ActionIcon name="expand" /></span>
+      </button>
+      {open && <fieldset disabled={busy} className="min-w-0 pb-4">{children}</fieldset>}
     </div>
   );
 }
@@ -73,7 +86,9 @@ function useAction() {
   const [state, setState] = useState<RunState>('idle');
   const [msg, setMsg] = useState('');
 
+  const { setBusy } = useContext(OperationContext)!;
   const run = async (fn: () => Promise<string>) => {
+    setBusy(true);
     setState('busy');
     setMsg('');
     try {
@@ -88,6 +103,8 @@ function useAction() {
           ? 'A pending transaction is blocking this action. Wait for it to confirm, then try again.'
           : raw
       );
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -131,12 +148,11 @@ function MintSection({ tokenId, decimals, onRefresh }: { tokenId: string; decima
   }, []);
 
   return (
-    <Section title="Mint new tokens">
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Amount</label>
-            <input
+            <label htmlFor="mint-amount" className="block text-xs text-gray-400 mb-1">Amount</label>
+            <input id="mint-amount"
               type="number" min="0" step="any" value={amount}
               onChange={e => setAmount(e.target.value)}
               placeholder="0.00"
@@ -144,8 +160,8 @@ function MintSection({ tokenId, decimals, onRefresh }: { tokenId: string; decima
             />
           </div>
           <div>
-            <label className="block text-xs text-gray-400 mb-1">Recipient address</label>
-            <input
+            <label htmlFor="mint-address" className="block text-xs text-gray-400 mb-1">Recipient address</label>
+            <input id="mint-address"
               type="text" value={address}
               onChange={e => setAddress(e.target.value)}
               placeholder="mtc1…"
@@ -175,7 +191,6 @@ function MintSection({ tokenId, decimals, onRefresh }: { tokenId: string; decima
           {state === 'busy' ? 'Minting…' : 'Mint'}
         </button>
       </div>
-    </Section>
   );
 }
 
@@ -187,12 +202,11 @@ function UnmintSection({ tokenId, decimals, onRefresh }: { tokenId: string; deci
   const { totp, setTotp, totpRef, fail } = useTotpAction();
 
   return (
-    <Section title="Unmint tokens">
-      <p className="text-xs text-gray-500 mb-3">Burns tokens you hold, reducing circulating supply.</p>
       <div className="space-y-3">
+        <p className="text-sm text-gray-400">Burn tokens from your balance to reduce the circulating supply.</p>
         <div>
-          <label className="block text-xs text-gray-400 mb-1">Amount to unmint</label>
-          <input
+          <label htmlFor="unmint-amount" className="block text-xs text-gray-400 mb-1">Amount to unmint</label>
+          <input id="unmint-amount"
             type="number" min="0" step="any" value={amount}
             onChange={e => setAmount(e.target.value)}
             placeholder="0.00"
@@ -218,7 +232,6 @@ function UnmintSection({ tokenId, decimals, onRefresh }: { tokenId: string; deci
           {state === 'busy' ? 'Unminting…' : 'Unmint'}
         </button>
       </div>
-    </Section>
   );
 }
 
@@ -231,7 +244,7 @@ function LockSupplySection({ tokenId, onRefresh }: { tokenId: string; onRefresh:
   const CONFIRM_PHRASE = 'LOCK';
 
   return (
-    <Section title="Lock supply">
+    <>
       <div className="rounded-lg border border-red-800 bg-red-900/20 px-4 py-3 mb-4">
         <p className="text-sm font-semibold text-red-400 mb-1">Irreversible action</p>
         <p className="text-xs text-red-300">
@@ -240,10 +253,10 @@ function LockSupplySection({ tokenId, onRefresh }: { tokenId: string; onRefresh:
       </div>
       <div className="space-y-3">
         <div>
-          <label className="block text-xs text-gray-400 mb-1">
+          <label htmlFor="confirm-lock" className="block text-xs text-gray-400 mb-1">
             Type <span className="font-mono text-gray-300">LOCK</span> to confirm
           </label>
-          <input
+          <input id="confirm-lock"
             type="text" value={confirm}
             onChange={e => setConfirm(e.target.value.toUpperCase())}
             placeholder="LOCK"
@@ -266,7 +279,7 @@ function LockSupplySection({ tokenId, onRefresh }: { tokenId: string; onRefresh:
           {state === 'busy' ? 'Locking…' : 'Lock Supply Permanently'}
         </button>
       </div>
-    </Section>
+    </>
   );
 }
 
@@ -278,9 +291,8 @@ function FreezeSection({ tokenId, onRefresh }: { tokenId: string; onRefresh: () 
   const { totp, setTotp, totpRef, fail } = useTotpAction();
 
   return (
-    <Section title="Freeze token">
-      <p className="text-xs text-gray-500 mb-3">Freezing forbids all transfers and operations on this token.</p>
       <div className="space-y-3">
+        <p className="text-sm text-gray-400">Freezing prevents transfers and other operations on this token.</p>
         <label className="flex items-center gap-2 cursor-pointer select-none">
           <input
             type="checkbox" checked={isUnfreezable}
@@ -310,7 +322,6 @@ function FreezeSection({ tokenId, onRefresh }: { tokenId: string; onRefresh: () 
           {state === 'busy' ? 'Freezing…' : 'Freeze Token'}
         </button>
       </div>
-    </Section>
   );
 }
 
@@ -321,9 +332,8 @@ function UnfreezeSection({ tokenId, onRefresh }: { tokenId: string; onRefresh: (
   const { totp, setTotp, totpRef, fail } = useTotpAction();
 
   return (
-    <Section title="Unfreeze token">
-      <p className="text-xs text-gray-500 mb-3">Restores all operations on this token.</p>
       <div className="space-y-3">
+        <p className="text-sm text-gray-400">Allow transfers and other operations on this token again.</p>
       {msg && <p className={`mb-3 ${state === 'error' ? errorCls : successCls}`} role={state === 'error' ? 'alert' : 'status'}>{msg}</p>}
       <TotpField value={totp} onChange={setTotp} inputRef={totpRef} disabled={state === 'busy'} />
       <button
@@ -340,7 +350,6 @@ function UnfreezeSection({ tokenId, onRefresh }: { tokenId: string; onRefresh: (
         {state === 'busy' ? 'Unfreezing…' : 'Unfreeze Token'}
       </button>
       </div>
-    </Section>
   );
 }
 
@@ -354,7 +363,7 @@ function ChangeAuthoritySection({ tokenId, currentAuthority, onRefresh }: { toke
   const CONFIRM_PHRASE = 'TRANSFER';
 
   return (
-    <Section title="Change authority">
+    <>
       <p className="text-xs text-gray-500 mb-3">
         Current: <span className="font-mono text-gray-300 break-all">{currentAuthority}</span>
       </p>
@@ -367,8 +376,8 @@ function ChangeAuthoritySection({ tokenId, currentAuthority, onRefresh }: { toke
       </div>
       <div className="space-y-3">
         <div>
-          <label className="block text-xs text-gray-400 mb-1">New authority address</label>
-          <input
+          <label htmlFor="new-authority" className="block text-xs text-gray-400 mb-1">New authority address</label>
+          <input id="new-authority"
             type="text" value={address}
             onChange={e => setAddress(e.target.value)}
             placeholder="mtc1…"
@@ -376,10 +385,10 @@ function ChangeAuthoritySection({ tokenId, currentAuthority, onRefresh }: { toke
           />
         </div>
         <div>
-          <label className="block text-xs text-gray-400 mb-1">
+          <label htmlFor="confirm-transfer" className="block text-xs text-gray-400 mb-1">
             Type <span className="font-mono text-gray-300">TRANSFER</span> to confirm
           </label>
-          <input
+          <input id="confirm-transfer"
             type="text" value={confirm}
             onChange={e => setConfirm(e.target.value.toUpperCase())}
             placeholder="TRANSFER"
@@ -402,7 +411,7 @@ function ChangeAuthoritySection({ tokenId, currentAuthority, onRefresh }: { toke
           {state === 'busy' ? 'Changing…' : 'Change Authority Permanently'}
         </button>
       </div>
-    </Section>
+    </>
   );
 }
 
@@ -414,16 +423,15 @@ function ChangeMetadataUriSection({ tokenId, currentUri, onRefresh }: { tokenId:
   const { totp, setTotp, totpRef, fail } = useTotpAction();
 
   return (
-    <Section title="Update metadata URI">
+      <div className="space-y-3">
       {currentUri && (
         <p className="text-xs text-gray-500 mb-3">
           Current: <SafeExternalLink uri={currentUri} className="text-mint-400 hover:text-mint-300 break-all" />
         </p>
       )}
-      <div className="space-y-3">
         <div>
-          <label className="block text-xs text-gray-400 mb-1">New metadata URI</label>
-          <input
+          <label htmlFor="new-uri" className="block text-xs text-gray-400 mb-1">New metadata URI</label>
+          <input id="new-uri"
             type="text" value={uri}
             onChange={e => setUri(e.target.value)}
             placeholder="ipfs://… or https://…"
@@ -446,7 +454,6 @@ function ChangeMetadataUriSection({ tokenId, currentUri, onRefresh }: { tokenId:
           {state === 'busy' ? 'Updating…' : 'Update URI'}
         </button>
       </div>
-    </Section>
   );
 }
 
@@ -456,6 +463,8 @@ export default function TokenManagePanel({ tokenId, onClose, onRefresh }: Props)
   const [info, setInfo] = useState<FungibleContent | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [current, select] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   async function fetchInfo() {
     try {
@@ -488,7 +497,7 @@ export default function TokenManagePanel({ tokenId, onClose, onRefresh }: Props)
   const decimals = info?.number_of_decimals ?? 0;
 
   return (
-    <ModalOverlay onClose={onClose} label="Token management" maxWidth="max-w-xl" maxHeight="max-h-[92vh]">
+    <ModalOverlay onClose={onClose} dismissible={!busy} label="Token management" maxWidth="max-w-xl" maxHeight="max-h-[90dvh]">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800 shrink-0">
           <div>
@@ -501,7 +510,7 @@ export default function TokenManagePanel({ tokenId, onClose, onRefresh }: Props)
               <CopyButton value={tokenId} title="Copy token ID" />
             </span>
           </div>
-          <button onClick={onClose} className="text-gray-500 hover:text-gray-300 text-xl leading-none">✕</button>
+          <button type="button" aria-label="Close" disabled={busy} onClick={onClose} className="grid place-items-center text-gray-400 hover:text-white"><ActionIcon name="close" /></button>
         </div>
 
         {/* Body */}
@@ -511,7 +520,7 @@ export default function TokenManagePanel({ tokenId, onClose, onRefresh }: Props)
           )}
 
           {!info && !loadError && (
-            <p className="text-sm text-gray-500">Loading token info…</p>
+            <p className="loading-state" role="status">Loading token details</p>
           )}
 
           {info && (
@@ -552,10 +561,13 @@ export default function TokenManagePanel({ tokenId, onClose, onRefresh }: Props)
                 </div>
               )}
 
-              {canMint       && <MintSection tokenId={tokenId} decimals={decimals} onRefresh={handleRefresh} />}
-              {canUnmint     && <UnmintSection tokenId={tokenId} decimals={decimals} onRefresh={handleRefresh} />}
-              {canLock       && <LockSupplySection tokenId={tokenId} onRefresh={handleRefresh} />}
-              {isUnfreezable && <UnfreezeSection tokenId={tokenId} onRefresh={handleRefresh} />}
+              <OperationContext.Provider value={{ current, select, busy, setBusy }}>
+              <div>
+                {canMint && <Operation title="Mint new tokens"><MintSection tokenId={tokenId} decimals={decimals} onRefresh={handleRefresh} /></Operation>}
+                {canUnmint && <Operation title="Unmint tokens"><UnmintSection tokenId={tokenId} decimals={decimals} onRefresh={handleRefresh} /></Operation>}
+                {canLock && <Operation title="Lock supply"><LockSupplySection tokenId={tokenId} onRefresh={handleRefresh} /></Operation>}
+                {isUnfreezable && <Operation title="Unfreeze token"><UnfreezeSection tokenId={tokenId} onRefresh={handleRefresh} /></Operation>}
+              </div>
 
               <TokenIntelSection tokenId={tokenId} ticker={ticker} />
 
@@ -564,11 +576,12 @@ export default function TokenManagePanel({ tokenId, onClose, onRefresh }: Props)
                 <div className="border border-orange-900/50 rounded-lg overflow-hidden">
                   <button
                     type="button"
-                    onClick={() => setShowAdvanced(v => !v)}
+                    aria-expanded={showAdvanced} disabled={busy}
+                    onClick={() => { select(null); setShowAdvanced(v => !v); }}
                     className="w-full flex items-center justify-between px-4 py-3 bg-orange-950/30 hover:bg-orange-950/50 transition-colors text-left"
                   >
                     <span className="text-xs font-semibold text-orange-400 uppercase tracking-wider">
-                      Advanced &amp; risky operations
+                      Token permissions and metadata
                     </span>
                     <svg
                       width="14" height="14" viewBox="0 0 24 24" fill="none"
@@ -584,19 +597,20 @@ export default function TokenManagePanel({ tokenId, onClose, onRefresh }: Props)
                       <p className="text-xs text-orange-300/70">
                         These actions affect token governance and are difficult or impossible to reverse.
                       </p>
-                      {canFreeze && <FreezeSection tokenId={tokenId} onRefresh={handleRefresh} />}
-                      <ChangeAuthoritySection tokenId={tokenId} currentAuthority={info.authority} onRefresh={handleRefresh} />
-                      <ChangeMetadataUriSection tokenId={tokenId} currentUri={info.metadata_uri.text ?? null} onRefresh={handleRefresh} />
+                      {canFreeze && <Operation title="Freeze token"><FreezeSection tokenId={tokenId} onRefresh={handleRefresh} /></Operation>}
+                      <Operation title="Change authority"><ChangeAuthoritySection tokenId={tokenId} currentAuthority={info.authority} onRefresh={handleRefresh} /></Operation>
+                      <Operation title="Update metadata URI"><ChangeMetadataUriSection tokenId={tokenId} currentUri={info.metadata_uri.text ?? null} onRefresh={handleRefresh} /></Operation>
                     </div>
                   )}
                 </div>
               )}
+              </OperationContext.Provider>
             </>
           )}
         </div>
 
         <div className="px-6 py-4 border-t border-gray-800 shrink-0 flex justify-end">
-          <button onClick={onClose} className="rounded-lg border border-gray-700 px-5 py-2 text-sm text-gray-300 hover:bg-gray-800 transition-colors">
+          <button disabled={busy} onClick={onClose} className="rounded-lg border border-gray-700 px-5 py-2 text-sm text-gray-300 hover:bg-gray-800 transition-colors">
             Close
           </button>
         </div>

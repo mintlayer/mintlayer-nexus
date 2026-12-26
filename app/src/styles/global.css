@@ -29,11 +29,64 @@
     --background: 0 0% 4%;         /* gray-950 to match the app */
     --primary: 142 76% 36%;        /* mint-600 */
     --primary-foreground: 0 0% 100%;
+    scrollbar-gutter: stable both-edges;
+    color-scheme: dark;
   }
+
+  @media (forced-colors: none) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--color-gray-600) transparent;
+    }
+  }
+
+  :where(button, a, input, select, textarea, summary):focus-visible {
+    outline: 2px solid var(--color-mint-400);
+    outline-offset: 3px;
+  }
+  button:enabled, summary { cursor: pointer; }
+  :where(main, section, article, form, fieldset, dialog) { min-width: 0; }
+  :where(p, dd, code, h1, h2, h3) { overflow-wrap: anywhere; }
+  :where(button, label, input, select, textarea) { max-width: 100%; }
+  :where(main, dialog) table { font-variant-numeric: tabular-nums; }
+  html:has(dialog[open], [role="dialog"][aria-modal="true"]:not(.hidden):not([hidden])) { overflow: hidden; }
 
   /* Restore native viewport centering on <dialog> reset by Tailwind v4 Preflight (* { margin: 0 }) */
   dialog {
     margin: auto;
+  }
+}
+
+/* A single type scale for the wallet, including content rendered in portals. */
+@layer utilities {
+  .text-gray-500, .text-gray-600 { color: var(--color-gray-400); }
+  .text-\[10px\], .text-\[11px\] { font-size: var(--text-xs); line-height: 1.5; }
+  :is(main, nav, aside, [role="dialog"]) .uppercase.tracking-wider,
+  :is(main, nav, aside, [role="dialog"]) .uppercase.tracking-wide {
+    text-transform: none;
+    letter-spacing: normal;
+  }
+  main h1 { font-size: var(--text-2xl); font-weight: 600; }
+  main :where(button[type="submit"], button[aria-haspopup="dialog"]),
+  :is(dialog, [role="dialog"]) :where(button, input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="file"]), select) {
+    min-height: 2.75rem;
+  }
+  :is(main, [role="dialog"], dialog) :where(button[aria-label="Close"], button[data-copy-value], button[title^="Copy"]) {
+    min-height: 2rem;
+    min-width: 2rem;
+    justify-content: center;
+  }
+  .loading-state { display: flex; align-items: center; min-height: 4rem; font-size: var(--text-sm); color: var(--color-gray-400); }
+  .loading-state::before {
+    content: ''; width: 1rem; height: 1rem; margin-right: 0.625rem;
+    border: 2px solid var(--color-gray-700); border-top-color: var(--color-gray-300);
+    border-radius: 50%; animation: spin 1s linear infinite;
+  }
+  @media (max-width: 40rem) {
+    :is(main, dialog, [role="dialog"]) :is(input, select, textarea):not([type="checkbox"], [type="radio"]) { font-size: 1rem; }
+    main .flex.items-center.justify-between { flex-wrap: wrap; row-gap: 0.5rem; }
+    main :where(.flex-1) { min-width: 0; }
+    main .rounded-xl.p-6 { padding: 1rem; }
   }
 }
 

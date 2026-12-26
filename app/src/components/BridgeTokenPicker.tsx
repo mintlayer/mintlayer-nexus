@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { TokenMetadata } from '@/lib/bridge-sdk';
 import { safeImageUri } from '@/lib/safe-uri';
+import { ActionIcon } from './ui/ActionIcon';
 
 /**
  * Searchable token picker for bridge assets (combobox pattern).
@@ -202,9 +203,7 @@ export default function BridgeTokenPicker({
         ) : (
           <span className="text-gray-500">Select a token…</span>
         )}
-        <span aria-hidden="true" className="ml-auto text-gray-500">
-          {open ? '▴' : '▾'}
-        </span>
+        <span className={`ml-auto text-gray-400 ${open ? 'rotate-180' : ''}`}><ActionIcon name="expand" /></span>
       </button>
 
       {open && (
@@ -257,7 +256,7 @@ export default function BridgeTokenPicker({
                       aria-hidden="true"
                       className={`${parseBalance(balances[a.ticker]) === null ? 'ml-auto ' : ''}text-xs text-mint-400`}
                     >
-                      ✓
+                      <ActionIcon name="check" />
                     </span>
                   )}
                 </button>

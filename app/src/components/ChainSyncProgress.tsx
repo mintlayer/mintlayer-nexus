@@ -1,130 +1,108 @@
 import { useEffect, useState } from 'react';
-import type { BitcoinSyncProgress, DashboardSyncProgress, MintlayerSyncProgress } from '@/lib/dashboard-sync';
+import type { DashboardSyncProgress, MintlayerSyncProgress } from '@/lib/dashboard-sync';
 
-interface Props {
-  bitcoinEnabled: boolean;
-  // Passing null explicitly means the dashboard has not confirmed Mintlayer's
-  // state yet. Omitting it selects the Bitcoin-only mode on the full dashboard.
-  initialMintlayer?: MintlayerSyncProgress | null;
+export function validHeight(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-const POLL_MS = 15_000;
-
-export default function ChainSyncProgress({ bitcoinEnabled, initialMintlayer }: Props) {
-  const showMintlayer = initialMintlayer !== undefined;
-  const [mintlayer, setMintlayer] = useState(initialMintlayer ?? null);
-  const [bitcoin, setBitcoin] = useState<BitcoinSyncProgress | null>(null);
-  const [tip, setTip] = useState<number | null>(null);
-  const [checked, setChecked] = useState(false);
-
+// undefined: first reading pending. null: the last check failed.
+export function useSyncProbe<T>(url: string | null, interval = 15_000) {
+  const [data, setData] = useState<T | null>();
   useEffect(() => {
+    if (!url) return;
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const url = showMintlayer ? '/api/sync-progress' : '/api/sync-progress?chain=bitcoin';
-
+    let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
         if (document.hidden) return;
         const response = await fetch(url, {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+          cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
         });
-        if (!response.ok) throw new Error('Sync status unavailable');
-        const status: DashboardSyncProgress = await response.json();
-        if (controller.signal.aborted) return;
-        if (showMintlayer) setMintlayer(status.mintlayer);
-        if (bitcoinEnabled) setBitcoin(status.bitcoin);
-        setChecked(true);
+        if (!response.ok) throw new Error('Status unavailable');
+        const result = await response.json();
+        if (!controller.signal.aborted) setData(result ?? null);
       } catch {
-        if (controller.signal.aborted) return;
-        if (showMintlayer) setMintlayer(null);
-        if (bitcoinEnabled) setBitcoin(null);
-        setChecked(true);
+        if (!controller.signal.aborted) setData(null);
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(poll, POLL_MS);
+        if (!controller.signal.aborted) timer = setTimeout(poll, interval);
       }
     };
-
     void poll();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [showMintlayer, bitcoinEnabled]);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [url, interval]);
+  return data;
+}
 
-  useEffect(() => {
-    if (!showMintlayer) return;
-    const controller = new AbortController();
-    const readTip = async () => {
-      if (document.hidden) return;
-      try {
-        const res = await fetch('/api/chain-tip', {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(7000)]),
-        });
-        if (!res.ok) return;
-        const { height } = await res.json();
-        if (!controller.signal.aborted && Number.isSafeInteger(height) && height > 0) setTip(height);
-      } catch { /* Public tip is optional; keep showing local height. */ }
-    };
-    void readTip();
-    const timer = setInterval(readTip, 60_000);
-    return () => {
-      controller.abort();
-      clearInterval(timer);
-    };
-  }, [showMintlayer]);
+export interface SyncService {
+  label: string;
+  state: 'Checking' | 'Unavailable' | 'Syncing' | 'In sync' | 'Waiting for node';
+  height?: number;
+  target?: number;
+}
 
-  const mintlayerReady = mintlayer?.syncing === false;
+export function chainService(label: string, status: MintlayerSyncProgress | null | undefined, target?: number): SyncService {
+  if (status === undefined) return { label, state: 'Checking' };
+  if (!validHeight(status?.height) || typeof status.syncing !== 'boolean') return { label, state: 'Unavailable' };
+  return { label, height: status.height, state: status.syncing ? 'Syncing' : 'In sync', target };
+}
 
+export function bitcoinService(data: DashboardSyncProgress | null | undefined, label = 'Bitcoin'): SyncService {
+  if (data === undefined) return { label, state: 'Checking' };
+  const node = data?.bitcoin;
+  if (!node || !validHeight(node.headers) || typeof node.syncing !== 'boolean') return { label, state: 'Unavailable' };
+  return chainService(label, { ...node, syncing: node.syncing || node.height !== node.headers }, node.headers);
+}
+
+export function progressOf({ state, height, target }: SyncService) {
+  if (state !== 'Syncing' || !validHeight(height) || !validHeight(target) || target <= height) return null;
+  return Math.min(99, Math.floor(height / target * 100));
+}
+
+export function SyncBar({ service }: { service: SyncService }) {
+  const value = progressOf(service);
+  if (value === null) return null;
+  return <progress aria-label={service.label} max={100} value={value}
+    className="block h-1 w-full appearance-none overflow-hidden rounded-full bg-gray-800 [&::-webkit-progress-bar]:bg-gray-800 [&::-webkit-progress-value]:bg-mint-400 [&::-moz-progress-bar]:bg-mint-400" />;
+}
+
+export function SyncRow({ service }: { service: SyncService }) {
+  const { label, state, height, target } = service;
+  const percent = progressOf(service);
   return (
-    <section className="rounded-xl bg-gray-900 border border-gray-800 p-5 mb-6 space-y-5" aria-labelledby="chain-sync-title">
-      <div>
-        <h2 id="chain-sync-title" className="text-base font-semibold text-gray-100">
-          {showMintlayer ? 'Node sync progress' : 'Bitcoin sync progress'}
-        </h2>
-        {showMintlayer && !mintlayerReady && (
-          <p className="mt-1 text-sm text-gray-400">Wallet and trading menus are hidden until the Mintlayer node finishes its initial sync.</p>
-        )}
+    <div className="py-3 text-sm tabular-nums">
+      <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 sm:grid-cols-[1fr_auto_9rem]">
+        <span className="font-medium text-gray-200">{label}</span>
+        <span className="col-span-2 row-start-2 sm:col-span-1 sm:row-start-auto text-xs text-gray-400">
+          {height !== undefined && <>Block <span>{height.toLocaleString('en-US')}</span></>}
+          {percent !== null && target !== undefined && ` of ${target.toLocaleString('en-US')}`}
+        </span>
+        <span className={`col-start-2 row-start-1 sm:col-start-auto sm:row-start-auto text-right ${state === 'Unavailable' ? 'text-amber-300' : state === 'In sync' ? 'text-mint-400' : 'text-gray-300'}`}>
+          {percent === null ? state : `${percent}%`}
+        </span>
       </div>
-      {showMintlayer && <NodeRow label="Mintlayer node" status={mintlayer} target={tip} checked={checked} />}
-      {bitcoinEnabled && <NodeRow label="Bitcoin node" status={bitcoin} target={bitcoin?.headers ?? null} checked={checked} />}
-      {showMintlayer && mintlayerReady && (
-        <p className="text-sm text-gray-300" role="status">
-          Mintlayer is ready.{' '}
-          <a className="text-mint-400 underline" href="/">Open dashboard</a>
-          {bitcoin?.syncing && ' · Bitcoin will continue syncing in the background.'}
-        </p>
-      )}
-    </section>
+      {percent !== null && <div className="mt-2"><SyncBar service={service} /></div>}
+    </div>
   );
 }
 
-function NodeRow({ label, status, target, checked }: {
-  label: string;
-  status: MintlayerSyncProgress | null;
-  target: number | null;
-  checked: boolean;
+// During initial download the wallet must not be queried or opened.
+export default function ChainSyncProgress({ bitcoinEnabled, initialMintlayer }: {
+  bitcoinEnabled: boolean;
+  initialMintlayer: MintlayerSyncProgress | null;
 }) {
-  const estimate = status && status.syncing && target !== null && target > status.height ? target : null;
-  const progress = !status ? undefined : !status.syncing ? 100
-    : estimate !== null ? Math.floor(status.height / estimate * 100) : undefined;
-  const caption = !status ? (checked ? 'Status unavailable · retrying' : 'Checking status…')
-    : !status.syncing ? 'In sync' : progress === undefined ? 'Syncing · progress estimate unavailable' : `${progress}%`;
-
+  const data = useSyncProbe<DashboardSyncProgress>('/api/sync-progress');
+  const tip = useSyncProbe<{ height: number }>('/api/chain-tip', 60_000);
+  const mintlayer = data === undefined ? initialMintlayer ?? undefined : data?.mintlayer ?? null;
+  const node = chainService('Mintlayer node', mintlayer, tip?.height);
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm">
-        <span className="font-medium text-gray-100">{label}</span>
-        <span className="text-gray-400">{caption}</span>
-      </div>
-      {status && (
-        <>
-          <progress aria-label={label} max={100} value={progress}
-            className="block h-2 w-full appearance-none overflow-hidden rounded-full bg-gray-800 [&::-webkit-progress-bar]:bg-gray-800 [&::-webkit-progress-value]:bg-mint-400 [&::-moz-progress-bar]:bg-mint-400" />
-          <p className="font-mono text-xs text-gray-400">
-            {status.height.toLocaleString()} blocks{estimate !== null && ` / ${estimate.toLocaleString()} ${label === 'Bitcoin node' ? 'known headers' : 'estimated tip'}`}
-          </p>
-        </>
-      )}
-    </div>
+    <section className="mb-6 rounded-xl border border-gray-800 bg-gray-900 px-4 py-2" aria-label="Initial sync">
+      <SyncRow service={node} />
+      {bitcoinEnabled && <SyncRow service={bitcoinService(data, 'Bitcoin node')} />}
+      <p className="border-t border-gray-800 py-3 text-sm text-gray-300" role="status">
+        {node.state === 'In sync'
+          ? <a className="text-mint-400 underline" href="/">Open dashboard</a>
+          : 'Wallet and trading become available when Mintlayer finishes syncing.'}
+      </p>
+    </section>
   );
 }

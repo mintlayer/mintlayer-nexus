@@ -305,7 +305,7 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
       </div>
 
       <div class="space-y-4">
-        <div>
+        <div id="send-recipient-row">
           <label for="send-address" class="block text-sm font-medium text-gray-300 mb-1.5">
             Recipient address
           </label>
@@ -337,7 +337,12 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
           <p class="text-xs text-gray-500 mt-1">Network fees are calculated automatically.</p>
         </div>
 
-        <div id="send-totp-row">
+        <div id="send-review" class="hidden space-y-3 text-sm text-gray-300">
+          <p id="send-summary" class="whitespace-pre-line break-all"></p>
+          <p class="text-amber-300">Check the address and amount. You cannot reverse this payment.</p>
+          <button id="edit-payment" type="button" class="min-h-11 text-mint-400 underline">Edit payment</button>
+        </div>
+        <div id="send-totp-row" class="hidden">
           <label for="send-totp" class="block text-sm font-medium text-gray-300 mb-1.5">
             Authenticator code
           </label>
@@ -345,11 +350,10 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
             autocomplete="one-time-code" maxlength="6"
             class="w-full rounded-lg bg-gray-800 border border-gray-700 text-gray-100 placeholder:text-gray-600
                    px-3 py-2 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-mint-600" />
-          <p class="text-xs text-gray-500 mt-1">Required to authorize the send. Each code works once.</p>
         </div>
 
         <div id="send-result" role="status" aria-live="polite" class="hidden rounded-lg border border-mint-700 bg-mint-900/30 p-4">
-          <p class="text-mint-400 font-semibold text-sm mb-1">Transaction submitted!</p>
+          <p class="text-mint-400 font-semibold text-sm mb-1">Transaction submitted</p>
           <p class="text-xs text-gray-500 mb-0.5">Transaction ID</p>
           <span class="inline-flex items-center gap-1 flex-wrap">
             <span id="send-txid" class="font-mono text-xs text-mint-300 break-all"></span>
@@ -418,6 +422,26 @@ const resultBox  = document.getElementById('send-result')!;
 const txidEl     = document.getElementById('send-txid')!;
 const submitBtn  = document.getElementById('send-submit') as HTMLButtonElement;
 const totpInput  = document.getElementById('send-totp') as HTMLInputElement;
+const review = document.getElementById('send-review')!;
+const editPayment = document.getElementById('edit-payment') as HTMLButtonElement;
+let reviewed: string | null = null;
+
+function editDraft() {
+  reviewed = null;
+  review.classList.add('hidden');
+  editPayment.disabled = false;
+  document.getElementById('send-recipient-row')!.classList.remove('hidden');
+  document.getElementById('send-totp-row')!.classList.add('hidden');
+  amtRow.style.display = activeIsNft ? 'none' : '';
+  totpInput.value = '';
+  submitBtn.textContent = 'Review payment';
+  errBox.classList.add('hidden');
+}
+editPayment.addEventListener('click', () => {
+  if (sending || uncertain) return;
+  editDraft();
+  addrInput.focus();
+});
 
 /** Fetch followed the auth 302 to /login - the caller must redirect, not retry. */
 class SendExpiredError extends Error {}
@@ -440,10 +464,7 @@ function openSendModal(assetType: 'ml' | 'token', assetId: string, ticker: strin
   errBox.classList.add('hidden');
   resultBox.classList.add('hidden');
   submitBtn.disabled    = false;
-  submitBtn.textContent = `Send ${ticker}`;
-
-  // NFTs: hide amount field (amount is always 1)
-  amtRow.style.display = isNft ? 'none' : '';
+  editDraft();
 
   hideSuggestion();
   modal.showModal();
@@ -473,7 +494,7 @@ document.querySelectorAll<HTMLButtonElement>('.send-btn').forEach(btn => {
 document.getElementById('send-modal-close')!.addEventListener('click', closeModal);
 modal.addEventListener('click', e => { if (e.target === modal) closeModal(); });
 modal.addEventListener('cancel', e => { if (sending) e.preventDefault(); });
-modal.addEventListener('close', () => opener?.focus());
+modal.addEventListener('close', () => { totpInput.value = ''; reviewed = null; opener?.focus(); });
 
 // Copy tx ID
 document.getElementById('send-txid-copy')!.addEventListener('click', () => {
@@ -517,6 +538,7 @@ addrInput.addEventListener('blur', checkAddressTypo);
 
 // Submit
 submitBtn.addEventListener('click', async () => {
+  if (sending || uncertain) return;
   // After a successful send the button doubles as "Close" so the txid
   // (and its copy affordance) stays visible until the user moves on.
   if (!resultBox.classList.contains('hidden')) {
@@ -533,12 +555,6 @@ submitBtn.addEventListener('click', async () => {
     errBox.classList.remove('hidden');
     return;
   }
-  if (!/^\d{6}$/.test(totpCode)) {
-    errBox.textContent = 'Enter the 6-digit code from your authenticator app to authorize the send.';
-    errBox.classList.remove('hidden');
-    totpInput.focus();
-    return;
-  }
 
   checkAddressTypo();
   if (pendingCorrection) {
@@ -547,14 +563,28 @@ submitBtn.addEventListener('click', async () => {
     return;
   }
 
-  // Review step: sends are irreversible - one explicit confirmation with the
-  // full amount/recipient summary before anything is signed or broadcast.
-  const summary = activeIsNft
-    ? `NFT ${activeAssetId.slice(0, 12)}…`
-    : `${amount} ${tickerEl.textContent}`;
-  if (!window.confirm(`Send ${summary} to\n${address}?\n\nThis cannot be undone.`)) {
+  const payment = JSON.stringify([activeAssetType, activeAssetId, activeIsNft, amount, address]);
+  if (reviewed !== payment) {
+    reviewed = payment;
+    totpInput.value = '';
+    const summary = activeIsNft ? `NFT ${activeAssetId}` : `${amount} ${tickerEl.textContent}`;
+    document.getElementById('send-summary')!.textContent = `Send ${summary} to\n${address}`;
+    document.getElementById('send-recipient-row')!.classList.add('hidden');
+    amtRow.style.display = 'none';
+    review.classList.remove('hidden');
+    document.getElementById('send-totp-row')!.classList.remove('hidden');
+    errBox.classList.add('hidden');
+    submitBtn.textContent = `Send ${tickerEl.textContent}`;
+    totpInput.focus();
     return;
   }
+  if (!/^\d{6}$/.test(totpCode)) {
+    errBox.textContent = 'Enter the six digits from your authenticator app.';
+    errBox.classList.remove('hidden');
+    totpInput.focus();
+    return;
+  }
+  editPayment.disabled = true;
 
   errBox.classList.add('hidden');
   resultBox.classList.add('hidden');
@@ -601,6 +631,8 @@ submitBtn.addEventListener('click', async () => {
     if (gen !== sendModalGen) return;
     // Keep the modal open with the transaction id + copy affordance.
     txidEl.textContent = txId;
+    review.classList.add('hidden');
+    document.getElementById('send-totp-row')!.classList.add('hidden');
     resultBox.classList.remove('hidden');
     submitBtn.disabled    = false;
     submitBtn.textContent = 'Close';
@@ -630,6 +662,7 @@ submitBtn.addEventListener('click', async () => {
       history.focus();
       return;
     }
+    editPayment.disabled = false;
     totpInput.focus();
     submitBtn.disabled    = false;
     submitBtn.textContent = `Send ${tickerEl.textContent}`;

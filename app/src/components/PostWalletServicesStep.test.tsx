@@ -45,19 +45,19 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
     expect(indexerSwitch).toHaveAttribute('aria-checked', 'true');
     expect(bitcoinSwitch).toHaveAttribute('aria-checked', 'false');
 
-    // Both boxes display explicit Pros and Cons
+    // Both services explain their resource requirements.
     expect(screen.getByText('Local Blockchain Indexer')).toBeInTheDocument();
     expect(screen.getByText('Bitcoin Node & Wallet')).toBeInTheDocument();
-    expect(screen.getByText(/Pros \(Why keep it ON\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Pros \(Why turn it ON\)/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/Cons & Trade-offs/i)).toHaveLength(2);
+    expect(screen.getByText(/additional disk space/i)).toBeInTheDocument();
+    expect(screen.getByText(/downloads the Bitcoin blockchain/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Pros|Trade-offs/i)).toBeNull();
 
     // Desktop mode does NOT ask for a 2FA code
     expect(screen.queryByLabelText(/Authenticator code/i)).not.toBeInTheDocument();
 
     // Default CTA activates Indexer only (Bitcoin is opt-in)
     expect(screen.getByTestId('onboarding-continue-btn')).toHaveTextContent(
-      'Activate Indexer and Go to Dashboard →',
+      'Enable indexer',
     );
 
     // When user opts into Bitcoin, Pruned mode (~55 GB) is pre-selected for brand-new created wallets
@@ -67,7 +67,7 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
     expect(radios[0].checked).toBe(true); // Pruned
     expect(radios[1].checked).toBe(false); // Full archival
     expect(screen.getByTestId('onboarding-continue-btn')).toHaveTextContent(
-      'Activate Indexer & Bitcoin and Go to Dashboard →',
+      'Enable indexer and Bitcoin',
     );
   });
 
@@ -109,7 +109,7 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
 
     fireEvent.click(screen.getByTestId('onboarding-indexer-switch'));
 
-    expect(screen.getByTestId('onboarding-continue-btn')).toHaveTextContent('Continue to Dashboard →');
+    expect(screen.getByTestId('onboarding-continue-btn')).toHaveTextContent('Open dashboard');
     fireEvent.click(screen.getByTestId('onboarding-continue-btn'));
 
     expect(fetchMock).not.toHaveBeenCalled();
@@ -258,7 +258,7 @@ describe('PostWalletServicesStep (post-wallet 2-box onboarding screen)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Verify/i }));
 
     // Now on the 2-box post-wallet services onboarding screen!
-    expect(screen.getByText('Choose Your Local Node Services')).toBeInTheDocument();
+    expect(screen.getByText('Choose local services')).toBeInTheDocument();
     expect(screen.getByTestId('onboarding-indexer-switch')).toHaveAttribute('aria-checked', 'true');
     expect(screen.getByTestId('onboarding-bitcoin-switch')).toHaveAttribute('aria-checked', 'false');
   });

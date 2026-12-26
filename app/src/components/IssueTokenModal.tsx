@@ -7,6 +7,8 @@ import { issuedTokensKey } from '@/lib/wallet-client';
 import { tokenManage } from '@/lib/token-manage-client';
 import { toHexField } from '@/lib/token-utils';
 import { TotpField } from '@/components/ui/TotpField';
+import { ActionIcon } from './ui/ActionIcon';
+import { PublicationConsent } from './ui/PublicationConsent';
 import { ModalOverlay } from '@/components/ui/ModalOverlay';
 import { isValidAmount } from '@/lib/validation';
 
@@ -55,13 +57,15 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
       .catch(() => setError('Could not load the authority address. Verify your wallet before minting.'));
   }, []);
 
+  const [approved, setApproved] = useState(false);
+  const easy = mode === 'easy' && ipfsEnabled;
+  const publish = easy || (mode === 'expert' && metadataFile !== null);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (submitting) return;
     setError(null);
-    const easy = mode === 'easy' && ipfsEnabled;
-    const publish = easy || (mode === 'expert' && metadataFile !== null);
-    if (publish && !window.confirm('Publish the selected token metadata and any logo publicly to IPFS? Files may remain public even if minting fails.')) return;
+    if (publish && !approved) return;
     setSubmitting(true);
 
     const token_supply =
@@ -135,7 +139,6 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
     return (
       <ModalOverlay onClose={onClose} label="Token issued">
         <div className="px-6 py-8 text-center">
-          <div className="w-12 h-12 rounded-full bg-green-900/40 border border-green-700 flex items-center justify-center mx-auto mb-4 text-xl">✓</div>
           <h2 className="text-lg font-semibold text-gray-100 mb-2">Token Issued!</h2>
           <p className="text-sm text-gray-400 mb-4">Your new token ID:</p>
           <span className="inline-flex items-center gap-1 flex-wrap justify-center">
@@ -156,13 +159,13 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
       <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800 shrink-0">
         <h2 className="text-base font-semibold text-gray-100">Issue Fungible Token</h2>
         <div className="flex items-center gap-3">
-          <ModeToggle mode={mode} onChange={setMode} />
-          <button disabled={submitting} onClick={onClose} className="text-gray-500 hover:text-gray-300 text-xl leading-none">✕</button>
+          <ModeToggle mode={mode} onChange={next => { if (!submitting) { setApproved(false); setMode(next); } }} />
+          <button aria-label="Close" disabled={submitting} onClick={onClose} className="grid place-items-center text-gray-400 hover:text-white"><ActionIcon name="close" /></button>
         </div>
       </div>
 
       <form onSubmit={handleSubmit} className="overflow-y-auto flex-1">
-        <div className="px-6 py-4 space-y-4">
+        <div className="px-6 py-4 space-y-4" onChangeCapture={() => setApproved(false)}>
 
           {/* ── Easy mode extra fields ─────────────────────────────────────── */}
           {mode === 'easy' && (
@@ -346,15 +349,16 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
           )}
         </div>
 
-        <div className="px-6 pt-3 pb-1 text-xs text-amber-400/80 bg-gray-900 sticky bottom-0 border-t border-gray-800">
+        <div className="px-6 pt-3 pb-1 text-sm text-amber-300 border-t border-gray-800">
           Issuance burns <span className="font-semibold">100 ML</span> from your wallet (Mintlayer network fee, section 7.2).
         </div>
         <div className="px-6 pt-3 shrink-0 bg-gray-900">
+          {publish && <PublicationConsent checked={approved} onChange={setApproved} disabled={submitting} />}
           <TotpField value={totp} onChange={setTotp} inputRef={totpRef} disabled={submitting} />
         </div>
         <div className="flex gap-3 px-6 py-4 shrink-0 sticky bottom-0 bg-gray-900">
           <button type="button" disabled={submitting} onClick={onClose} className={cancelBtn}>Cancel</button>
-          <button type="submit" disabled={submitting || totp.length !== 6} className={submitBtn}>
+          <button type="submit" disabled={submitting || (publish && !approved) || totp.length !== 6} className={submitBtn}>
             {submitting ? 'Minting…' : 'Mint Token'}
           </button>
         </div>

@@ -4,6 +4,7 @@ import { listUtxos, isWalletNotOpenError, WalletRpcError, type UtxoEntry, type U
 import { consolidateWallet } from '@/lib/consolidate-wallet';
 import { readFormWithinLimit, LOGIN_BODY_LIMIT } from '@/lib/api-utils';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
+import ActionDialog from '@/components/ActionDialog.astro';
 
 let utxos: UtxoEntry[] = [];
 let error: string | null = null;
@@ -61,6 +62,7 @@ function isLocked(output: UtxoOutput): boolean {
 <ManagementLayout title="UTXOs" activeTab="utxos">
   <div class="flex items-center justify-between mb-6">
     <h1 class="text-2xl font-bold text-gray-100">UTXOs</h1>
+    <ActionDialog title="Consolidate" description="Combine funded addresses into one new wallet address. Network fees apply.">
     <form method="POST" class="space-y-2">
       <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
       <input type="hidden" name="action" value="consolidate" />
@@ -73,6 +75,7 @@ function isLocked(output: UtxoOutput): boolean {
         Consolidate
       </button>
     </form>
+    </ActionDialog>
   </div>
 
   {sweepResult && sweepDest && (
@@ -137,7 +140,7 @@ function isLocked(output: UtxoOutput): boolean {
                     <div class="text-gray-600 text-xs mt-0.5">{utxo.outpoint.source_id.type}</div>
                   </td>
                   <td class="px-4 py-3">
-                    <span class="inline-block rounded-full px-2 py-0.5 text-xs font-medium bg-gray-800 text-gray-400">
+                    <span class="text-sm text-gray-300">
                       {utxo.output.type}
                     </span>
                   </td>
@@ -150,8 +153,8 @@ function isLocked(output: UtxoOutput): boolean {
                         Locked
                       </span>
                     ) : (
-                      <span class="inline-block rounded-full px-2 py-0.5 text-xs font-medium bg-mint-900/30 text-mint-500">
-                        Free
+                      <span class="text-sm text-gray-300">
+                        Available
                       </span>
                     )}
                   </td>

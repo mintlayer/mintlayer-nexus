@@ -13,10 +13,9 @@ const isDesktop = isDesktopRuntime();
 ---
 
 <Layout title="Bridge" activeNav="bridge">
-  <h1 class="text-2xl font-semibold text-gray-100 mb-1">Bridge</h1>
-  <p class="text-sm text-gray-500 mb-6">
-    Move tokens between Mintlayer and Ethereum.
-  </p>
+  <h1 class="text-2xl font-semibold text-gray-100 mb-6">Bridge</h1>
   <BridgePanel client:only="react" indexerEnabled={indexerEnabled} isDesktop={isDesktop}
-    readOnly={getBridgeApiUrl().replace(/\/+$/, '') !== getServerBridgeApiUrl().replace(/\/+$/, '')} />
+    readOnly={getBridgeApiUrl().replace(/\/+$/, '') !== getServerBridgeApiUrl().replace(/\/+$/, '')}>
+    <p slot="fallback" class="loading-state" role="status">Loading bridge</p>
+  </BridgePanel>
 </Layout>

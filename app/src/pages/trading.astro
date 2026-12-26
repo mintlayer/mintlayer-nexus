@@ -69,12 +69,12 @@ const initialTab     = initialNFTId ? 'nft' : 'trading';
     <h1 class="text-2xl font-bold text-gray-100">Trading</h1>
   </div>
 
-  <IndexerOfflineBanner description="Some features (browsing all market orders, filtering by trading pair) require the indexer." />
+  <IndexerOfflineBanner description="The market order book and pair filters require the indexer." />
 
   <div id="indexer-syncing" style="display:none"
        class="rounded-lg border border-yellow-700 bg-yellow-900/20 p-4 mb-6 text-yellow-300 text-sm">
     <strong class="block mb-1">Indexer still syncing</strong>
-    Some features may not work as expected until the indexer catches up with the chain.
+    The order book may be incomplete until the scan finishes.
   </div>
 
   {loadError && (

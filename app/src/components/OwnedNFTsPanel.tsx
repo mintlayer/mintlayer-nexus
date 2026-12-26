@@ -109,7 +109,7 @@ export default function OwnedNFTsPanel({ network }: Props) {
   useEffect(() => { load(); }, []);
 
   if (loading) {
-    return <p className="text-sm text-gray-500">Loading…</p>;
+    return <p className="loading-state" role="status">Loading NFTs</p>;
   }
 
   if (error) {

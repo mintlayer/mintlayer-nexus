@@ -21,12 +21,13 @@ const tabs = [
 
 <Layout title={title} activeNav="management">
   <!-- Management sub-nav -->
-  <nav class="flex gap-1 mb-8 border-b border-gray-800 pb-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+  <nav aria-label="Management" class="grid grid-cols-3 sm:flex gap-1 mb-6 border-b border-gray-800">
     {tabs.map(({ href, label, key }) => (
       <a
         href={href}
+        aria-current={activeTab === key ? 'page' : undefined}
         class:list={[
-          'px-4 py-2 text-sm font-medium rounded-t transition-colors -mb-px border-b-2',
+          'inline-flex min-h-11 items-center justify-center px-1 sm:px-3 text-sm font-medium transition-colors border-b-2',
           activeTab === key
             ? 'border-mint-500 text-mint-400 bg-gray-900/40'
             : 'border-transparent text-gray-500 hover:text-gray-300 hover:border-gray-600',

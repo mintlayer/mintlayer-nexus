@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActionModal } from './ui/ActionModal';
+import { SyncRow } from './ChainSyncProgress';
 import {
   createBridgeSdk,
   deriveProgress,
@@ -178,7 +180,8 @@ export default function BridgePanel({
   const [receiver, setReceiver] = useState('');
   const [receiverSuggestion, setReceiverSuggestion] = useState<{ corrected: string; fixedChars: number } | null>(null);
   const [bridgeTotp, setBridgeTotp] = useState('');
-  const bridgeTotpRef = useRef<HTMLInputElement>(null);
+  const [review, setReview] = useState<{ key: string; summary: string; replacesTracking: boolean } | null>(null);
+  const [reviewHold, setReviewHold] = useState(false);
 
   const [ethAccount, setEthAccount] = useState<string | null>(null);
   // ethBalances map lives with the other display maps (below the assets memo).
@@ -693,8 +696,14 @@ export default function BridgePanel({
     setBridgeTotp('');
   }
 
-  async function submit() {
-    if (readOnly || !submission.ready || submission.pending) return;
+  function closeReview() {
+    setReview(null);
+    setBridgeTotp('');
+  }
+
+  async function submit(confirmed = false) {
+    if (readOnly || !submission.ready || submission.pending || busy || submittingRef.current || !indexerReady || addressLoading) return;
+    if (confirmed) closeReview();
     setError(null);
     setInfo(null);
     setReceiverSuggestion(null);
@@ -703,7 +712,7 @@ export default function BridgePanel({
       return;
     }
     if (direction === 'm2e' && !asset.mlTokenId) {
-      setError('Native ML → ETH bridging is not supported from this wallet yet.');
+      setError('This wallet cannot bridge native ML to Ethereum.');
       return;
     }
     if (!amount.trim() || !receiver.trim()) {
@@ -729,7 +738,7 @@ export default function BridgePanel({
         return;
       }
     }
-    if (direction === 'm2e' && !/^\d{6}$/.test(bridgeTotp.trim())) {
+    if (confirmed && direction === 'm2e' && !/^\d{6}$/.test(bridgeTotp.trim())) {
       setError('Enter your 6-digit 2FA code to sign the bridge transaction.');
       return;
     }
@@ -773,15 +782,7 @@ export default function BridgePanel({
     // Starting a new bridge while one is already in flight takes over the
     // single tracked-bridge slot - ask before replacing it.
     const existingFlight = loadInFlight();
-    if (existingFlight && (!trackedProgress || trackedProgress.kind === 'in-progress')) {
-      if (
-        !window.confirm(
-          'You already have a bridge in progress. Start a new one and track it instead? The current one keeps processing in the background.',
-        )
-      ) {
-        return;
-      }
-    }
+    const replacesTracking = !!existingFlight && (!trackedProgress || trackedProgress.kind === 'in-progress');
     const bridgeContract =
       config?.eth_flavor_specific_config?.[flavor]?.bridge_contract_address ??
       '';
@@ -791,11 +792,15 @@ export default function BridgePanel({
           return total !== null ? `\nFee: ${total} ${assetTicker}` : '';
         })()
       : '';
-    if (
-      !window.confirm(
-        `Bridge ${amount.trim()} ${assetTicker}\n${sourceChain} → ${destinationChain}\nReceiver: ${receiver.trim()}${feeSummary}${direction === 'e2m' ? `\nBridge contract: ${bridgeContract}` : ''}\n\nThis cannot be undone. Continue?`,
-      )
-    ) {
+    const summary = `${amount.trim()} ${assetTicker} from ${sourceChain} to ${destinationChain}\nReceiver: ${receiver.trim()}${feeSummary}${direction === 'e2m' ? `\nBridge contract: ${bridgeContract}` : ''}`;
+    const key = JSON.stringify([summary, direction, networkType, asset.ethAddress, asset.mlTokenId, ethAccount, replacesTracking && existingFlight]);
+    if (!confirmed) {
+      setBridgeTotp('');
+      setReview({ key, summary, replacesTracking });
+      return;
+    }
+    if (review?.key !== key) {
+      setError('The transfer details changed. Review them again before sending.');
       return;
     }
 
@@ -885,7 +890,6 @@ export default function BridgePanel({
         }
         if (!(signedRes.headers.get('content-type') ?? '').includes('application/json')) {
           // Proxy interstitial / gateway error page - parse nothing.
-          bridgeTotpRef.current?.focus();
           throw new Error(`Bridge signing failed (HTTP ${signedRes.status}) - no transaction was created.`);
         }
         const signed = await signedRes.json() as { ok: boolean; error?: string; raw_transaction?: string; intent?: string; code_consumed?: boolean };
@@ -897,7 +901,6 @@ export default function BridgePanel({
             : '';
           if (signed.code_consumed) {
             setBridgeTotp('');
-            bridgeTotpRef.current?.focus();
           }
           throw new Error((signed.error ?? 'Failed to create the bridge transaction.') + consumedHint);
         }
@@ -991,8 +994,7 @@ export default function BridgePanel({
     return (
       <div className={card}>
         <div className="flex items-center gap-3 mb-3">
-          <span className="w-2 h-2 rounded-full bg-red-500 shrink-0"></span>
-          <h2 className="text-base font-semibold text-gray-100">Couldn&apos;t check the indexer status</h2>
+          <h2 className="text-base font-semibold text-gray-100">Indexer status unavailable</h2>
         </div>
         <p className="text-sm text-gray-400 mb-4">
           The bridge stays disabled while the indexer status is unknown, so you don&apos;t act on
@@ -1007,7 +1009,6 @@ export default function BridgePanel({
     return (
       <div className={card}>
         <div className="flex items-center gap-3 mb-3">
-          <span className="w-2 h-2 rounded-full bg-red-500 shrink-0"></span>
           <h2 className="text-base font-semibold text-gray-100">The Mintlayer node is unreachable</h2>
         </div>
         {isDesktop ? (
@@ -1037,7 +1038,6 @@ export default function BridgePanel({
     return (
       <div className={card}>
         <div className="flex items-center gap-3 mb-3">
-          <span className="w-2 h-2 rounded-full bg-red-500 shrink-0"></span>
           <h2 className="text-base font-semibold text-gray-100">The indexer is offline</h2>
         </div>
         {isDesktop ? (
@@ -1063,26 +1063,11 @@ export default function BridgePanel({
   }
 
   if (!readOnly && indexerEnabled && indexerStatus && !indexerStatus.synced) {
-    const height = indexerStatus.height ?? 0;
-    const nodeHeight = indexerStatus.nodeHeight ?? 0;
-    const pct = nodeHeight > 0 ? Math.min(100, Math.round((height / nodeHeight) * 100)) : 0;
+    const { height, nodeHeight } = indexerStatus;
     return (
       <div className={card}>
-        <div className="flex items-center gap-3 mb-3">
-          <span className="w-2 h-2 rounded-full bg-yellow-400 animate-pulse shrink-0"></span>
-          <h2 className="text-base font-semibold text-gray-100">The indexer is still syncing</h2>
-        </div>
-        <p className="text-sm text-gray-400 mb-3">
-          The bridge stays disabled until the indexer has caught up with the node, so
-          you don't act on incomplete balances or history.
-        </p>
-        <div className="w-full h-2 rounded-full bg-gray-800 overflow-hidden mb-2">
-          <div className="h-full bg-mint-600 transition-all" style={{ width: `${pct}%` }}></div>
-        </div>
-        <p className="text-xs text-gray-500 font-mono">
-          indexer block #{height.toLocaleString()} / node block #{nodeHeight.toLocaleString()} ({pct}%)
-        </p>
-        <p className="text-xs text-gray-500 mt-2">This page re-checks automatically every 10 seconds.</p>
+        <SyncRow service={{ label: 'Indexer', state: 'Syncing', height: height ?? undefined, target: nodeHeight ?? undefined }} />
+        <p className="text-sm text-gray-400">Transfers become available when the indexer catches up.</p>
       </div>
     );
   }
@@ -1114,26 +1099,34 @@ export default function BridgePanel({
       {submission.pending && !submittingRef.current && (
         <section role="alert" className="space-y-2 break-words rounded-lg border border-amber-700 p-4 text-amber-200">
           <h2 className="font-semibold">Verify the previous deposit before sending again</h2>
-          <p>{submission.pending.amount} {submission.pending.asset} · {submission.pending.direction === 'e2m' ? 'Ethereum → Mintlayer' : 'Mintlayer → Ethereum'} · {new Date(submission.pending.startedAt).toLocaleString()}</p>
+          <p>{submission.pending.amount} {submission.pending.asset} from {submission.pending.direction === 'e2m' ? 'Ethereum to Mintlayer' : 'Mintlayer to Ethereum'} on {new Date(submission.pending.startedAt).toLocaleString()}</p>
           <p className="break-all">Receiver: {submission.pending.receiver}</p>
           {submission.pending.hash && <p className="break-all">Ethereum transaction: {submission.pending.hash}</p>}
           <p>The outcome is unconfirmed. Check the source wallet and contact bridge support if unsure. Clearing this notice does not cancel or reverse a deposit.</p>
+          <button type="button" aria-haspopup="dialog" className="underline min-h-11" onClick={() => setReviewHold(true)}>Review deposit hold</button>
+          {reviewHold && <ActionModal title="Review deposit hold" onClose={() => setReviewHold(false)}>
+          <p className="break-all">{submission.pending.amount} {submission.pending.asset} to {submission.pending.receiver}</p>
+          <p>Check your source wallet first. Clearing the hold does not reverse the transfer.</p>
           <form onSubmit={event => {
             event.preventDefault();
             const form = event.currentTarget;
             const code = String(new FormData(form).get('code') ?? '');
             form.reset();
+            setReviewHold(false);
             void submission.resolve(code);
           }} className="space-y-2">
             <label className="block"><input type="checkbox" required /> I have independently verified the outcome.</label>
             <input name="code" aria-label="Deposit review 2FA code" className={totpInput} inputMode="numeric" required pattern="[0-9]{6}" placeholder="2FA code" />
-            <button type="submit" className="ml-2 underline">Clear hold after verification (minimum five minutes)</button>
+            <p>You can clear the hold five minutes after submission.</p>
+            <button type="submit" className={primaryBtn}>Clear deposit hold</button>
           </form>
+          </ActionModal>}
         </section>
       )}
       {configError && (
-        <div className="rounded-lg border border-red-800 bg-red-900/30 px-4 py-3 text-sm text-red-300">
-          Bridge service unreachable: {configError}
+        <div role="alert" className="rounded-lg border border-amber-800 bg-amber-950/30 px-4 py-3 text-sm text-amber-200">
+          The bridge service is unavailable. Transfers are paused.
+          <details className="mt-2 text-xs"><summary>Connection details</summary><p className="mt-2 break-all">{configError}</p></details>
         </div>
       )}
 
@@ -1158,10 +1151,10 @@ export default function BridgePanel({
       >
         {(
           [
-            { key: 'e2m', label: 'Ethereum → Mintlayer', sub: 'Deposit ERC20, receive ML tokens' },
-            { key: 'm2e', label: 'Mintlayer → Ethereum', sub: 'Bridge ML tokens back to ERC20' },
+            { key: 'e2m', label: 'Ethereum to Mintlayer' },
+            { key: 'm2e', label: 'Mintlayer to Ethereum' },
           ] as const
-        ).map(({ key, label, sub }) => (
+        ).map(({ key, label }) => (
           <button
             key={key}
             type="button"
@@ -1177,7 +1170,6 @@ export default function BridgePanel({
             }`}
           >
             <p className={`text-sm font-semibold ${direction === key ? 'text-mint-300' : 'text-gray-300'}`}>{label}</p>
-            <p className="text-xs text-gray-500 mt-0.5">{sub}</p>
           </button>
         ))}
       </div>
@@ -1301,11 +1293,6 @@ export default function BridgePanel({
             </span>
             {usdPrice !== null && <span>· ${usdPrice.toLocaleString(undefined, { maximumFractionDigits: 6 })}</span>}
             {asset.maxAmountPerRequest && <span>· max {asset.maxAmountPerRequest} per request</span>}
-            {(metaMap[assetTicker]?.tags ?? []).slice(0, 4).map((tag) => (
-              <span key={tag} className="rounded bg-gray-800 px-1.5 py-0.5 text-[10px] text-gray-300">
-                {tag}
-              </span>
-            ))}
           </div>
         )}
 
@@ -1356,17 +1343,18 @@ export default function BridgePanel({
           )}
         </div>
 
-        {direction === 'm2e' && (
-          <div>
-            <label htmlFor="bridge-totp" className="block text-xs text-gray-400 mb-1">2FA code</label>
-            {asset && !asset.mlTokenId && (
-              <p className="mb-1 text-xs text-amber-300">
-                {assetTicker} cannot be bridged ML → ETH from this wallet yet - pick a bridged token.
-              </p>
-            )}
+        {direction === 'm2e' && asset && !asset.mlTokenId && <p className="text-sm text-amber-300">Select a bridged token to send to Ethereum.</p>}
+        {review && !submission.pending && (
+          <ActionModal title="Review bridge transfer" onClose={closeReview}>
+            <p className="whitespace-pre-line break-all">{review.summary}</p>
+            <p className="text-amber-300">You cannot reverse this transfer.</p>
+            <form className="space-y-4" onSubmit={event => { event.preventDefault(); void submit(true); }}>
+            {review.replacesTracking && <label className="block"><input type="checkbox" required /> Track this transfer instead. My previous transfer will continue in the background.</label>}
+            {direction === 'm2e' && <div>
+            <label htmlFor="bridge-totp" className="block text-sm text-gray-300 mb-1">Authenticator code</label>
             <input
               id="bridge-totp"
-              ref={bridgeTotpRef}
+              required pattern="[0-9]{6}" maxLength={6}
               value={bridgeTotp}
               onChange={(e) => setBridgeTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
               placeholder="123456"
@@ -1374,10 +1362,12 @@ export default function BridgePanel({
               autoComplete="one-time-code"
               className={totpInput}
             />
-            <p className="mt-1 text-xs text-gray-500">
-              Mintlayer → Ethereum signs a wallet transaction - confirm it with your authenticator.
-            </p>
-          </div>
+            </div>}
+            <button className={primaryBtn} type="submit" disabled={busy || !indexerReady || addressLoading || (direction === 'm2e' && bridgeTotp.length !== 6)}>
+              {direction === 'm2e' ? `Send ${assetTicker} to bridge` : `Deposit ${assetTicker} with MetaMask`}
+            </button>
+            </form>
+          </ActionModal>
         )}
 
         {error && (
@@ -1401,7 +1391,7 @@ export default function BridgePanel({
             }`}
           >
             <p className="font-semibold text-gray-100 mb-2">
-              Bridging {tracked.amount} {tracked.asset} →{" "}
+              Bridging {tracked.amount} {tracked.asset} to{' '}
               {tracked.destinationChain === 'ML' ? 'Mintlayer' : 'Ethereum'}
             </p>
             <ol className="space-y-1.5 mb-2">
@@ -1423,12 +1413,12 @@ export default function BridgePanel({
                               : 'bg-red-400'
                             : 'bg-mint-400'
                           : 'bg-gray-600'
-                      } ${reached && !terminalMismatch && stepNo === trackedProgress.step && trackedProgress.kind === 'in-progress' ? 'animate-pulse' : ''}`}
+                      }`}
                     />
                     <span className={reached ? 'text-gray-200' : 'text-gray-500'}>
                       {terminalMismatch
                         ? trackedProgress.kind === 'manual'
-                          ? 'Needs manual processing - funds are safe, this takes longer'
+                          ? 'Manual review required. Check the request status before sending again.'
                           : 'Bridge request failed - contact support with the request ID'
                         : label}
                     </span>
@@ -1446,7 +1436,7 @@ export default function BridgePanel({
                       rel="noopener noreferrer"
                       className="text-mint-300 underline hover:opacity-80"
                     >
-                      Deposit on Etherscan ↗
+                      Deposit on Etherscan
                     </a>
                   )}
                 {trackedProgress.mlTxHash && isTxHashLike(trackedProgress.mlTxHash) && (
@@ -1465,8 +1455,7 @@ export default function BridgePanel({
                         route by hash shape, not the live form toggle. */}
                     {isEthTxHash(trackedProgress.mlTxHash)
                       ? 'Payout on Etherscan'
-                      : 'Payout on the Mintlayer explorer'}{' '}
-                    ↗
+                      : 'Payout on the Mintlayer explorer'}
                   </a>
                 )}
                 {tracked.depositTxHash &&
@@ -1478,7 +1467,7 @@ export default function BridgePanel({
                       rel="noopener noreferrer"
                       className="text-mint-300 underline hover:opacity-80"
                     >
-                      Deposit on the Mintlayer explorer ↗
+                      Deposit on the Mintlayer explorer
                     </a>
                   )}
               </p>
@@ -1539,20 +1528,6 @@ export default function BridgePanel({
             role="status"
             className="rounded-lg border border-gray-700 bg-gray-800/60 px-3 py-2 text-sm text-gray-300"
           >
-            <span className="inline-flex items-center gap-2">
-              <span className="flex gap-1" aria-hidden="true">
-                {[1, 2, 3].map((n) => (
-                  <span
-                    key={n}
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      n <= (phase === 'approve' ? 1 : phase === 'deposit' ? 2 : phase === 'signing' ? 2 : 3)
-                        ? 'bg-mint-400'
-                        : 'bg-gray-600'
-                    }`}
-                  />
-                ))}
-              </span>
-            </span>{' '}
             {phaseLabel}
           </div>
         )}
@@ -1561,7 +1536,7 @@ export default function BridgePanel({
           <div className="rounded-lg border border-mint-800/70 bg-mint-950/30 p-4 space-y-3">
             <div>
               <p className="text-sm font-semibold text-gray-100">
-                Sign Ethereum → Mintlayer deposits in your system browser
+                Sign Ethereum deposits in your browser
               </p>
               <p className="text-xs text-gray-400 mt-1">
                 Desktop app windows cannot run browser extensions like MetaMask or Rabby. Open this local Bridge URL in your browser (Chrome, Brave, or Firefox) — it connects directly to your local Mintlayer Nexus node on <code className="font-mono text-gray-300">localhost</code>, fills your ML receive address automatically, and lets your browser wallet sign the ERC-20 deposit.
@@ -1574,7 +1549,7 @@ export default function BridgePanel({
                 onClick={() => void openBridgeInSystemBrowser()}
                 className="rounded-lg bg-mint-700 hover:bg-mint-600 px-4 py-2 text-xs font-semibold text-white transition-colors disabled:opacity-50"
               >
-                {openingSystemBrowser ? 'Opening browser…' : 'Open Bridge in Default Browser ↗'}
+                {openingSystemBrowser ? 'Opening browser…' : 'Open bridge in browser'}
               </button>
               {typeof window !== 'undefined' && (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-900/80 px-2.5 py-1.5 text-xs font-mono text-gray-300">
@@ -1589,14 +1564,12 @@ export default function BridgePanel({
             {connecting ? 'Connecting…' : 'Connect MetaMask'}
           </button>
         ) : (
-          <button onClick={submit} disabled={busy || addressLoading || !submission.ready || !!submission.pending || !config || !indexerReady} className={primaryBtn}>
+          <button type="button" aria-haspopup="dialog" onClick={() => void submit()} disabled={busy || addressLoading || !submission.ready || !!submission.pending || !config || !indexerReady} className={primaryBtn}>
             {busy
               ? 'Working…'
               : !indexerReady
                 ? 'Waiting for the indexer…'
-                : direction === 'e2m'
-                  ? `Deposit ${assetTicker || 'tokens'} to bridge`
-                  : `Send ${assetTicker || 'tokens'} to bridge`}
+                : `Review ${assetTicker || 'token'} transfer`}
           </button>
         )}
       </div>
