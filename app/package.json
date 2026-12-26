@@ -5,7 +5,7 @@
     "node": ">=22.23.4",
     "npm": ">=9.6.5"
   },
-  "version": "1.0.0-rc15",
+  "version": "1.0.0-rc16",
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
