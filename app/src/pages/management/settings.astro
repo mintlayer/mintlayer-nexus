@@ -48,7 +48,7 @@ if (Astro.request.method === 'POST') {
     // service. Redirect (303) so a refresh can't resubmit the toggle.
     advancedUi = form.get('advanced') === '1';
     setPref('ml_advanced_ui', advancedUi);
-    return Astro.redirect('/management/settings', 303);
+    return Astro.redirect(walletReturnPath(Astro.url, '/management/settings'), 303);
   } else if (section === 'password') {
     // Shared logic with /api/settings/password (single source of truth).
     const str = (v: FormDataEntryValue | null) => (typeof v === 'string' ? v : '');
@@ -386,7 +386,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
     <div class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="text-2xl font-semibold text-gray-100">Settings</h1>
-      <form method="post" action="/management/settings" class="flex items-center gap-2">
+      <form method="post" action={walletReturnPath(Astro.url, '/management/settings')} class="flex items-center gap-2">
         <input type="hidden" name="section" value="ui_mode" />
         <input type="hidden" name="advanced" value={advancedUi ? '0' : '1'} />
         <button

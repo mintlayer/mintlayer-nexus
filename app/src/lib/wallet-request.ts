@@ -43,6 +43,18 @@ export async function withWalletRequest(request: Request, probe: Probe, next: ()
   // Astro next accepts an optional rewrite target; never pass the lease's
   // selected-file argument through to it.
   const dispatch = () => next();
+  // Management must remain accessible when a wallet is closed or needs
+  // recovery. Only expose an account selector for a verified open wallet.
+  if (locals && (path === '/management/settings' || path === '/management/wallet' || path === '/management/plugins')) {
+    const expected = pageId ?? renderedWalletId();
+    if (expected) {
+      await withDisplayedWallet(expected, probe.walletInfo, async (_, info) => {
+        try { locals.accounts = accountContext(info, walletNetwork(), url.searchParams); }
+        catch (error) { if (!(error instanceof AccountUnavailable)) throw error; }
+        return new Response(null, { status: 204 });
+      }, true);
+    }
+  }
   if ((request.method === 'GET' && walletPages.has(path)) || (['GET', 'POST'].includes(request.method) && path.startsWith('/staking/pool/'))) {
     const id = pageId ?? renderedWalletId();
     const historyId = path === '/management/transactions' || path.startsWith('/staking/') ? url.searchParams.get('wallet') : null;

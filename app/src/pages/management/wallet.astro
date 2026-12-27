@@ -15,7 +15,9 @@ import {
 } from '@/lib/wallet-rpc';
 import { recoverUnderLease } from '@/lib/wallet-recovery';
 import { lockIfIdle, readWalletStaking, type WalletStaking } from '@/lib/wallet-staking-guard';
-import { resumePreviousSelection, selectedWallet, confirmOpenedWallet } from '@/lib/wallet-selection';
+import { resumePreviousSelection, selectedWallet, confirmOpenedWallet, walletNetwork } from '@/lib/wallet-selection';
+import { accountContext, AccountUnavailable } from '@/lib/accounts';
+import { walletReturnPath } from '@/lib/wallet-request';
 import { requireStepUp, verifyAndBurnTotpCode } from '@/lib/step-up';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import ActionDialog from '@/components/ActionDialog.astro';
@@ -98,7 +100,7 @@ if (Astro.request.method === 'POST') {
   if (action === 'toggle_advanced') {
     advancedUi = !advancedUi;
     setPref('ml_advanced_ui', advancedUi);
-    return Astro.redirect('/management/wallet', 303);
+    return Astro.redirect(walletReturnPath(Astro.url, '/management/wallet'), 303);
   }
 
   try {
@@ -222,6 +224,11 @@ if (Astro.request.method === 'POST') {
 }
 
 // Reopen and recovery (including errors) may have changed the active wallet.
+Astro.locals.accounts = undefined;
+if (sessionState === 'open' && info?.wallet_id && info.wallet_id === Astro.locals.walletId) {
+  try { Astro.locals.accounts = accountContext(info, walletNetwork(), Astro.url.searchParams); }
+  catch (error) { if (!(error instanceof AccountUnavailable)) throw error; }
+}
 if (sessionState === 'open') {
   staking ??= await readWalletStaking(info, Astro.locals.walletId);
   if (isLocked === null && staking !== 'Unknown') isLocked = staking === 'Locked';

@@ -2,6 +2,7 @@ import { accountPath, type AccountContext } from '@/lib/accounts';
 
 const scopedRoutes = new Set([
   '/', '/staking', '/balances', '/management/accounts', '/management/addresses',
+  '/management/wallet', '/management/settings', '/management/plugins',
   '/management/utxos', '/management/transactions', '/trading', '/token-management', '/bridge',
 ]);
 

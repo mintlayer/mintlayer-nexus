@@ -44,6 +44,7 @@ describe('AccountSelector', () => {
 
   it.each([
     '/', '/staking', '/balances', '/management/accounts', '/management/addresses',
+    '/management/wallet', '/management/settings', '/management/plugins',
     '/management/utxos', '/management/transactions', '/trading', '/token-management', '/bridge',
   ])('switches scope on %s without carrying cursors, results or fragments', route => {
     expect(changeAccount(`${route}?account=2&after=abc&success=1&switchFailed=testnet#result`, '0'))
@@ -64,7 +65,7 @@ describe('AccountSelector', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each(['/management/settings', '/bridge/history'])('returns to the dashboard from %s', route => {
+  it.each(['/bridge/history'])('returns to the dashboard from %s', route => {
     expect(changeAccount(`${route}?wallet=A%26B#result`, 'all')).toBe('/?account=all');
   });
 });

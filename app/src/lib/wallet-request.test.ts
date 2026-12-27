@@ -40,6 +40,20 @@ describe('rendered wallet identity', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it.each(['/management/settings', '/management/wallet', '/management/plugins'])('preserves verified tab scope on %s without blocking closed-wallet management', async page => {
+    const request = new Request(`http://localhost${page}?account=1`);
+    const locals: App.Locals = {};
+    const result = await withWalletRequest(request, probe, next, 'B', locals);
+    expect(result.status).toBe(200);
+    expect(locals.accounts?.scope).toBe(1);
+    const other: App.Locals = {};
+    const absent = { ...probe, walletInfo: async () => { throw new Error('closed'); } };
+    expect((await withWalletRequest(request, absent, next, 'B', other)).status).toBe(200);
+    expect(other.accounts).toBeUndefined();
+    expect((await withWalletRequest(request, probe, next, 'wrong', other)).status).toBe(200);
+    expect(other.accounts).toBeUndefined();
+  });
+
   it('does not populate locals for a mismatched wallet', async () => {
     const locals: App.Locals = {};
     const result = await withWalletRequest(new Request('http://localhost/staking'), probe, next, 'A', locals);
