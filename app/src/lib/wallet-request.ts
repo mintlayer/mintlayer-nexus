@@ -23,7 +23,7 @@ export function walletReturnPath(url: URL, target = url.pathname) {
 const walletPages = new Set(['/staking', '/staking/blocks', '/management/accounts', '/trading', '/token-management', '/management/addresses', '/management/utxos', '/management/transactions']);
 const writes = new Set([
   '/api/ipfs-upload',
-  '/api/bridge/ml-intent-tx', '/api/bitcoin/link-seed',
+  '/api/bitcoin/link-seed',
 ]);
 const management = new Set(['/management/wallet', '/management/addresses', '/management/utxos', '/management/settings']);
 
@@ -85,7 +85,7 @@ export async function withWalletRequest(request: Request, probe: Probe, next: ()
     return dispatch();
   };
   const scan = request.method === 'GET' && path === '/api/scan-issued-tokens';
-  if (scan || (request.method === 'POST' && ['/api/transaction-abandon', '/api/stake-trade', '/api/token-manage'].includes(path))) {
+  if (scan || (request.method === 'POST' && ['/api/transaction-abandon', '/api/stake-trade', '/api/token-manage', '/api/bridge/ml-intent-tx'].includes(path))) {
     return withDisplayedWallet(request.headers.get('X-Nexus-Wallet'), probe.walletInfo, (_, info) => dispatchAccount(info), scan);
   }
   if (request.method === 'POST' && writes.has(path)) {

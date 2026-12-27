@@ -86,7 +86,7 @@ describe('rendered wallet identity', () => {
     expect((await post('2', 'all')).status).toBe(409);
   });
 
-  it.each(['/api/transaction-abandon', '/api/stake-trade', '/api/token-manage', '/api/scan-issued-tokens'])('binds %s to a concrete verified account', async path => {
+  it.each(['/api/transaction-abandon', '/api/stake-trade', '/api/token-manage', '/api/scan-issued-tokens', '/api/bridge/ml-intent-tx'])('binds %s to a concrete verified account', async path => {
     const locals: App.Locals = {};
     const headers = new Headers({ 'X-Nexus-Wallet': 'B', 'X-Nexus-Network': (process.env.NETWORK || 'mainnet').toLowerCase() });
     const run = () => withWalletRequest(new Request(`http://localhost${path}`, { method: path.endsWith('scan-issued-tokens') ? 'GET' : 'POST', headers }), probe, next, 'B', locals);

@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { accountPath, type AccountContext, type WalletAccount } from '@/lib/accounts';
 import { ActionModal } from './ui/ActionModal';
 import { SyncRow } from './ChainSyncProgress';
 import {
@@ -147,11 +148,17 @@ interface IndexerStatus {
   synced: boolean;
 }
 
+function accountTitle({ index, name }: WalletAccount) {
+  return `Account ${index}${name?.trim() ? ` — ${name.trim()}` : ''}`;
+}
+
 export default function BridgePanel({
+  context,
   indexerEnabled = false,
   isDesktop: isDesktopProp = false,
-  readOnly = false,
+  readOnly: endpointsDiffer = false,
 }: {
+  context?: AccountContext;
   readOnly?: boolean;
   indexerEnabled?: boolean;
   isDesktop?: boolean;
@@ -186,7 +193,12 @@ export default function BridgePanel({
   const [ethAccount, setEthAccount] = useState<string | null>(null);
   // ethBalances map lives with the other display maps (below the assets memo).
   const [connecting, setConnecting] = useState(false);
-  const [mlAddress, setMlAddress] = useState<string | null>(null);
+  const [choice, setChoice] = useState('');
+  const scopeKey = JSON.stringify([context?.walletId, context?.network, context?.scope, context?.accounts.length]);
+  const selected = context?.scope === 'all' ? choice : context?.scope?.toString();
+  const mlAccount = context?.accounts.find(item => String(item.index) === selected);
+  const account = mlAccount?.index;
+  const addressRequest = useRef(0);
   const [addressLoading, setAddressLoading] = useState(false);
   const [indexerStatus, setIndexerStatus] = useState<IndexerStatus | null>(null);
   const [indexerError, setIndexerError] = useState(false);
@@ -238,45 +250,43 @@ export default function BridgePanel({
   }, []);
 
   // ── Own ML address (receive side for E2M) ───────────────────────────────────
-  const fetchMlAddress = useCallback(async (): Promise<string | null> => {
-    try {
-      const result = await rpc<{ address: string; used: boolean; purpose: string }[]>(
-        'address_show',
-        { account: 0, include_change_addresses: false },
-      );
-      if (!Array.isArray(result)) return null;
-      const first = result.find((a) => a.purpose === 'Receive' && !a.used) ?? result[0];
-      return first?.address ?? null;
-    } catch {
-      return null; /* dashboard shows wallet errors elsewhere */
-    }
-  }, []);
+  // Only the draft belongs to this account. Tracking and the installation-wide
+  // deposit hold must survive a change of account, including an unknown outcome.
+  useLayoutEffect(() => { setChoice(''); }, [scopeKey]);
+  useLayoutEffect(() => {
+    addressRequest.current++;
+    setAddressLoading(false);
+    setAmount('');
+    setReceiver('');
+    setReceiverSuggestion(null);
+    closeReview();
+  }, [scopeKey, account]);
 
-  const loadMlAddress = useCallback(async () => {
-    const address = await fetchMlAddress();
-    if (address) setMlAddress(address);
-  }, [fetchMlAddress]);
-  useEffect(() => {
-    loadMlAddress();
-  }, [loadMlAddress]);
+  function matchesPage() {
+    const page = document.body.dataset;
+    return context && page.walletId === context.walletId && page.network === context.network;
+  }
 
-  /** Fill the receiver with a fresh receive address from the ML wallet. */
   async function useMlAddress() {
+    if (account == null) return;
+    const id = ++addressRequest.current;
     setAddressLoading(true);
     setReceiver('');
     setReceiverSuggestion(null);
-    setMlAddress(null);
     setError(null);
     try {
-      const address = await fetchMlAddress();
-      if (address) {
-        setMlAddress(address);
-        setReceiver(address);
-      } else {
-        setError('Could not load your receive address. Refresh and verify the active wallet before continuing.');
-      }
+      if (!matchesPage()) throw new Error();
+      const result = await rpc<{ address: string; used: boolean; purpose: string }[]>(
+        'address_show', { account, include_change_addresses: false },
+      );
+      if (id !== addressRequest.current) return;
+      const first = result.find(a => a.purpose === 'Receive' && !a.used) ?? result.find(a => a.purpose === 'Receive');
+      if (!matchesPage() || !first?.address) throw new Error();
+      setReceiver(first.address);
+    } catch {
+      if (id === addressRequest.current) setError('Could not load your receive address. Refresh and verify the active wallet before continuing.');
     } finally {
-      setAddressLoading(false);
+      if (id === addressRequest.current) setAddressLoading(false);
     }
   }
 
@@ -702,8 +712,12 @@ export default function BridgePanel({
   }
 
   async function submit(confirmed = false) {
-    if (readOnly || !submission.ready || submission.pending || busy || submittingRef.current || !indexerReady || addressLoading) return;
+    if (readOnly || !mlAccount || account == null || !submission.ready || submission.pending || busy || submittingRef.current || !indexerReady || addressLoading) return;
     if (confirmed) closeReview();
+    if (!matchesPage()) {
+      setError('Wallet changed. Refresh and verify your wallet before continuing.');
+      return;
+    }
     setError(null);
     setInfo(null);
     setReceiverSuggestion(null);
@@ -792,8 +806,9 @@ export default function BridgePanel({
           return total !== null ? `\nFee: ${total} ${assetTicker}` : '';
         })()
       : '';
-    const summary = `${amount.trim()} ${assetTicker} from ${sourceChain} to ${destinationChain}\nReceiver: ${receiver.trim()}${feeSummary}${direction === 'e2m' ? `\nBridge contract: ${bridgeContract}` : ''}`;
-    const key = JSON.stringify([summary, direction, networkType, asset.ethAddress, asset.mlTokenId, ethAccount, replacesTracking && existingFlight]);
+    const accountRole = direction === 'm2e' ? 'Mintlayer source' : 'Mintlayer account for address lookup';
+    const summary = `${amount.trim()} ${assetTicker} from ${sourceChain} to ${destinationChain}\n${accountRole}: ${accountTitle(mlAccount)}\nReceiver: ${receiver.trim()}${feeSummary}${direction === 'e2m' ? `\nBridge contract: ${bridgeContract}` : ''}`;
+    const key = JSON.stringify([scopeKey, account, summary, direction, networkType, asset.ethAddress, asset.mlTokenId, ethAccount, replacesTracking && existingFlight]);
     if (!confirmed) {
       setBridgeTotp('');
       setReview({ key, summary, replacesTracking });
@@ -869,8 +884,9 @@ export default function BridgePanel({
         setPhase('signing');
         const signedRes = await fetch('/api/bridge/ml-intent-tx', {
           method: 'POST',
-          headers: { ...walletHeaders(), 'Content-Type': 'application/json' },
+          headers: { ...walletHeaders(account), 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            account,
             token_id: asset.mlTokenId,
             ticker: asset.ticker,
             destination: config?.eth_flavor_specific_config?.[flavor]?.m2e?.deposit_tx_destination,
@@ -966,6 +982,7 @@ export default function BridgePanel({
   const busy = phase === 'approve' || phase === 'deposit' || phase === 'signing' || phase === 'submitting' || phase === 'polling';
   const receiverLabel = direction === 'e2m' ? 'Your Mintlayer address (receiver)' : 'Your Ethereum address (receiver)';
 
+  const bridgePath = account == null ? '/bridge' : accountPath('/bridge', account);
   async function openBridgeInSystemBrowser() {
     setOpeningSystemBrowser(true);
     setError(null);
@@ -973,7 +990,7 @@ export default function BridgePanel({
       const res = await fetch('/api/desktop/open-browser', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: '/bridge' }),
+        body: JSON.stringify({ path: bridgePath }),
       });
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; url?: string; error?: string };
       if (!res.ok || data.ok === false) {
@@ -990,8 +1007,14 @@ export default function BridgePanel({
   }
 
   // ── Gating cards ──────────────────────────────────────────────────────────────
-  if (!readOnly && indexerEnabled && indexerError) {
-    return (
+  // Gate deposits, not the global hold, tracking or shared browser history.
+  let depositNotice = null;
+  if (endpointsDiffer) {
+    depositNotice = <p role="alert">Bridge deposits are disabled: the signing and broadcast endpoints do not match. You can still track previous transfers.</p>;
+  } else if (!context) {
+    depositNotice = <p role="alert">Bridge deposits are disabled. Open and verify your Mintlayer wallet and account, then refresh. You can still track previous transfers.</p>;
+  } else if (indexerEnabled && indexerError) {
+    depositNotice = (
       <div className={card}>
         <div className="flex items-center gap-3 mb-3">
           <h2 className="text-base font-semibold text-gray-100">Indexer status unavailable</h2>
@@ -1003,10 +1026,8 @@ export default function BridgePanel({
         <button onClick={loadIndexerStatus} className={primaryBtn + ' w-auto px-4'}>Retry</button>
       </div>
     );
-  }
-
-  if (!readOnly && indexerEnabled && indexerStatus && !indexerStatus.nodeUp) {
-    return (
+  } else if (indexerEnabled && indexerStatus && !indexerStatus.nodeUp) {
+    depositNotice = (
       <div className={card}>
         <div className="flex items-center gap-3 mb-3">
           <h2 className="text-base font-semibold text-gray-100">The Mintlayer node is unreachable</h2>
@@ -1029,13 +1050,11 @@ export default function BridgePanel({
         <button onClick={loadIndexerStatus} className={primaryBtn + ' w-auto px-4'}>Retry</button>
       </div>
     );
-  }
-
-  if (!readOnly && indexerEnabled && indexerStatus && !indexerStatus.up) {
+  } else if (indexerEnabled && indexerStatus && !indexerStatus.up) {
     // Distinguish "indexer down" from "still syncing" - both leave synced
     // false, but a down indexer would otherwise render as syncing block #0
     // (0%) forever with no hint that anything is actually wrong.
-    return (
+    depositNotice = (
       <div className={card}>
         <div className="flex items-center gap-3 mb-3">
           <h2 className="text-base font-semibold text-gray-100">The indexer is offline</h2>
@@ -1060,11 +1079,9 @@ export default function BridgePanel({
         <button onClick={loadIndexerStatus} className={primaryBtn + ' w-auto px-4'}>Retry</button>
       </div>
     );
-  }
-
-  if (!readOnly && indexerEnabled && indexerStatus && !indexerStatus.synced) {
+  } else if (indexerEnabled && indexerStatus && !indexerStatus.synced) {
     const { height, nodeHeight } = indexerStatus;
-    return (
+    depositNotice = (
       <div className={card}>
         <SyncRow service={{ label: 'Indexer', state: 'Syncing', height: height ?? undefined, target: nodeHeight ?? undefined }} />
         <p className="text-sm text-gray-400">Transfers become available when the indexer catches up.</p>
@@ -1072,6 +1089,7 @@ export default function BridgePanel({
     );
   }
 
+  const readOnly = !!depositNotice || !mlAccount;
   const phaseState =
     phase === 'done' ? 'ok' : phase === 'failed' || phase === 'manual' ? 'bad' : 'busy';
   const phaseLabel =
@@ -1102,7 +1120,7 @@ export default function BridgePanel({
           <p>{submission.pending.amount} {submission.pending.asset} from {submission.pending.direction === 'e2m' ? 'Ethereum to Mintlayer' : 'Mintlayer to Ethereum'} on {new Date(submission.pending.startedAt).toLocaleString()}</p>
           <p className="break-all">Receiver: {submission.pending.receiver}</p>
           {submission.pending.hash && <p className="break-all">Ethereum transaction: {submission.pending.hash}</p>}
-          <p>The outcome is unconfirmed. Check the source wallet and contact bridge support if unsure. Clearing this notice does not cancel or reverse a deposit.</p>
+          <p>This hold applies to all wallets and accounts. The outcome is unconfirmed. Check the source wallet and contact bridge support if unsure. Clearing this notice does not cancel or reverse a deposit.</p>
           <button type="button" aria-haspopup="dialog" className="underline min-h-11" onClick={() => setReviewHold(true)}>Review deposit hold</button>
           {reviewHold && <ActionModal title="Review deposit hold" onClose={() => setReviewHold(false)}>
           <p className="break-all">{submission.pending.amount} {submission.pending.asset} to {submission.pending.receiver}</p>
@@ -1130,7 +1148,19 @@ export default function BridgePanel({
         </div>
       )}
 
-      {readOnly && <p role="alert">Bridge deposits are disabled: the signing and broadcast endpoints do not match. You can still track previous transfers.</p>}
+      {depositNotice}
+      {!depositNotice && context && (context.scope === 'all' ? (
+        <label className="block text-sm text-gray-300">
+          Mintlayer account
+          <select className={input + ' mt-1'} value={choice} disabled={busy || submittingRef.current}
+            onChange={event => setChoice(event.currentTarget.value)}>
+            <option value="" disabled>Choose an account</option>
+            {context.accounts.map(item => <option key={item.index} value={item.index}>{accountTitle(item)}</option>)}
+          </select>
+        </label>
+      ) : mlAccount && context.accounts.length > 1 && (
+        <p className="text-sm text-gray-300 break-all">Mintlayer account: {accountTitle(mlAccount)}</p>
+      ))}
       {!readOnly && <>
       {/* ── Direction toggle ── */}
       <div
@@ -1391,7 +1421,7 @@ export default function BridgePanel({
             }`}
           >
             <p className="font-semibold text-gray-100 mb-2">
-              Bridging {tracked.amount} {tracked.asset} to{' '}
+              Tracked on this browser: {tracked.amount} {tracked.asset} to{' '}
               {tracked.destinationChain === 'ML' ? 'Mintlayer' : 'Ethereum'}
             </p>
             <ol className="space-y-1.5 mb-2">
@@ -1539,7 +1569,7 @@ export default function BridgePanel({
                 Sign Ethereum deposits in your browser
               </p>
               <p className="text-xs text-gray-400 mt-1">
-                Desktop app windows cannot run browser extensions like MetaMask or Rabby. Open this local Bridge URL in your browser (Chrome, Brave, or Firefox) — it connects directly to your local Mintlayer Nexus node on <code className="font-mono text-gray-300">localhost</code>, fills your ML receive address automatically, and lets your browser wallet sign the ERC-20 deposit.
+                Desktop app windows cannot run browser extensions like MetaMask or Rabby. Open this local Bridge URL in your browser (Chrome, Brave, or Firefox) — it connects directly to your local Mintlayer Nexus node on <code className="font-mono text-gray-300">localhost</code>, where you can choose a receive address and sign the ERC-20 deposit with your browser wallet.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1553,8 +1583,8 @@ export default function BridgePanel({
               </button>
               {typeof window !== 'undefined' && (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-gray-700 bg-gray-900/80 px-2.5 py-1.5 text-xs font-mono text-gray-300">
-                  {`${window.location.origin}/bridge`}
-                  <CopyButton value={`${window.location.origin}/bridge`} title="Copy local Bridge URL" />
+                  {`${window.location.origin}${bridgePath}`}
+                  <CopyButton value={`${window.location.origin}${bridgePath}`} title="Copy local Bridge URL" />
                 </span>
               )}
             </div>

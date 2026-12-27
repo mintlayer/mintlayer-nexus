@@ -15,8 +15,8 @@ import {
 } from '@/lib/bridge-sdk/bridge-history';
 
 /**
- * "Your recent bridges" - the local (per-browser) history of the user's
- * own bridge requests, with live status refresh for open rows and
+ * Browser history is shared across wallets and accounts. Includes
+ * live status refresh for open rows and
  * explorer links for both legs. All storage access is fail-closed.
  */
 
@@ -193,7 +193,7 @@ export default function BridgeHistorySection({
         className="flex min-h-[44px] w-full items-center justify-between text-left"
       >
         <h2 className="text-base font-semibold text-gray-100">
-          Your recent bridges ({entries.length})
+          Recent bridges on this browser ({entries.length})
         </h2>
         <span className={expanded ? 'rotate-180' : ''}><ActionIcon name="expand" /></span>
       </button>

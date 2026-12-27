@@ -50,16 +50,28 @@ function mockAgentsConfig() {
   mockFetch.mockResolvedValueOnce(new Response(JSON.stringify(CONFIG), { status: 200 }));
 }
 
-function makeCtx(body: unknown) {
+function makeCtx(body: unknown, targetAccount: number | null = 1) {
   return {
+    locals: { targetAccount: targetAccount ?? undefined },
     request: new Request('http://localhost/api/bridge/ml-intent-tx', {
       method: 'POST',
-      body: JSON.stringify({ ticker: 'CRV', destination: 'tmt1deposit', ...(body as object) }),
+      body: JSON.stringify({ account: 1, ticker: 'CRV', destination: 'tmt1deposit', ...(body as object) }),
     }),
   } as never;
 }
 
 describe('POST /api/bridge/ml-intent-tx', () => {
+  it('rejects a missing, invalid or mismatched verified account before config lookup or step-up', async () => {
+    const { POST } = await import('@/pages/api/bridge/ml-intent-tx');
+    const transfer = { token_id: 'crv', amount: '1', intent: '0x' + '1'.repeat(40) };
+    for (const [target, account] of [[null, 1], [1, undefined], [1, '1'], [1, 0], [0, 'all'], [-1, -1], [1.5, 1.5], [2 ** 31, 2 ** 31]] as const) {
+      expect((await POST(makeCtx({ ...transfer, account }, target))).status).toBe(409);
+    }
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(requireStepUp).not.toHaveBeenCalled();
+    expect(rpcCall).not.toHaveBeenCalled();
+  });
+
   it('stops before signing if the network, endpoint or destination changed', async () => {
     const { POST } = await import('@/pages/api/bridge/ml-intent-tx');
     const transfer = { token_id: 'crv', amount: '1', intent: '0x' + '1'.repeat(40) };
@@ -166,12 +178,12 @@ describe('POST /api/bridge/ml-intent-tx', () => {
     expect(res.status).toBe(503);
   });
 
-  it('creates the intent tx via rpcCall and returns raw tx + intent', async () => {
+  it.each([0, 1])('creates the intent tx on verified account %i and returns raw tx + intent', async account => {
     mockAgentsConfig();
     vi.mocked(rpcCall).mockResolvedValueOnce({ transaction: 'ff00', signed_intent: 'aa00' });
     const { POST } = await import('@/pages/api/bridge/ml-intent-tx');
     const res = await POST(
-      makeCtx({ token_id: 'crv', amount: '2.5', intent: '0x1111111111111111111111111111111111111111' }),
+      makeCtx({ account, token_id: 'crv', amount: '2.5', intent: '0x1111111111111111111111111111111111111111' }, account),
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
@@ -179,7 +191,7 @@ describe('POST /api/bridge/ml-intent-tx', () => {
     expect(body.intent).toBe('aa00');
     expect(vi.mocked(rpcCall)).toHaveBeenCalledWith(
       'token_make_tx_to_send_with_intent',
-      expect.objectContaining({ token_id: 'crv', amount: '2.5' }),
+      expect.objectContaining({ account, token_id: 'crv', amount: '2.5' }),
       expect.objectContaining({ timeoutMs: 120_000 }),
     );
   });

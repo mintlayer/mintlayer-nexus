@@ -24,7 +24,8 @@ import { validateEvmAddress } from '@/lib/bridge-sdk/addresses';
  *  - Wallet/bridge internals are never echoed to the client; only
  *    whitelisted, user-fixable error classes pass through.
  *
- * Body: { token_id, amount, intent, totp_code }
+ * Body: { account, ticker, destination, token_id, amount, intent, totp_code }
+ *  - account: numeric index matching the middleware-verified wallet headers
  *  - token_id: Mintlayer token id (must be a bridged ML token)
  *  - amount:   decimal amount string (token units)
  *  - intent:   destination Ethereum address (0x…)
@@ -80,12 +81,17 @@ function safeWalletError(err: unknown): { message: string; status: number } {
   return { message: 'Wallet service unavailable', status: 503 };
 }
 
-export const POST: APIRoute = async ({ request, clientAddress }) => {
+export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
   let body: Record<string, unknown> = {};
   try {
     body = await request.json();
   } catch {
     return json({ ok: false, error: 'Invalid request body' }, 400);
+  }
+
+  const account = locals?.targetAccount;
+  if (typeof account !== 'number' || !Number.isSafeInteger(account) || account < 0 || account >= 2 ** 31 || body?.account !== account) {
+    return json({ ok: false, error: 'Account changed or unavailable. Refresh and check the source account.' }, 409);
   }
 
   const tokenId = typeof body.token_id === 'string' ? body.token_id.trim() : '';
@@ -155,7 +161,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     const result = await rpcCall<{ transaction?: string; signed_intent?: string }>(
       'token_make_tx_to_send_with_intent',
       {
-        account: 0,
+        account,
         token_id: tokenId,
         address: destination,
         amount,
