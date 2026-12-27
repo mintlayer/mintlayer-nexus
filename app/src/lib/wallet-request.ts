@@ -1,6 +1,6 @@
 import { LOGIN_BODY_LIMIT, readFormWithinLimit } from './api-utils';
 import { WalletBusy, selectedWallet, walletNetwork, withDisplayedWallet, withWalletLifecycle } from './wallet-selection';
-import { AccountUnavailable, accountContext } from './accounts';
+import { AccountUnavailable, accountContext, accountTarget, requestAccount } from './accounts';
 
 // Capture before rendering wallet-dependent data, not when a user submits a
 // potentially old form. Do not query the daemon to fill in a missing binding.
@@ -23,7 +23,6 @@ export function walletReturnPath(url: URL, target = url.pathname) {
 const walletPages = new Set(['/staking', '/staking/blocks', '/management/accounts', '/trading', '/token-management', '/management/addresses', '/management/utxos', '/management/transactions']);
 const writes = new Set([
   '/api/ipfs-upload',
-  '/api/stake-trade', '/api/token-manage', '/api/transaction-abandon',
   '/api/bridge/ml-intent-tx', '/api/bitcoin/link-seed',
 ]);
 const management = new Set(['/management/wallet', '/management/addresses', '/management/utxos', '/management/settings']);
@@ -68,8 +67,29 @@ export async function withWalletRequest(request: Request, probe: Probe, next: ()
     if (response.status === 409) return new Response('Wallet or account changed or unavailable. Return to the dashboard and verify the wallet before continuing.', { status: 409 });
     return response;
   }
-  if ((request.method === 'POST' && writes.has(path)) || (request.method === 'GET' && path === '/api/scan-issued-tokens')) {
-    return withDisplayedWallet(request.headers.get('X-Nexus-Wallet'), probe.walletInfo, dispatch, request.method === 'GET');
+  const dispatchAccount = async (info: Awaited<ReturnType<Probe['walletInfo']>>, form?: FormData) => {
+    let context;
+    try {
+      context = accountContext(info, walletNetwork(), url.searchParams);
+    } catch (error) {
+      if (!(error instanceof AccountUnavailable)) throw error;
+      return Response.json({ ok: false, error: error.message }, { status: 409 });
+    }
+    const target = form ? accountTarget(context, {
+      walletId: form.get('wallet_id'), network: form.get('network'), account: form.get('account'),
+    }) : requestAccount(context, request.headers);
+    if (target === null || (form && ['wallet_id', 'network', 'account'].some(field => form.getAll(field).length !== 1))) {
+      return Response.json({ ok: false, error: 'Account changed or unavailable. Check the account and try again.' }, { status: 409 });
+    }
+    if (locals) { locals.accounts = context; locals.targetAccount = target; }
+    return dispatch();
+  };
+  const scan = request.method === 'GET' && path === '/api/scan-issued-tokens';
+  if (scan || (request.method === 'POST' && ['/api/transaction-abandon', '/api/stake-trade', '/api/token-manage'].includes(path))) {
+    return withDisplayedWallet(request.headers.get('X-Nexus-Wallet'), probe.walletInfo, (_, info) => dispatchAccount(info), scan);
+  }
+  if (request.method === 'POST' && writes.has(path)) {
+    return withDisplayedWallet(request.headers.get('X-Nexus-Wallet'), probe.walletInfo, dispatch);
   }
   if (request.method !== 'POST') return next();
   if (!management.has(path)) return next();
@@ -99,6 +119,9 @@ export async function withWalletRequest(request: Request, probe: Probe, next: ()
         return conflict();
       }
     }
+  }
+  if (path === '/management/addresses' || path === '/management/utxos') {
+    return withDisplayedWallet(expected, probe.walletInfo, (_, info) => dispatchAccount(info, form));
   }
   return withDisplayedWallet(expected, probe.walletInfo, dispatch);
 }

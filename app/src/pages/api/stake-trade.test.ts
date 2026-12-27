@@ -70,8 +70,8 @@ function req(body: unknown): Request {
   });
 }
 
-function ctx(body: unknown) {
-  return { request: req(body) } as never;
+function ctx(body: unknown, targetAccount: number | null = 0) {
+  return { request: req(body), locals: { targetAccount } } as never;
 }
 
 describe('stake-trade endpoint', () => {
@@ -156,6 +156,18 @@ describe('stake-trade endpoint', () => {
     const submit = (p: typeof params) => POST(ctx({ action: 'staking_create_pool', params: p, totp_code: '654321' }));
     expect((await submit(params)).status).toBe(200);
     expect((await submit({ ...params, amount: { decimal: '0' } })).status).toBe(400);
+  });
+
+  it('supports nonzero sources and rejects missing or mixed account approvals before step-up', async () => {
+    const action = { action: 'delegation_stake', params: { ...VALID.delegation_stake, account: 2 } };
+    const other = { action: 'order_conclude', params: VALID.order_conclude };
+    expect((await POST(ctx({ actions: [action, other] }, 2))).status).toBe(400);
+    expect((await POST(ctx(other, null))).status).toBe(409);
+    expect(requireStepUp).not.toHaveBeenCalled();
+    expect(rpcCall).not.toHaveBeenCalled();
+    vi.mocked(rpcCall).mockResolvedValue({ tx_id: 'test' });
+    expect((await POST(ctx(action, 2))).status).toBe(200);
+    expect(rpcCall).toHaveBeenCalledExactlyOnceWith(action.action, action.params);
   });
 
   it('executes a single action end to end', async () => {

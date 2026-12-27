@@ -1,10 +1,14 @@
 ---
 import ManagementLayout from '@/layouts/ManagementLayout.astro';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
-import { listTransactions, listPendingTransactions, getTransactionSignedRaw, isWalletNotOpenError, getTokensInfo, WalletRpcError, type TransactionInfo } from '@/lib/wallet-rpc';
-import { decodeSignedTransaction, outputVariant, isTransferOutput, outputValueLabel, tokenIdsOfOutput, type DecodedTransaction } from '@/lib/tx-decoder';
+import { accountLabel, accountPath, type WalletAccount } from '@/lib/accounts';
+import { transactionHistory } from '@/lib/transaction-accounts';
+import { getTokensInfo } from '@/lib/wallet-rpc';
+import { outputVariant, isTransferOutput, outputValueLabel, tokenIdsOfOutput, type DecodedTransaction } from '@/lib/tx-decoder';
 
-const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
+const context = Astro.locals.accounts;
+if (!context) return new Response('Account unavailable. Refresh the wallet.', { status: 409 });
+const network = context.network;
 // Three-way map: regtest/signet have no public explorer, links degrade to text.
 const EXPLORER_BASE = (process.env.ML_EXPLORER_URL ?? (
   network === 'mainnet'
@@ -14,29 +18,12 @@ const EXPLORER_BASE = (process.env.ML_EXPLORER_URL ?? (
       : ''
 )).replace(/\/+$/, '');
 
-let transactions: TransactionInfo[] = [];
-let pending: string[] = [];
-let details: Map<string, DecodedTransaction | null> = new Map();
-let error: string | null = null;
+const history = await transactionHistory(context);
+const { transactions, pending } = history ?? { transactions: [], pending: [] };
+const historyPath = `/management/transactions?wallet=${encodeURIComponent(context.walletId)}`;
 
-try {
-  [transactions, pending] = await Promise.all([
-    listTransactions(0, 50),
-    listPendingTransactions(0),
-  ]);
-
-  const rawResults = await Promise.allSettled(
-    transactions.map((tx) => getTransactionSignedRaw(tx.id, 0)),
-  );
-  rawResults.forEach((result, i) => {
-    const hex = result.status === 'fulfilled' ? result.value : null;
-    details.set(transactions[i].id, decodeSignedTransaction(hex));
-  });
-} catch (err) {
-  if (isWalletNotOpenError(err)) {
-    return new Response(null, { status: 302, headers: { Location: '/' } });
-  }
-  error = err instanceof WalletRpcError ? err.message : (err as Error).message;
+function sourceLabel(account: WalletAccount) {
+  return account.name?.trim() ? `${accountLabel(account)} (#${account.index})` : accountLabel(account);
 }
 
 // Resolve token precisions once (batched) so transfer amounts render as
@@ -45,7 +32,7 @@ try {
 const tokenDecimals = new Map<string, number>();
 try {
   const ids = [...new Set(
-    [...details.values()].flatMap(d => d?.outputs ?? []).flatMap(tokenIdsOfOutput),
+    transactions.flatMap(tx => tx.detail?.outputs ?? []).flatMap(tokenIdsOfOutput),
   )];
   if (ids.length > 0) {
     for (const info of await getTokensInfo(ids)) {
@@ -80,24 +67,27 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
 <ManagementLayout title="Transactions" activeTab="transactions">
   <h1 class="text-2xl font-bold text-gray-100 mb-6">Transactions</h1>
 
-  {error && (
+  {!history && (
     <div class="rounded-lg border border-red-700 bg-red-900/30 p-4 text-red-300 text-sm mb-6">
-      <strong class="font-semibold">Error loading transactions:</strong> {error}
+      Could not load a consistent history for all selected accounts. Refresh to try again.
     </div>
   )}
 
   <!-- Pending transactions -->
-  {!error && pending.length > 0 && (
+  {history && pending.length > 0 && (
     <div class="mb-8" id="pending-section">
       <div class="flex items-center justify-between mb-3">
         <h2 class="text-base font-semibold text-gray-200" id="pending-heading">Pending ({pending.length})</h2>
-        <button
-          type="button"
-          id="abandon-all-btn"
-          class="rounded-lg border border-red-800 px-3 py-1 text-xs font-semibold text-red-400 transition-colors hover:bg-red-900/30 disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          Abandon All
-        </button>
+        {context.scope !== 'all' && (
+          <button
+            type="button"
+            id="abandon-all-btn"
+            data-account={context.scope}
+            class="rounded-lg border border-red-800 px-3 py-1 text-xs font-semibold text-red-400 transition-colors hover:bg-red-900/30 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            Abandon All
+          </button>
+        )}
       </div>
       <div id="abandon-error" class="hidden rounded-lg border border-red-700 bg-red-900/30 p-3 text-red-300 text-xs mb-3"></div>
       <div class="rounded-xl border border-yellow-800/50 bg-yellow-900/10 overflow-x-auto">
@@ -105,12 +95,13 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
           <thead>
             <tr class="border-b border-yellow-800/30 text-left text-xs text-gray-500 uppercase tracking-wider">
               <th class="px-4 py-3">Transaction ID</th>
+              <th class="px-4 py-3">Account</th>
               <th class="px-4 py-3 text-right">Status</th>
               <th class="px-4 py-3"></th>
             </tr>
           </thead>
           <tbody class="divide-y divide-yellow-800/20" id="pending-tbody">
-            {pending.map((txId) => (
+            {pending.map(({ id: txId, accounts }) => (
               <tr class="hover:bg-yellow-900/10 transition-colors" data-pending-row={txId}>
                 <td class="px-4 py-3 font-mono text-xs text-gray-300">
                   <span title={txId}>{truncateTxId(txId)}</span>
@@ -126,19 +117,31 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
                     </svg>
                   </button>
                 </td>
+                <td class="px-4 py-3 text-xs text-gray-300">{accounts.map(sourceLabel).join(', ')}</td>
                 <td class="px-4 py-3 text-right">
                   <span class="text-sm text-amber-300">
                     Pending
                   </span>
                 </td>
                 <td class="px-4 py-3 text-right">
-                  <button
-                    type="button"
-                    class="abandon-btn rounded-lg border border-red-800/60 px-2.5 py-1 text-xs font-semibold text-red-400/80 transition-colors hover:bg-red-900/30 hover:border-red-800 disabled:opacity-40 disabled:cursor-not-allowed"
-                    data-abandon-tx={txId}
-                  >
-                    Abandon
-                  </button>
+                  {accounts.length === 1 ? (
+                    <button
+                      type="button"
+                      class="abandon-btn rounded-lg border border-red-800/60 px-2.5 py-1 text-xs font-semibold text-red-400/80 transition-colors hover:bg-red-900/30 hover:border-red-800 disabled:opacity-40 disabled:cursor-not-allowed"
+                      data-abandon-tx={txId}
+                      data-account={accounts[0].index}
+                      data-source-label={sourceLabel(accounts[0])}
+                    >
+                      Abandon
+                    </button>
+                  ) : (
+                    <div class="text-xs text-gray-400">
+                      Select an account to review:
+                      {accounts.map(account => (
+                        <a class="block text-mint-400" href={accountPath(historyPath, account.index)}>{sourceLabel(account)}</a>
+                      ))}
+                    </div>
+                  )}
                 </td>
               </tr>
             ))}
@@ -149,7 +152,7 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
   )}
 
   <!-- Confirmed transactions -->
-  {!error && (
+  {history && (
     <div>
       <h2 class="text-base font-semibold text-gray-200 mb-3">
         Confirmed {transactions.length > 0 ? `(last ${transactions.length})` : ''}
@@ -164,6 +167,7 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
               <tr class="border-b border-gray-800 bg-gray-900/60 text-left text-xs text-gray-500 uppercase tracking-wider">
                 <th class="px-4 py-3">Time</th>
                 <th class="px-4 py-3">Transaction ID</th>
+                <th class="px-4 py-3">Account</th>
                 <th class="px-4 py-3 text-right">Block</th>
                 <th class="px-4 py-3">Output Type</th>
                 <th class="px-4 py-3 text-right">In / Out</th>
@@ -171,7 +175,7 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
             </thead>
             <tbody class="divide-y divide-gray-800/60">
               {transactions.map((tx) => {
-                const detail = details.get(tx.id);
+                const { detail } = tx;
                 return (
                   <tr class="bg-gray-900 hover:bg-gray-800/60 transition-colors">
                     <!-- Time -->
@@ -207,6 +211,8 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
                       </button>
                     </td>
 
+                    <td class="px-4 py-3 text-xs text-gray-300">{tx.accounts.map(sourceLabel).join(', ')}</td>
+
                     <!-- Block height -->
                     <td class="px-4 py-3 text-right text-gray-400 tabular-nums">
                       {tx.height.toLocaleString()}
@@ -235,6 +241,7 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
 <dialog id="abandon-dialog" aria-labelledby="abandon-title" class="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-lg max-h-[90dvh] rounded-xl border border-gray-700 bg-gray-900 p-6 text-gray-100 backdrop:bg-black/70">
   <form method="dialog" class="space-y-4">
     <h2 id="abandon-title" class="text-lg font-semibold">Abandon transaction</h2>
+    <p id="abandon-source" class="break-all text-sm"></p>
     <p id="abandon-id" class="break-all text-xs font-mono"></p>
     <p class="text-sm text-amber-300">This releases the reserved inputs in your wallet. It does not cancel a transaction already broadcast to the network.</p>
     <AuthenticatorCode id="abandon-code" />
@@ -246,9 +253,10 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
 </dialog>
 <script>
   import { walletHeaders } from '@/lib/wallet-client';
-  function askTotp(txId: string): Promise<string | null> {
+  function askTotp(txId: string, source: string): Promise<string | null> {
     const dialog = document.querySelector<HTMLDialogElement>('#abandon-dialog')!;
     const input = dialog.querySelector<HTMLInputElement>('#abandon-code')!;
+    dialog.querySelector('#abandon-source')!.textContent = `Source: ${source}`;
     dialog.querySelector('#abandon-id')!.textContent = txId;
     dialog.returnValue = '';
     input.value = '';
@@ -264,18 +272,22 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
 
   class StopBatch extends Error {}
 
-  async function abandonTx(txId: string): Promise<boolean> {
-    const totp = await askTotp(txId);
+  type AbandonTarget = {
+    txId: string; account: number; source: string; headers: Record<string, string>; row: HTMLTableRowElement;
+  };
+
+  async function abandonTx({ txId, account, source, headers, row }: AbandonTarget): Promise<boolean> {
+    const totp = await askTotp(txId, source);
     if (totp === null) return false;
     const res = await fetch('/api/transaction-abandon', {
       method: 'POST',
-      headers: { ...walletHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ totp_code: totp, transaction_id: txId }),
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account, totp_code: totp, transaction_id: txId }),
     });
     // A session-expiry 302 is followed transparently and lands on login
     // HTML: res.json() would throw a parser error that masks the real
     // problem, so detect the redirect first.
-    if (res.status === 409) throw new StopBatch('Wallet changed or busy. Refresh and check your wallet before continuing.');
+    if (res.status === 409) throw new StopBatch('Wallet or account changed or busy. Refresh and check the source before continuing.');
     if (res.redirected) {
       throw new StopBatch('Your session expired. Sign in again.');
     }
@@ -295,7 +307,7 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
       const msg = typeof err === 'string' ? err : (err as { message?: string } | undefined)?.message;
       throw new Error(msg ?? 'Abandon failed');
     }
-    removeRow(txId);
+    removeRow(row);
     return true;
   }
 
@@ -312,8 +324,8 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
     el.classList.remove('hidden');
   }
 
-  function removeRow(txId: string) {
-    document.querySelector(`[data-pending-row="${txId}"]`)?.remove();
+  function removeRow(row: HTMLTableRowElement) {
+    row.remove();
     // Update heading count
     const tbody = document.getElementById('pending-tbody');
     const remaining = tbody?.querySelectorAll('tr').length ?? 0;
@@ -324,45 +336,50 @@ function outputSummary(detail: DecodedTransaction | null | undefined): string {
     }
   }
 
-  // Per-row abandon
-  document.getElementById('pending-tbody')?.addEventListener('click', async (e) => {
-    const btn = (e.target as Element).closest<HTMLButtonElement>('.abandon-btn');
-    if (!btn) return;
-    const txId = btn.dataset.abandonTx;
-    if (!txId) return;
-
-    setAllBusy(true);
-    document.getElementById('abandon-error')?.classList.add('hidden');
-    try {
-      await abandonTx(txId);
-    } catch (err) {
-      showError((err as Error).message);
-    } finally {
-      setAllBusy(false);
+  async function abandon(buttons: HTMLButtonElement[], batch?: HTMLButtonElement) {
+    // Snapshot every source and its rendered wallet before the first confirmation.
+    const targets: AbandonTarget[] = [];
+    for (const button of buttons) {
+      const { abandonTx: txId, account, sourceLabel: source } = button.dataset;
+      const row = button.closest('tr');
+      if (!row || !txId || !source || !account || !/^(0|[1-9]\d*)$/.test(account) || Number(account) >= 2 ** 31) {
+        showError('Missing or invalid transaction source. Refresh and try again.');
+        return;
+      }
+      if (batch && account !== batch.dataset.account) {
+        showError('Select a single source account before abandoning transactions.');
+        return;
+      }
+      const index = Number(account);
+      targets.push({ txId, account: index, source, headers: walletHeaders(index), row });
     }
-  });
-
-  // Abandon all
-  document.getElementById('abandon-all-btn')?.addEventListener('click', async () => {
-    const rows = document.querySelectorAll<HTMLElement>('[data-pending-row]');
-    const txIds = Array.from(rows).map(r => r.dataset.pendingRow!).filter(Boolean);
-    if (txIds.length === 0) return;
 
     setAllBusy(true);
     document.getElementById('abandon-error')?.classList.add('hidden');
     const errors: string[] = [];
-    for (const txId of txIds) {
-      try {
-        if (!await abandonTx(txId)) break;
-      } catch (err) {
-        errors.push(`${txId.slice(0, 8)}…: ${(err as Error).message}`);
-        if (err instanceof StopBatch) break;
+    try {
+      for (const target of targets) {
+        try {
+          if (!await abandonTx(target)) break;
+        } catch (err) {
+          errors.push(`${target.source} · ${target.txId.slice(0, 8)}…: ${(err as Error).message}`);
+          if (err instanceof StopBatch) break;
+        }
       }
+      if (errors.length > 0) showError(errors.join(' | '));
+    } finally {
+      setAllBusy(false);
     }
-    if (errors.length > 0) {
-      showError(errors.join(' | '));
-    }
-    setAllBusy(false);
+  }
+
+  document.getElementById('pending-tbody')?.addEventListener('click', (e) => {
+    const btn = (e.target as Element).closest<HTMLButtonElement>('.abandon-btn');
+    if (btn) void abandon([btn]);
+  });
+
+  const batch = document.querySelector<HTMLButtonElement>('#abandon-all-btn');
+  batch?.addEventListener('click', () => {
+    void abandon(Array.from(document.querySelectorAll<HTMLButtonElement>('.abandon-btn')), batch);
   });
 </script>
 </ManagementLayout>

@@ -48,7 +48,7 @@ describe('rendered wallet identity', () => {
 
   it('does not pass the wallet object to Astro next as a rewrite payload', async () => {
     next.mockClear();
-    await withWalletRequest(new Request('http://localhost/api/stake-trade', { method: 'POST', headers: { 'X-Nexus-Wallet': 'B' } }), probe, next);
+    await withWalletRequest(new Request('http://localhost/api/stake-trade', { method: 'POST', headers: { 'X-Nexus-Wallet': 'B', 'X-Nexus-Account': '0', 'X-Nexus-Network': (process.env.NETWORK || 'mainnet').toLowerCase() } }), probe, next);
     expect(next).toHaveBeenCalledWith();
   });
 
@@ -64,6 +64,36 @@ describe('rendered wallet identity', () => {
     const request = new Request('http://localhost/api/scan-issued-tokens', { headers: { 'X-Nexus-Wallet': 'A' } });
     expect((await withWalletRequest(request, probe, next)).status).toBe(409);
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it.each(['/management/addresses','/management/utxos'])('binds %s form to a single visible source before dispatch', async path => {
+    const post = async (account: string, scope: string, network = (process.env.NETWORK || 'mainnet').toLowerCase()) => {
+      const locals: App.Locals = {};
+      const body = new URLSearchParams({ action: 'consolidate', wallet_id: 'B', network, account });
+      if (account === 'duplicate') { body.set('account', '1'); body.append('account', '0'); }
+      const request = new Request(`http://localhost${path}?account=${scope}`, { method: 'POST', body });
+      return withWalletRequest(request, probe, async () => {
+        expect(locals.targetAccount).toBe(1);
+        expect(locals.accounts?.accounts).toHaveLength(2);
+        return new Response();
+      }, 'B', locals);
+    };
+    expect((await post('1', 'all')).status).toBe(200);
+    expect((await post('1', '1')).status).toBe(200);
+    expect((await post('1', '0')).status).toBe(409);
+    expect((await post('duplicate', 'all')).status).toBe(409);
+    expect((await post('1', 'all', 'wrong')).status).toBe(409);
+    expect((await post('2', 'all')).status).toBe(409);
+  });
+
+  it.each(['/api/transaction-abandon', '/api/stake-trade', '/api/token-manage', '/api/scan-issued-tokens'])('binds %s to a concrete verified account', async path => {
+    const locals: App.Locals = {};
+    const headers = new Headers({ 'X-Nexus-Wallet': 'B', 'X-Nexus-Network': (process.env.NETWORK || 'mainnet').toLowerCase() });
+    const run = () => withWalletRequest(new Request(`http://localhost${path}`, { method: path.endsWith('scan-issued-tokens') ? 'GET' : 'POST', headers }), probe, next, 'B', locals);
+    expect((await run()).status).toBe(409);
+    headers.set('X-Nexus-Account', '1');
+    expect((await run()).status).toBe(200);
+    expect(locals.targetAccount).toBe(1);
   });
 
   it('refuses a stale Telegram approval but does not gate unrelated settings', async () => {
@@ -84,7 +114,7 @@ describe('rendered wallet identity', () => {
   });
 
   it('lets issued-token scans overlap without letting a switch interrupt them', async () => {
-    const request = new Request('http://localhost/api/scan-issued-tokens', { headers: { 'X-Nexus-Wallet': 'B' } });
+    const request = new Request('http://localhost/api/scan-issued-tokens', { headers: { 'X-Nexus-Wallet': 'B', 'X-Nexus-Account': '1', 'X-Nexus-Network': (process.env.NETWORK || 'mainnet').toLowerCase() } });
     const result = await withWalletRequest(request, probe, async () => {
       await expect(withWalletLifecycle(async () => {})).rejects.toThrow('in progress');
       return withWalletRequest(request, probe, next);
@@ -115,7 +145,7 @@ describe('rendered wallet identity', () => {
   it.each(['/api/ipfs-upload', '/api/stake-trade', '/api/token-manage', '/api/bitcoin/link-seed', '/api/bridge/ml-intent-tx', '/api/transaction-abandon'])('rejects a stale or absent identity before %s', async path => {
     for (const wallet of ['A', '', 'B']) {
       next.mockClear();
-      const request = new Request('http://localhost' + path, { method: 'POST', headers: { 'X-Nexus-Wallet': wallet }, body: new FormData() });
+      const request = new Request('http://localhost' + path, { method: 'POST', headers: { 'X-Nexus-Wallet': wallet, 'X-Nexus-Network': (process.env.NETWORK || 'mainnet').toLowerCase(), 'X-Nexus-Account': '1' }, body: new FormData() });
       const res = await withWalletRequest(request, probe, next);
       expect(res.status).toBe(wallet === 'B' ? 200 : 409);
       expect(next).toHaveBeenCalledTimes(wallet === 'B' ? 1 : 0);
@@ -123,7 +153,7 @@ describe('rendered wallet identity', () => {
   });
   it.each([['addresses','consolidate'], ['utxos','consolidate'], ['wallet','show_seed'], ['wallet','close_wallet'], ['wallet','import_seed'], ['wallet','unlock']])('guards %s %s before step-up', async (page, action) => {
     const post = (wallet_id: string) => withWalletRequest(new Request('http://localhost/management/' + page, {
-      method: 'POST', body: new URLSearchParams({ action, wallet_id }),
+      method: 'POST', body: new URLSearchParams({ action, wallet_id, account: '1', network: (process.env.NETWORK || 'mainnet').toLowerCase() }),
     }), probe, next);
     next.mockClear();
     expect((await post('A')).status).toBe(409);
