@@ -12,7 +12,8 @@ import QRCode from 'qrcode';
 import type { TelegramUpdate } from './telegram';
 import { sendTelegramMessage, sendTelegramPhoto, deleteTelegramMessage } from './telegram';
 import { getPref } from './prefs-db';
-import { withWalletLifecycle, selectedWallet, verifySelectedWallet } from './wallet-selection';
+import { withWalletLifecycle, selectedWallet, verifySelectedWallet, walletNetwork } from './wallet-selection';
+import { accountContext, accountTarget } from './accounts';
 import { requestStakingChange } from './telegram-controls';
 import { escapeHtml } from './telegram-notifications';
 import {
@@ -56,7 +57,7 @@ export async function handleUpdate(
     switch (cmd) {
       case '/balance': await cmdBalance(botToken, allowedChatId); break;
       case '/sync':    await cmdSync(botToken, allowedChatId); break;
-      case '/address': await cmdAddress(botToken, allowedChatId); break;
+      case '/address': await cmdAddress(botToken, allowedChatId, args); break;
       case '/status':  await cmdStatus(botToken, allowedChatId); break;
       case '/staking': await cmdStaking(botToken, allowedChatId, args, msg.message_id); break;
       case '/start':
@@ -87,7 +88,7 @@ async function cmdHelp(botToken: string, chatId: string): Promise<void> {
     '<b>Commands:</b>',
     '/balance - Current balance',
     '/sync - Sync status and block heights',
-    '/address - Generate a fresh receive address (with QR)',
+    '/address 0 - Generate a fresh receive address for account 0 (with QR)',
     '/status - Overall node &amp; wallet health',
     '/staking - Staking status and pools',
     '',
@@ -153,10 +154,19 @@ async function cmdSync(botToken: string, chatId: string): Promise<void> {
 
 // ── /address ──────────────────────────────────────────────────────────────────
 
-async function cmdAddress(botToken: string, chatId: string): Promise<void> {
+async function cmdAddress(botToken: string, chatId: string, args: string[]): Promise<void> {
+  if (args.length !== 1 || args[0] !== '0') {
+    await sendTelegramMessage(botToken, chatId, 'Use /address 0. Telegram can only generate addresses for account 0.');
+    return;
+  }
   const { address } = await withWalletLifecycle(async () => {
-    await verifySelectedWallet(selectedWallet().id, walletInfo);
-    return newAddress(0);
+    const walletId = selectedWallet().id;
+    const network = walletNetwork();
+    const info = await verifySelectedWallet(walletId, walletInfo);
+    const context = accountContext(info, network, new URLSearchParams());
+    const account = accountTarget(context, { walletId, network, account: args[0] });
+    if (account !== 0) throw new Error('Account 0 is not available in this wallet.');
+    return newAddress(account);
   });
 
   // Generate QR code PNG buffer
