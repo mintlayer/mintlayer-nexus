@@ -6,14 +6,16 @@ import ReceiveModal from '@/components/ReceiveModal';
 import { readMintlayerSync } from '@/lib/dashboard-sync';
 import { isBitcoinEnabled } from '@/lib/bitcoin-wallet';
 import {
-  getBalance, walletBestBlock, getStakingStatus, listCreatedBlocksPage,
+  walletBestBlock, type WalletBalance, type WalletInfo,
   nodePeerCount, nodeVersion, getTokensInfo,
-  listPendingTransactions, openWallet, ensureWalletOpen, walletInfo,
+  openWallet, ensureWalletOpen, walletInfo,
   isWalletNotOpenError, isWalletRpcTimeoutError, WalletRpcError,
   type BlockInfo,
 } from '@/lib/wallet-rpc';
 import { walletReturnPath } from '@/lib/wallet-request';
-import { selectionMatchesForm, walletNetwork, confirmOpenedWallet, LegacyUpload, SelectionRequired, WalletBusy, selectedWallet, verifySelectedWallet, withWalletLifecycle } from '@/lib/wallet-selection';
+import { accountContext, accountLabel, accountPath } from '@/lib/accounts';
+import { readBalances, readActivity } from '@/lib/portfolio';
+import { selectionMatchesForm, walletNetwork, confirmOpenedWallet, LegacyUpload, SelectionRequired, WalletBusy, selectedWallet, verifySelectedWallet, withWalletLifecycle, withWalletRead } from '@/lib/wallet-selection';
 import { getClientAddress } from '@/lib/auth';
 import { withWalletPasswordLimit } from '@/lib/password-change';
 
@@ -54,7 +56,9 @@ if (Astro.request.method === 'POST') {
 
 // ── Fetch wallet data ─────────────────────────────────────────────────────────
 
-let balance: Awaited<ReturnType<typeof getBalance>> | null = null;
+let balance: WalletBalance | null = null;
+let accountRows: Awaited<ReturnType<typeof readBalances>>['rows'] = [];
+let accountStatuses: Awaited<ReturnType<typeof readActivity>>['statuses'] = [];
 let blockInfo: BlockInfo | null = null;
 let stakingStatus: string | null = null;
 let blocksFound: string | null = null;
@@ -75,18 +79,25 @@ const chainstate = await readMintlayerSync();
 const syncOnly = chainstate?.syncing !== false;
 const bitcoinEnabled = isBitcoinEnabled();
 
-async function populateOpenWalletDashboard(firstBestBlock: BlockInfo) {
+async function populateOpenWalletDashboard(firstBestBlock: BlockInfo, info: WalletInfo) {
   blockInfo = firstBestBlock;
-  [balance, stakingStatus, peerCount, version] = await Promise.all([
-    getBalance(0),
-    getStakingStatus(0),
-    nodePeerCount().catch(() => null),
-    nodeVersion().catch(() => null),
+  const context = accountContext(info, walletNetwork(), Astro.url.searchParams);
+  Astro.locals.accounts = context;
+  const [balances, activity, peers, node] = await Promise.all([
+    readBalances(context, 'Unlocked'), readActivity(context),
+    nodePeerCount().catch(() => null), nodeVersion().catch(() => null),
   ]);
-  pendingTxCount = await listPendingTransactions(0).then(txs => txs.length).catch(() => null);
-  blocksFound = await listCreatedBlocksPage(0, 100)
-    .then(({ blocks, next_cursor }) => blocks.length.toLocaleString() + (next_cursor ? '+' : ''))
-    .catch(() => null);
+  peerCount = peers;
+  version = node;
+  balance = balances.total;
+  accountRows = balances.rows;
+  accountStatuses = activity.statuses;
+  if (!balance) walletError = 'Some account balances are unavailable. Refresh to check the total.';
+  stakingStatus = activity.staking === null ? null : context.scope === 'all'
+    ? `${activity.staking} of ${context.accounts.length} accounts active`
+    : activity.staking ? 'Active' : 'Inactive';
+  pendingTxCount = activity.pending;
+  blocksFound = activity.blocks;
 
   if (balance && Object.keys(balance.tokens).length > 0) {
     const tokenIds = Object.keys(balance.tokens);
@@ -101,14 +112,14 @@ async function populateOpenWalletDashboard(firstBestBlock: BlockInfo) {
 
 if (!syncOnly && !passwordError) {
   try {
-    // Probe with a 4s timeout first so we don't queue 7 parallel 30s RPC calls
-    // behind a multi-minute wallet catch-up scan.
-    await withWalletLifecycle(async () => {
+    await withWalletRead(async () => {
       const wallet = selectedWallet();
-      const block = await walletBestBlock({ timeoutMs: 4_000 });
-      await verifySelectedWallet(wallet.id, () => walletInfo({ timeoutMs: 4_000 }));
+      const [block, verified] = await Promise.all([
+        walletBestBlock({ timeoutMs: 4_000 }),
+        verifySelectedWallet(wallet.id, () => walletInfo({ timeoutMs: 4_000 })),
+      ]);
       Astro.locals.walletId = wallet.id ?? '';
-      await populateOpenWalletDashboard(block);
+      await populateOpenWalletDashboard(block, verified);
     });
   } catch (err) {
     if (isWalletNotOpenError(err)) {
@@ -126,12 +137,12 @@ if (!syncOnly && !passwordError) {
         // Wallet just auto-opened! Try a quick 3s read; if it immediately started
         // scanning a large block gap against the synced node, show the live sync card.
         try {
-          await withWalletLifecycle(async () => {
+          await withWalletRead(async () => {
             const current = selectedWallet();
-            await verifySelectedWallet(current.id, () => walletInfo({ timeoutMs: 3_000 }));
+            const verified = await verifySelectedWallet(current.id, () => walletInfo({ timeoutMs: 3_000 }));
             Astro.locals.walletId = current.id ?? '';
             const best = await walletBestBlock({ timeoutMs: 3_000 });
-            await populateOpenWalletDashboard(best);
+            await populateOpenWalletDashboard(best, verified);
           });
         } catch (afterOpenErr) {
           if (isWalletRpcTimeoutError(afterOpenErr)) {
@@ -157,7 +168,8 @@ if (!syncOnly && !passwordError) {
   }
 }
 
-const isStaking = stakingStatus === 'Staking';
+const accounts = Astro.locals.accounts;
+const scoped = (path: string) => accounts && accounts.accounts.length > 1 ? accountPath(path, accounts.scope) : path;
 // Keep fractional ML intact, including amounts below one coin.
 const [whole, fraction] = balance?.coins.decimal.split('.') ?? [];
 const confirmedML = whole && whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (fraction ? `.${fraction}` : '');
@@ -171,7 +183,7 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
 <Layout title="Dashboard" activeNav="dashboard" syncOnly={syncOnly}>
   <div class="flex items-center justify-between mb-6">
     <h1 class="text-2xl font-bold text-gray-100">Dashboard</h1>
-    {!syncOnly && balance && <ReceiveModal client:load />}
+    {!syncOnly && balance && accounts && <ReceiveModal context={accounts} client:load />}
   </div>
 
   {syncOnly ? (
@@ -235,21 +247,41 @@ const indexerEnabled = process.env.INDEXER_ENABLED === 'true';
 
   {balance && (
     <section aria-label="Wallet overview" class="overflow-hidden rounded-xl border border-gray-800 bg-gray-900 divide-y divide-gray-800 text-sm tabular-nums">
-      <a href="/balances" class="flex flex-wrap items-center justify-between gap-3 px-5 py-6 hover:bg-gray-800/60">
+      <a href={scoped('/balances')} class="flex flex-wrap items-center justify-between gap-3 px-5 py-6 hover:bg-gray-800/60">
         <span class="text-gray-300">Confirmed balance{assets && <span class="mt-1 block text-xs text-gray-400">{assets}</span>}</span>
         <strong class="break-all text-2xl font-semibold text-gray-100">{confirmedML} ML</strong>
       </a>
       {[
         { label: 'Pending transactions', href: `/management/transactions?wallet=${encodeURIComponent(Astro.locals.walletId ?? '')}`, value: pendingTxCount },
-        { label: 'Staking for account 0', href: '/staking', value: stakingStatus ? (isStaking ? 'Active' : 'Inactive') : null },
+        { label: 'Staking', href: '/staking', value: stakingStatus },
         { label: 'Blocks found', href: '/staking#blocks', value: blocksFound },
       ].map(row => (
-        <a href={row.href} class="flex min-h-14 items-center gap-3 px-5 py-3 hover:bg-gray-800/60">
+        <a href={scoped(row.href)} class="flex min-h-14 items-center gap-3 px-5 py-3 hover:bg-gray-800/60">
           <span class="flex-1 text-gray-300">{row.label}</span>
           <span class="font-medium text-gray-100">{row.value ?? 'Unavailable'}</span>
           <svg aria-hidden="true" class="text-gray-400" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 6 6 6-6 6" /></svg>
         </a>
       ))}
+    </section>
+  )}
+
+  {accounts?.scope === 'all' && (
+    <section class="mt-6" aria-label="Accounts">
+      <h2 class="mb-2 text-base font-semibold">Accounts</h2>
+      <div class="divide-y divide-gray-800 text-sm tabular-nums">
+        {accounts.accounts.map(account => {
+          const amount = accountRows.find(r => r.account.index === account.index)?.value.coins.decimal;
+          const status = accountStatuses[account.index];
+          return <a href={accountPath('/', account.index)} class="flex items-center justify-between gap-3 py-3 hover:text-mint-300">
+            <span class="min-w-0 break-words">{accountLabel(account)}
+              {account.name && <span class="block text-xs text-gray-400">Account {account.index}</span>}
+            </span>
+            <span class="text-right break-all">{amount ? `${amount} ML` : 'Balance unavailable'}
+              <span class="block text-xs text-gray-400">{status === 'Staking' ? 'Staking' : status === 'NotStaking' ? 'Not staking' : 'Staking status unavailable'}</span>
+            </span>
+          </a>;
+        })}
+      </div>
     </section>
   )}
 

@@ -1,5 +1,6 @@
 ---
 import Layout from '@/layouts/Layout.astro';
+import { walletReturnPath } from '@/lib/wallet-request';
 
 export interface Props {
   title: string;
@@ -24,7 +25,7 @@ const tabs = [
   <nav aria-label="Management" class="grid grid-cols-3 sm:flex gap-1 mb-6 border-b border-gray-800">
     {tabs.map(({ href, label, key }) => (
       <a
-        href={href}
+        href={walletReturnPath(Astro.url, href)}
         aria-current={activeTab === key ? 'page' : undefined}
         class:list={[
           'inline-flex min-h-11 items-center justify-center px-1 sm:px-3 text-sm font-medium transition-colors border-b-2',

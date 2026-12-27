@@ -1,6 +1,7 @@
 ---
 import ManagementLayout from '@/layouts/ManagementLayout.astro';
 import { readFormWithinLimit } from '@/lib/api-utils';
+import { walletReturnPath } from '@/lib/wallet-request';
 import TotpQrCode from '@/components/TotpQrCode';
 import { getClientAddress } from '@/lib/auth';
 import { rotateTotp } from '@/lib/totp-rotation';
@@ -391,7 +392,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         <button
           type="submit"
           aria-pressed={advancedUi ? 'true' : 'false'}
-          title="Show advanced sections: HTTPS, IPFS, MCP, update rollback, stopping services"
+          title="Show advanced sections: wallet accounts, HTTPS, IPFS, MCP, update rollback, stopping services"
           class={`rounded-lg border px-3 py-1 text-sm font-medium transition-colors ${
             advancedUi
               ? 'border-mint-600 bg-mint-950/50 text-mint-300 hover:bg-mint-900/50'
@@ -402,6 +403,12 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </button>
       </form>
     </div>
+
+    {advancedUi && (
+      <a href={walletReturnPath(Astro.url, '/management/accounts')} class="inline-flex min-h-11 items-center text-sm font-medium text-mint-400 underline hover:text-mint-300">
+        Manage wallet accounts
+      </a>
+    )}
 
     <!-- ── Security ──────────────────────────────────────────────────────────── -->
     <section class="bg-gray-900 border border-gray-800 rounded-xl p-6">
