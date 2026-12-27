@@ -372,6 +372,7 @@ export async function sweepSpendable(
 
 export interface PoolInfo {
   pool_id: string;
+  /** Core returns the current staker balance (original pledge plus staker rewards). */
   pledge: { atoms: string; decimal: string };
   balance: { atoms: string; decimal: string };
   height: number;
@@ -415,6 +416,10 @@ export async function stopStaking(account = 0): Promise<void> {
 
 export async function listPools(account = 0): Promise<PoolInfo[]> {
   return rpcCall<PoolInfo[]>('staking_list_pools', { account });
+}
+
+export async function listDecommissionablePools(account: number): Promise<PoolInfo[]> {
+  return rpcCall<PoolInfo[]>('staking_list_owned_pools_for_decommission', { account });
 }
 
 export type BlockCursor = Pick<CreatedBlock, 'id' | 'height'>;

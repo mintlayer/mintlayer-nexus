@@ -255,7 +255,7 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
     for (const p of pools) {
       lines.push(`• <code>${escapeHtml(p.pool_id.slice(0, 16))}…</code>`);
       lines.push(`  Balance: ${p.balance.decimal} ML`);
-      lines.push(`  Pledge:  ${p.pledge.decimal} ML`);
+      lines.push(`  Staker balance: ${p.pledge.decimal} ML`);
     }
   } else {
     lines.push('No staking pools.');

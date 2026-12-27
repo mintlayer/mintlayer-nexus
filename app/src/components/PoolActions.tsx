@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'react';
 import { toastStore } from '@/lib/toastStore';
 import { freshAddress, submitStakeTrade } from '@/lib/staking-client';
-import { mulDecimal } from '@/lib/decimal';
 import { isValidAmount } from '@/lib/validation';
 import { AuthenticatedActionDialog } from '@/components/ui/AuthenticatedActionDialog';
 
@@ -51,7 +50,7 @@ export function CreatePoolModal({ initialDecommissionAddress }: { initialDecommi
       action: 'staking_create_pool',
       params: {
         account: 0, amount: { decimal: amount }, cost_per_block: { decimal: cost },
-        margin_ratio_per_thousand: mulDecimal(margin, '10'),
+        margin_ratio_per_thousand: `${margin.replace(/^0+(?=\d)/, '')}%`,
         decommission_address: decommissionAddress, staker_address: null, vrf_public_key: null, options: {},
       },
     }, code);

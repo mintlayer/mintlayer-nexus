@@ -4,7 +4,7 @@ import StakingControl from '@/components/StakingControl';
 import DelegationPanel from '@/components/DelegationPanel';
 import { CreatePoolModal, DecommissionButton } from '@/components/PoolActions';
 import {
-  getStakingStatus, listPools, listCreatedBlocksPage, listDelegations,
+  getStakingStatus, listPools, listDecommissionablePools, listCreatedBlocksPage, listDelegations,
   showAddresses, isWalletNotOpenError, WalletRpcError,
   type PoolInfo, type CreatedBlocksPage, type DelegationInfo,
 } from '@/lib/wallet-rpc';
@@ -12,6 +12,7 @@ import {
 // ── Fetch page data ───────────────────────────────────────────────────────────
 let stakingStatus: 'Staking' | 'NotStaking' = 'NotStaking';
 let pools: PoolInfo[]            = [];
+let decommissionable: Set<string> | null = null;
 let history: CreatedBlocksPage | null = null;
 let historyError = '';
 const params = Astro.url.searchParams;
@@ -24,7 +25,7 @@ let decommAddress                = '';
 let loadError: string | null     = null;
 
 try {
-  [stakingStatus, pools, history, delegations] = await Promise.all([
+  [stakingStatus, pools, history, delegations, decommissionable] = await Promise.all([
     getStakingStatus(0),
     listPools(0),
     listCreatedBlocksPage(0, 50, cursor).catch((err) => {
@@ -35,6 +36,7 @@ try {
       return null;
     }),
     listDelegations(0),
+    listDecommissionablePools(0).then(rows => new Set(rows.map(p => p.pool_id))).catch(() => null),
   ]);
   const addresses = await showAddresses(0, false);
   const unusedAddr = addresses.find(a => a.purpose === 'Receive' && !a.used);
@@ -99,6 +101,7 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
       <CreatePoolModal client:load initialDecommissionAddress={decommAddress} />
     </div>
 
+    {pools.length > 0 && !decommissionable && <p role="status">Could not verify which pools you can decommission.</p>}
     {pools.length === 0 ? (
       <p class="text-sm text-gray-500">No confirmed pools yet.</p>
     ) : (
@@ -135,13 +138,13 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
                   </span>
                 </div>
                 <!-- Decommission -->
-                <DecommissionButton client:load poolId={pool.pool_id} />
+                {decommissionable?.has(pool.pool_id) && <DecommissionButton client:load poolId={pool.pool_id} />}
               </div>
 
               <!-- Pool stats -->
               <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-4">
                 <div>
-                  <p class="text-xs text-gray-500 mb-0.5">Pledge</p>
+                  <p class="text-xs text-gray-500 mb-0.5">Staker balance</p>
                   <p class="font-mono text-sm text-gray-200">{pool.pledge.decimal} <span class="text-gray-500 text-xs">ML</span></p>
                 </div>
                 <div>
@@ -150,7 +153,7 @@ const delegationsByPool = delegations.reduce<Record<string, DelegationInfo[]>>((
                 </div>
                 <div>
                   <p class="text-xs text-gray-500 mb-0.5">Margin</p>
-                  <p class="font-mono text-sm text-gray-200">{(parseFloat(pool.margin_ratio_per_thousand) / 10).toFixed(1)}%</p>
+                  <p class="font-mono text-sm text-gray-200">{pool.margin_ratio_per_thousand}</p>
                 </div>
                 <div>
                   <p class="text-xs text-gray-500 mb-0.5">Cost / Block</p>

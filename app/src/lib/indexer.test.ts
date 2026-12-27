@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   getOrderBook,
+  getPoolBlockStats,
   getTransactionInfo,
   isPendingIndexerTransaction,
   listMempoolTransactions,
@@ -20,6 +21,43 @@ function jsonResponse(body: unknown, headers: Record<string, string> = {}): Resp
   });
   return res;
 }
+
+describe('getPoolBlockStats', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ block_count: 7 })));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('requests the full UNIX-second range and returns the indexer block count', async () => {
+    const stats = await getPoolBlockStats('pool/1', 1_700_000_000, 1_700_200_000);
+    expect(fetch).toHaveBeenCalledWith(
+      `${BASE}/pool/pool%2F1/block-stats?from=1700000000&to=1700200000`,
+      expect.anything(),
+    );
+    expect(stats).toEqual({ block_count: 7 });
+  });
+
+  it('accepts equal bounds at the UNIX epoch', async () => {
+    await getPoolBlockStats('pool1', 0, 0);
+    expect(fetch).toHaveBeenCalledWith(`${BASE}/pool/pool1/block-stats?from=0&to=0`, expect.anything());
+  });
+
+  it.each([
+    [-1, 1],
+    [2, 1],
+    [0.5, 1],
+    [0, 1.5],
+    [NaN, 1],
+    [0, Infinity],
+    [0, Number.MAX_SAFE_INTEGER + 1],
+  ])('rejects invalid bounds (%s, %s) before fetching', async (from, to) => {
+    await expect(getPoolBlockStats('pool1', from, to)).rejects.toThrow(RangeError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
 
 describe('1.4.1 indexer wrappers', () => {
   beforeEach(() => {

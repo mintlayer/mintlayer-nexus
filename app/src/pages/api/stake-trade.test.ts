@@ -38,7 +38,7 @@ const VALID: Record<string, Record<string, unknown>> = {
     account: 0,
     amount: { decimal: '1000' },
     cost_per_block: { decimal: '0' },
-    margin_ratio_per_thousand: '50',
+    margin_ratio_per_thousand: '5%',
     decommission_address: ADDR,
     staker_address: null,
     vrf_public_key: null,
@@ -112,6 +112,42 @@ describe('stake-trade endpoint', () => {
     const res = await POST(ctx({ action, params, totp_code: '654321' }));
     expect(res.status).toBe(400);
     expect(requireStepUp).not.toHaveBeenCalled();
+  });
+
+  it.each(['0%', '0.01%', '100.1%', '50', '1', '0.05', '1e1%', '5%%'])('rejects ambiguous or invalid margin %s before step-up', async margin => {
+    const params = { ...VALID.staking_create_pool, margin_ratio_per_thousand: margin };
+    expect((await POST(ctx({ action: 'staking_create_pool', params }))).status).toBe(400);
+    expect(requireStepUp).not.toHaveBeenCalled();
+    expect(rpcCall).not.toHaveBeenCalled();
+  });
+
+  it.each(['0.1%', '5%', '100%'])('preserves the explicit margin %s through the RPC boundary', async margin => {
+    vi.mocked(rpcCall).mockResolvedValue({ tx_id: 'pool' });
+    const params = { ...VALID.staking_create_pool, margin_ratio_per_thousand: margin };
+    expect((await POST(ctx({ action: 'staking_create_pool', params }))).status).toBe(200);
+    expect(rpcCall).toHaveBeenCalledWith('staking_create_pool', params);
+  });
+
+  it('requires the decommission key, not just a staking key, before step-up', async () => {
+    vi.mocked(rpcCall).mockResolvedValueOnce([{ pool_id: 'other' }]);
+    const res = await POST(ctx({ action: 'staking_decommission_pool', params: VALID.staking_decommission_pool }));
+    expect(res.status).toBe(409);
+    expect(requireStepUp).not.toHaveBeenCalled();
+    expect(rpcCall).toHaveBeenCalledExactlyOnceWith('staking_list_owned_pools_for_decommission', { account: 0 });
+  });
+
+  it('fails closed if the daemon cannot confirm decommission authority', async () => {
+    vi.mocked(rpcCall).mockRejectedValueOnce(new Error('offline'));
+    const res = await POST(ctx({ action: 'staking_decommission_pool', params: VALID.staking_decommission_pool }));
+    expect(res.status).toBe(503);
+    expect(requireStepUp).not.toHaveBeenCalled();
+  });
+
+  it('submits a decommission only after confirming ownership', async () => {
+    vi.mocked(rpcCall).mockResolvedValueOnce([{ pool_id: ID }]).mockResolvedValueOnce({ tx_id: 'closed' });
+    const res = await POST(ctx({ action: 'staking_decommission_pool', params: VALID.staking_decommission_pool }));
+    expect(res.status).toBe(200);
+    expect(rpcCall).toHaveBeenLastCalledWith('staking_decommission_pool', VALID.staking_decommission_pool);
   });
 
   it('accepts the pool form’s default zero cost but not a zero pledge', async () => {

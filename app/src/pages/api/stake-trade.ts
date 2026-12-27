@@ -45,7 +45,8 @@ const MAX_BATCH = 5;
 // validates semantics (checksum, network prefix); this only stops garbage
 // before a code is burned.
 const ID_RE = /^[a-z0-9]{10,120}$/i;
-const DECIMAL_RE = /^\d{1,20}(\.\d{1,18})?$/;
+// Core interprets a bare "1" as 100%. Require explicit units even for old clients.
+const POOL_MARGIN = /^(?:0\.[1-9]|[1-9]\d?(?:\.\d)?|100(?:\.0)?)%$/;
 // The native coin carries 11 decimals (1 ML = 10^11 atoms, consensus
 // conventions). ML-denominated amounts are pre-burn validated against 11 so
 // an over-precise value 400s here instead of dying daemon-side after the
@@ -134,10 +135,7 @@ function validateParams(action: string, p: Params): string | null {
       if (!isMlAmount(p.amount)) return 'amount is invalid';
       // ML per block: the coin precision cap applies here too.
       if (!isMlAmount(p.cost_per_block, true)) return 'cost_per_block is invalid';
-      if (typeof p.margin_ratio_per_thousand !== 'string' ||
-          !DECIMAL_RE.test(p.margin_ratio_per_thousand) ||
-          parseFloat(p.margin_ratio_per_thousand) <= 0 ||
-          parseFloat(p.margin_ratio_per_thousand) > 1000) return 'margin_ratio_per_thousand must be a ratio in (0, 1000]';
+      if (!isStr(p.margin_ratio_per_thousand, POOL_MARGIN)) return 'Enter a margin between 0.1% and 100%. Refresh the page if needed.';
       if (!isStr(p.decommission_address, ID_RE)) return 'decommission_address is required';
       if (p.staker_address !== undefined && p.staker_address !== null) return 'staker_address must be null';
       if (p.vrf_public_key !== undefined && p.vrf_public_key !== null) return 'vrf_public_key must be null';
@@ -237,6 +235,23 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     }
     if (item.action === 'staking_decommission_pool' || item.action === 'order_fill' || item.action === 'order_conclude') {
       if (item.params.output_address === undefined) item.params.output_address = null;
+    }
+  }
+
+  const owned = new Map<number, Set<string>>();
+  for (const { action, params } of items) {
+    if (action !== 'staking_decommission_pool') continue;
+    const account = params.account as number;
+    try {
+      if (!owned.has(account)) {
+        const pools = await rpcCall<{ pool_id: string }[]>('staking_list_owned_pools_for_decommission', { account });
+        owned.set(account, new Set(pools.map(pool => pool.pool_id)));
+      }
+    } catch {
+      return json({ ok: false, error: 'Cannot verify pool ownership. No request was submitted.' }, 503);
+    }
+    if (!owned.get(account)?.has(params.pool_id as string)) {
+      return json({ ok: false, error: 'This account does not control the decommission key for this pool.' }, 409);
     }
   }
 
