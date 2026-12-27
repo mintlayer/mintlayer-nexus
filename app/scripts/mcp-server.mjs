@@ -79,8 +79,54 @@ function enforceSpendLimit(method, params) {
   if (atoms > limit) throw new Error(`Amount exceeds the per-transaction cap of ${cap} ML.`);
 }
 
-export async function rpcCall(method, params = {}) {
+const account = z.number().int().min(0).max(2 ** 31 - 1).describe('Explicit wallet account index (U31)');
+const unscopedReads = new Set([
+  'node_best_block_height', 'node_chainstate_info', 'node_get_tokens_info', 'wallet_info', 'wallet_best_block',
+]);
+// Match walletNetwork() in src/lib/wallet-selection.ts in this standalone script.
+function walletNetwork() {
+  return (process.env.NETWORK || 'mainnet').toLowerCase();
+}
+
+const walletId = z.string().regex(/^\S+$/);
+const writeTarget = z.object({
+  expected_wallet_id: walletId.describe('Reviewed wallet.wallet_id from get_status'),
+  expected_network: z.string().regex(/^\S+$/).describe('Reviewed network from get_status'),
+});
+const walletDirectory = z.object({
+  wallet_id: walletId,
+  account_names: z.array(z.string().nullable()).min(1),
+});
+
+function explicitAccount(method, params) {
+  const key = method === 'token_lock_supply' ? 'account_index' : 'account';
+  const alias = key === 'account' ? 'account_index' : 'account';
+  if (!Object.hasOwn(params, key) || Object.hasOwn(params, alias) || !account.safeParse(params[key]).success) {
+    throw new Error(`Provide an explicit U31 account index in "${key}" only.`);
+  }
+  return params[key];
+}
+
+export async function rpcCall(method, params = {}, target) {
+  if (Object.hasOwn(params, 'expected_wallet_id') || Object.hasOwn(params, 'expected_network')) {
+    throw new Error('Pass expected_wallet_id and expected_network as tool arguments, not inside params.');
+  }
   enforceSpendLimit(method, params);
+  // Named tools and wallet_rpc share this boundary. Never cache the active directory:
+  // wallet_info positions are account indices, including unnamed (null) entries.
+  if (Object.hasOwn(METHOD_TIERS, method) && !unscopedReads.has(method)) {
+    const index = explicitAccount(method, params);
+    if (METHOD_TIERS[method] !== 'read') {
+      const reviewed = writeTarget.safeParse(target);
+      if (!reviewed.success || reviewed.data.expected_network !== walletNetwork()) {
+        throw new Error('Review get_status and provide expected_wallet_id and the configured expected_network.');
+      }
+      const info = walletDirectory.safeParse(await rpcCall('wallet_info'));
+      if (!info.success || info.data.wallet_id !== reviewed.data.expected_wallet_id || index >= info.data.account_names.length) {
+        throw new Error('Reviewed wallet or account unavailable. Review get_status again before writing.');
+      }
+    }
+  }
   const auth = Buffer.from(`${WALLET_RPC_USERNAME}:${WALLET_RPC_PASSWORD}`).toString('base64');
   const res = await fetch(WALLET_RPC_URL, {
     method: 'POST',
@@ -102,7 +148,8 @@ function deny(text) {
 /** Check every RPC method the tool will use, then run it. */
 export async function guarded(methods, fn) {
   const perms = readPerms();
-  for (const method of methods) {
+  const needsDirectory = methods.some(method => METHOD_TIERS[method] !== 'read');
+  for (const method of needsDirectory ? [...methods, 'wallet_info'] : methods) {
     const err = checkMethodAccess(method, perms);
     if (err) return deny(err);
   }
@@ -123,8 +170,6 @@ export async function tolerant(method, params) {
   }
 }
 
-const account = z.number().int().min(0).default(0).describe('Account index (default 0)');
-
 const server = new McpServer({ name: 'mintlayer-wallet', version: '1.0.0' });
 
 // Capture each tool's handler so it's unit-testable without a live stdio transport.
@@ -140,20 +185,21 @@ registerTool(
   'get_status',
   {
     description:
-      'Overview of node and wallet: node height, chainstate/sync info, wallet info, wallet sync height, staking status.',
+      'Node height, chainstate/sync info, configured network, wallet info and wallet sync height. ' +
+      'Review network, wallet.wallet_id and the account index in wallet.account_names before writing. ' +
+      'For per-account staking, use get_staking_overview.',
   },
   () =>
     guarded(
-      ['node_best_block_height', 'node_chainstate_info', 'wallet_info', 'wallet_best_block', 'staking_status'],
+      ['node_best_block_height', 'node_chainstate_info', 'wallet_info', 'wallet_best_block'],
       async () => {
-        const [nodeHeight, chainstate, wallet, walletBlock, staking] = await Promise.all([
+        const [nodeHeight, chainstate, wallet, walletBlock] = await Promise.all([
           tolerant('node_best_block_height', {}),
           tolerant('node_chainstate_info', {}),
           tolerant('wallet_info', {}),
           tolerant('wallet_best_block', {}),
-          tolerant('staking_status', { account: 0 }),
         ]);
-        return { node_height: nodeHeight, chainstate, wallet, wallet_best_block: walletBlock, staking_status: staking };
+        return { network: walletNetwork(), node_height: nodeHeight, chainstate, wallet, wallet_best_block: walletBlock };
       },
     ),
 );
@@ -250,19 +296,22 @@ registerTool(
 
 registerTool(
   'new_address',
-  { description: 'Generate a new receive address. Requires "Allow wallet actions".', inputSchema: { account } },
-  ({ account }) => guarded(['address_new'], () => rpcCall('address_new', { account })),
+  {
+    description: 'Generate a new receive address. Requires "Allow wallet actions".',
+    inputSchema: { account, ...writeTarget.shape },
+  },
+  ({ account, ...target }) => guarded(['address_new'], () => rpcCall('address_new', { account }, target)),
 );
 
 registerTool(
   'set_staking',
   {
     description: 'Start or stop staking. Requires "Allow wallet actions".',
-    inputSchema: { account, enabled: z.boolean() },
+    inputSchema: { account, ...writeTarget.shape, enabled: z.boolean() },
   },
-  ({ account, enabled }) =>
+  ({ account, enabled, ...target }) =>
     guarded([enabled ? 'staking_start' : 'staking_stop'], () =>
-      rpcCall(enabled ? 'staking_start' : 'staking_stop', { account }),
+      rpcCall(enabled ? 'staking_start' : 'staking_stop', { account }, target),
     ),
 );
 
@@ -275,13 +324,14 @@ registerTool(
       'Send ML coins to an address. Moves real funds - requires "Allow fund-moving operations" in the settings panel.',
     inputSchema: {
       account,
+      ...writeTarget.shape,
       address: z.string().min(1).describe('Destination address'),
       amount: z.string().regex(/^\d+(\.\d+)?$/).describe('Decimal amount of ML, e.g. "1.5"'),
     },
   },
-  ({ account, address, amount }) =>
+  ({ account, address, amount, ...target }) =>
     guarded(['address_send'], () =>
-      rpcCall('address_send', { account, address, amount: { decimal: amount }, selected_utxos: [], options: {} })),
+      rpcCall('address_send', { account, address, amount: { decimal: amount }, selected_utxos: [], options: {} }, target)),
 );
 
 // ── Escape hatch ──────────────────────────────────────────────────────────────
@@ -291,15 +341,18 @@ registerTool(
   {
     description:
       'Call any permitted wallet JSON-RPC method directly (see wallet-rpc-daemon docs/RPC.md for params). ' +
+      'Account-scoped methods require a U31 index in params.account (params.account_index for token_lock_supply). ' +
+      'All actions and spend methods require top-level expected_wallet_id and expected_network reviewed via get_status. ' +
       `Available methods and their permission tier: ${Object.entries(METHOD_TIERS)
         .map(([m, t]) => `${m} (${t})`)
         .join(', ')}.`,
     inputSchema: {
       method: z.string().min(1),
       params: z.record(z.string(), z.unknown()).default({}),
+      ...writeTarget.partial().shape,
     },
   },
-  ({ method, params }) => guarded([method], () => rpcCall(method, params)),
+  ({ method, params, ...target }) => guarded([method], () => rpcCall(method, params, target)),
 );
 
 // Only connect the stdio transport when run as the entry script - not when

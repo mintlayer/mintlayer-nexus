@@ -6,6 +6,8 @@ import { submitWithToast } from "@/lib/toastStore";
 import { CopyButton } from "@/components/CopyButton";
 import type { OrderInfo, TokenCurrency } from "@/lib/wallet-rpc";
 import { rpc } from '@/lib/client-rpc';
+import { accountPath, type AccountContext, type WalletAccount } from '@/lib/accounts';
+import { loadOwnOrders, tradingAccountLabel, type OwnedOrder } from './tradingOrders';
 import { getTokensInfoByIds } from '@/lib/token-info-client';
 import { stakeTrade } from '@/lib/stake-trade-client';
 import { UNKNOWN_WRITE } from '@/lib/write-outcome';
@@ -140,6 +142,7 @@ function calcPrice(mlDecimal: string, tokenDecimal: string): string {
 // ── Buy / Sell panel ──────────────────────────────────────────────────────────
 
 function BuySellPanel({
+  account,
   selectedTokenId,
   ticker,
   pairAsks,
@@ -153,6 +156,7 @@ function BuySellPanel({
   onClose,
   prefill,
 }: {
+  account: WalletAccount;
   selectedTokenId: string | null;
   ticker: string;
   pairAsks: OrderInfo[];
@@ -273,11 +277,11 @@ function BuySellPanel({
             throw new Error("The ML total supports up to 11 decimal places - adjust the amount or price");
           }
           // conclude_address is required - fetch a fresh receive address
-          const addrRes = await rpc<{ address: string }>("address_new", { account: 0 });
+          const addrRes = await rpc<{ address: string }>("address_new", { account: account.index });
           const r = await stakeTrade({
             action: "order_create",
             params: {
-              account: 0,
+              account: account.index,
               give: side === "buy"
                 ? { type: "Coin", content: { amount: { decimal: total } } }
                 : { type: "Token", content: { id: effectiveTokenId, amount: { decimal: amount } } },
@@ -325,7 +329,7 @@ function BuySellPanel({
           const r = await stakeTrade({
             action: "order_fill",
             params: {
-              account: 0,
+              account: account.index,
               order_id: targetOrder.order_id,
               fill_amount_in_ask_currency: { decimal: fillAmt },
               output_address: null,
@@ -357,6 +361,7 @@ function BuySellPanel({
     <ModalOverlay label="Place Order" onClose={onClose} dismissible={!loading} maxHeight="max-h-[90dvh]">
     <form onSubmit={handleSubmit} className="space-y-4 overflow-y-auto overscroll-contain p-5">
       <h2 className="text-lg font-semibold text-gray-100">Place Order</h2>
+      <p className="break-all text-sm text-gray-300"><bdi>{tradingAccountLabel(account)}</bdi></p>
       {selectedTokenId && <p className="break-all font-mono text-xs text-gray-400">{selectedTokenId}</p>}
       <fieldset disabled={loading || uncertain} className="space-y-4 min-w-0">
 
@@ -506,8 +511,9 @@ function BuySellPanel({
 
 // ── My orders ─────────────────────────────────────────────────────────────────
 
-function MyOrderRow({ order, onAction, tickerMap }: {
-  order: OrderInfo;
+function MyOrderRow({ order, onAction, tickerMap, showOwner }: {
+  order: OwnedOrder;
+  showOwner: boolean;
   onAction: () => void;
   tickerMap: Map<string, string>;
 }) {
@@ -521,6 +527,7 @@ function MyOrderRow({ order, onAction, tickerMap }: {
     <div className="rounded-xl bg-gray-900 border border-gray-800 p-4 space-y-3">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
+          {showOwner && <p className="break-all text-sm text-gray-300"><bdi>{tradingAccountLabel(order.owner)}</bdi></p>}
           <p className="text-xs text-gray-500 mb-0.5">Order ID</p>
           <span className="inline-flex items-center gap-1 flex-wrap">
             <span className="font-mono text-xs text-mint-400 break-all">{order.order_id}</span>
@@ -591,11 +598,12 @@ function MyOrderRow({ order, onAction, tickerMap }: {
       {action && <AuthenticatedActionDialog title={action === 'order_freeze' ? 'Freeze order' : 'Conclude order'}
         destructive onClose={() => setAction(null)} onSubmit={async (_, code) => {
           if (isConcluded || (action === 'order_freeze' && isFrozen)) throw new Error('This order changed. Refresh before continuing.');
-          const result = await submitStakeTrade({ action, params: { account: 0, order_id: order.order_id } }, code);
+          const result = await submitStakeTrade({ action, params: { account: order.owner.index, order_id: order.order_id } }, code);
           if (!result.ok) return { ...result, error: friendlyError(new Error(result.error)) };
           onAction();
           return result;
         }}>
+        <p className="break-all text-sm text-gray-300"><bdi>{tradingAccountLabel(order.owner)}</bdi></p>
         <p className="text-sm text-gray-300 break-all">Order ID: {order.order_id}</p>
         <p className="text-sm text-amber-300">{action === 'order_freeze' ? 'Freeze this order to prevent further fills. Network fees apply.' : 'Close this order and settle the remaining balance to your wallet.'}</p>
       </AuthenticatedActionDialog>}
@@ -775,13 +783,15 @@ function PairBookPanel({
 // ── Main component ─────────────────────────────────────────────────────────────
 
 interface Props {
-  initialOwnOrders: OrderInfo[];
+  context: AccountContext;
+  initialOwnOrders: OwnedOrder[];
   balanceTokens?: { tokenId: string; ticker: string; decimals: number }[];
   initialTokenId?: string | null;
 }
 
-export default function OrderBook({ initialOwnOrders, balanceTokens = [], initialTokenId = null }: Props) {
-  const [ownOrders, setOwnOrders] = useState<OrderInfo[]>(initialOwnOrders);
+export default function OrderBook({ context, initialOwnOrders, balanceTokens = [], initialTokenId = null }: Props) {
+  const account = context.scope === 'all' ? null : context.accounts[context.scope];
+  const [ownOrders, setOwnOrders] = useState(initialOwnOrders);
 
   // ── Pair selector state ──
   const [favourites, setFavourites] = useState<FavouriteEntry[]>([]);
@@ -824,6 +834,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
   };
 
   useEffect(() => {
+    if (!account) return;
     (async () => {
       // Load from server-side prefs (same store as Token Management page)
       let favs = await loadFavourites();
@@ -841,7 +852,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
       // Resolve types and tickers for all favourites.
       // NFTs are filtered out - the order book only supports fungible token pairs.
       const allIds = favs.map(f => f.tokenId);
-      if (allIds.length === 0) { setFavourites(favs); return; }
+      if (allIds.length === 0 && !initialTokenId) { setFavourites(favs); return; }
 
       try {
         // Batched calls, aligned by each result's own token_id.
@@ -930,7 +941,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
 
   const loadPairOrders = async (tokenId: string) => {
     // A previous form's submission can finish after the pair has changed.
-    if (activePair.current !== tokenId) return;
+    if (!account || activePair.current !== tokenId) return;
     const seq = ++loadSeqRef.current;
     setPairLoading(true);
     setPairError(null);
@@ -939,18 +950,18 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
       const [asksRaw, bidsRaw, balance, infoMap] = await Promise.all([
         // Asks: give Token, ask ML - sorted by price ascending (cheapest ask first)
         rpc<ActiveOrderRaw[]>("order_list_all_active", {
-          account: 0,
+          account: account.index,
           ask_currency: { type: "Coin" },
           give_currency: tokenCurrency,
         }),
         // Bids: give ML, ask Token - sorted by price descending (highest bid first)
         rpc<ActiveOrderRaw[]>("order_list_all_active", {
-          account: 0,
+          account: account.index,
           ask_currency: tokenCurrency,
           give_currency: { type: "Coin" },
         }),
         rpc<{ coins: { decimal: string }; tokens: Record<string, { decimal: string }> }>(
-          "account_balance", { account: 0, utxo_states: ["Confirmed"], with_locked: "Unlocked" }
+          "account_balance", { account: account.index, utxo_states: ["Confirmed"], with_locked: "Unlocked" }
         ),
         // Decimals come from token info, not the balance list: a zero-balance
         // pair has no balance entry at all.
@@ -1027,7 +1038,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
 
   const refreshOwn = async () => {
     try {
-      const orders = await rpc<OrderInfo[]>("order_list_own", { account: 0 });
+      const orders = await loadOwnOrders(context, account => rpc<OrderInfo[]>("order_list_own", { account }));
       setOwnOrders(orders);
     } catch { /* ignore */ }
   };
@@ -1067,12 +1078,13 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
   return (
     <div className="space-y-8">
 
+      {account && <>
       {/* ── Pair selector ── */}
       <section>
         <h2 className="text-base font-semibold text-gray-200 mb-3">Order Book</h2>
         <div className="rounded-xl bg-gray-900 border border-gray-800 p-4">
           {favourites.length === 0 ? (
-            <a href="/token-management" className="block text-sm text-gray-300 hover:text-white">
+            <a href={accountPath('/token-management', account.index)} className="block text-sm text-gray-300 hover:text-white">
               Your watchlist is empty. <span className="text-mint-400 underline">Find tokens to trade</span>
             </a>
           ) : (
@@ -1151,6 +1163,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
         <button id="place-order" type="button" aria-haspopup="dialog" onClick={() => setPlacing(true)}
           className="min-h-11 rounded-lg bg-mint-700 hover:bg-mint-600 px-4 text-sm font-semibold text-white">Place Order</button>
         {placing && <BuySellPanel
+            account={account}
             onClose={() => { setPlacing(false); setBookPrefill(null); }}
             key={selectedTokenId ?? 'manual'}
             selectedTokenId={selectedTokenId}
@@ -1166,6 +1179,8 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
             prefill={bookPrefill}
           />}
       </section>
+
+      </>}
 
       {/* ── My orders ── */}
       <section>
@@ -1239,7 +1254,7 @@ export default function OrderBook({ initialOwnOrders, balanceTokens = [], initia
         ) : (
           <div className="space-y-3">
             {filteredOrders.map(o => (
-              <MyOrderRow key={o.order_id} order={o} onAction={refreshOwn} tickerMap={tickerMap} />
+              <MyOrderRow key={`${o.owner.index}:${o.order_id}`} showOwner={context.scope === 'all'} order={o} onAction={refreshOwn} tickerMap={tickerMap} />
             ))}
           </div>
         )}

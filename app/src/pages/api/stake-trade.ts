@@ -45,7 +45,8 @@ const MAX_BATCH = 5;
 // validates semantics (checksum, network prefix); this only stops garbage
 // before a code is burned.
 const ID_RE = /^[a-z0-9]{10,120}$/i;
-const DECIMAL_RE = /^\d{1,20}(\.\d{1,18})?$/;
+// Core interprets a bare "1" as 100%. Require explicit units even for old clients.
+const POOL_MARGIN = /^(?:0\.[1-9]|[1-9]\d?(?:\.\d)?|100(?:\.0)?)%$/;
 // The native coin carries 11 decimals (1 ML = 10^11 atoms, consensus
 // conventions). ML-denominated amounts are pre-burn validated against 11 so
 // an over-precise value 400s here instead of dying daemon-side after the
@@ -105,59 +106,48 @@ function validateParams(action: string, p: Params): string | null {
 
   switch (action) {
     case 'delegation_create': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.pool_id, ID_RE)) return 'pool_id is required';
       if (!isStr(p.address, ID_RE)) return 'address is required';
       return null;
     }
     case 'delegation_stake': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.delegation_id, ID_RE)) return 'delegation_id is required';
       if (!isMlAmount(p.amount)) return 'amount is invalid';
       return null;
     }
     case 'delegation_withdraw': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.delegation_id, ID_RE)) return 'delegation_id is required';
       if (!isMlAmount(p.amount)) return 'amount is invalid';
       if (!isStr(p.address, ID_RE)) return 'address is required';
       return null;
     }
     case 'staking_sweep_delegation': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.delegation_id, ID_RE)) return 'delegation_id is required';
       if (!isStr(p.destination_address, ID_RE)) return 'destination_address is required';
       return null;
     }
     case 'staking_create_pool': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isMlAmount(p.amount)) return 'amount is invalid';
       // ML per block: the coin precision cap applies here too.
       if (!isMlAmount(p.cost_per_block, true)) return 'cost_per_block is invalid';
-      if (typeof p.margin_ratio_per_thousand !== 'string' ||
-          !DECIMAL_RE.test(p.margin_ratio_per_thousand) ||
-          parseFloat(p.margin_ratio_per_thousand) <= 0 ||
-          parseFloat(p.margin_ratio_per_thousand) > 1000) return 'margin_ratio_per_thousand must be a ratio in (0, 1000]';
+      if (!isStr(p.margin_ratio_per_thousand, POOL_MARGIN)) return 'Enter a margin between 0.1% and 100%. Refresh the page if needed.';
       if (!isStr(p.decommission_address, ID_RE)) return 'decommission_address is required';
       if (p.staker_address !== undefined && p.staker_address !== null) return 'staker_address must be null';
       if (p.vrf_public_key !== undefined && p.vrf_public_key !== null) return 'vrf_public_key must be null';
       return null;
     }
     case 'staking_decommission_pool': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.pool_id, ID_RE)) return 'pool_id is required';
       if (p.output_address !== undefined && p.output_address !== null) return 'output_address must be null';
       return null;
     }
     case 'order_create': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isOrderLeg(p.give)) return 'give leg is invalid';
       if (!isOrderLeg(p.ask)) return 'ask leg is invalid';
       if (!isStr(p.conclude_address, ID_RE)) return 'conclude_address is required';
       return null;
     }
     case 'order_fill': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.order_id, ID_RE)) return 'order_id is required';
       // Denominated in the ASK leg's currency, which may be a token with
       // up to 18 decimals - the order itself is not loaded here, so the
@@ -167,13 +157,11 @@ function validateParams(action: string, p: Params): string | null {
       return null;
     }
     case 'order_conclude': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.order_id, ID_RE)) return 'order_id is required';
       if (p.output_address !== undefined && p.output_address !== null) return 'output_address must be null';
       return null;
     }
     case 'order_freeze': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.order_id, ID_RE)) return 'order_id is required';
       if (p.output_address !== undefined && p.output_address !== null) return 'output_address must be null';
       return null;
@@ -188,7 +176,11 @@ interface BatchItem {
   params: Params;
 }
 
-export const POST: APIRoute = async ({ request, clientAddress }) => {
+export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
+  const account = locals?.targetAccount;
+  if (account === undefined || !Number.isSafeInteger(account) || account < 0 || account >= 2 ** 31) {
+    return json({ ok: false, error: 'Select a valid source account.' }, 409);
+  }
   let body: Record<string, unknown> = {};
   let items: BatchItem[] = [];
   try {
@@ -217,6 +209,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     if (!ACTIONS.has(item.action)) {
       return json({ ok: false, error: 'Unknown action' }, 400);
     }
+    if (item.params.account !== account) return json({ ok: false, error: 'All actions must use the selected account.' }, 400);
     const invalid = validateParams(item.action, item.params);
     if (invalid) {
       return json({ ok: false, error: `${item.action}: ${invalid}` }, 400);
@@ -237,6 +230,22 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     }
     if (item.action === 'staking_decommission_pool' || item.action === 'order_fill' || item.action === 'order_conclude') {
       if (item.params.output_address === undefined) item.params.output_address = null;
+    }
+  }
+
+  let owned: Set<string> | undefined;
+  for (const { action, params } of items) {
+    if (action !== 'staking_decommission_pool') continue;
+    try {
+      if (!owned) {
+        const pools = await rpcCall<{ pool_id: string }[]>('staking_list_owned_pools_for_decommission', { account });
+        owned = new Set(pools.map(pool => pool.pool_id));
+      }
+    } catch {
+      return json({ ok: false, error: 'Cannot verify pool ownership. No request was submitted.' }, 503);
+    }
+    if (!owned.has(params.pool_id as string)) {
+      return json({ ok: false, error: 'This account does not control the decommission key for this pool.' }, 409);
     }
   }
 

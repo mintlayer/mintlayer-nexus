@@ -1,23 +1,30 @@
 ---
 import ManagementLayout from '@/layouts/ManagementLayout.astro';
-import { listUtxos, isWalletNotOpenError, WalletRpcError, type UtxoEntry, type UtxoOutput, type SweepResult } from '@/lib/wallet-rpc';
+import { listUtxos, isWalletNotOpenError, type UtxoEntry, type UtxoOutput, type SweepResult } from '@/lib/wallet-rpc';
+import { accountLabel } from '@/lib/accounts';
+import { mapAccounts } from '@/lib/account-snapshots';
+import ManagementAccount from '@/components/ManagementAccount.astro';
 import { consolidateWallet } from '@/lib/consolidate-wallet';
 import { readFormWithinLimit, LOGIN_BODY_LIMIT } from '@/lib/api-utils';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import ActionDialog from '@/components/ActionDialog.astro';
 
-let utxos: UtxoEntry[] = [];
-let error: string | null = null;
+const { accounts: context, targetAccount } = Astro.locals;
+if (!context) return new Response('Account list unavailable.', { status: 409 });
+const target = targetAccount == null ? undefined : context.accounts[targetAccount];
+const targetLabel = target && `#${target.index} · ${accountLabel(target)}`;
+
 let sweepResult: SweepResult | null = null;
 let sweepDest: string | null = null;
 let sweepTxCount = 0;
 let actionError: string | null = null;
 
 if (Astro.request.method === 'POST') {
+  if (!target) return new Response('Account unavailable.', { status: 409 });
   const form = await readFormWithinLimit(Astro.request, LOGIN_BODY_LIMIT);
   if (!form) return new Response('Invalid form submission.', { status: 400 });
   if (form.get('action') === 'consolidate') {
-    const result = await consolidateWallet(form.get('totp_code'), Astro.request, Astro.clientAddress);
+    const result = await consolidateWallet(target.index, form.get('totp_code'), Astro.request, Astro.clientAddress);
     sweepDest = result.destination;
     sweepResult = result.last;
     sweepTxCount = result.count;
@@ -25,14 +32,23 @@ if (Astro.request.method === 'POST') {
   }
 }
 
-try {
-  utxos = await listUtxos(0);
-} catch (err) {
-  if (isWalletNotOpenError(err)) {
-    return new Response(null, { status: 302, headers: { Location: '/' } });
+const loadErrors = new Map<number, string>();
+let walletClosed = false;
+const { results, status } = await mapAccounts(context, 4, async ({ index }) => {
+  try {
+    const entries = await listUtxos(index);
+    if (!Array.isArray(entries) || entries.some(entry => !entry?.outpoint || !entry.output)) throw new Error('Invalid UTXO list');
+    return entries;
+  } catch (err) {
+    if (isWalletNotOpenError(err)) walletClosed = true;
+    loadErrors.set(index, 'Unavailable');
+    throw err;
   }
-  error = err instanceof WalletRpcError ? err.message : (err as Error).message;
-}
+});
+if (walletClosed) return new Response(null, { status: 302, headers: { Location: '/' } });
+const utxos = results.flatMap(result => 'value' in result
+  ? result.value.map(utxo => ({ account: result.account, utxo }))
+  : []);
 
 function getOutpointId(utxo: UtxoEntry): string {
   const src = utxo.outpoint.source_id;
@@ -62,9 +78,9 @@ function isLocked(output: UtxoOutput): boolean {
 <ManagementLayout title="UTXOs" activeTab="utxos">
   <div class="flex items-center justify-between mb-6">
     <h1 class="text-2xl font-bold text-gray-100">UTXOs</h1>
-    <ActionDialog title="Consolidate" description="Combine funded addresses into one new wallet address. Network fees apply.">
+    <ActionDialog title="Consolidate" description="Combine funded addresses into one new address in the same account. Network fees apply.">
     <form method="POST" class="space-y-2">
-      <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
+      <ManagementAccount context={context} />
       <input type="hidden" name="action" value="consolidate" />
       <AuthenticatorCode id="consolidate-utxos-code" />
       <button
@@ -81,7 +97,7 @@ function isLocked(output: UtxoOutput): boolean {
   {sweepResult && sweepDest && (
     <div class="rounded-lg border border-mint-700 bg-mint-900/30 p-4 mb-5 space-y-1">
       <p class="text-xs text-mint-400 uppercase tracking-wider">
-        {actionError ? 'Consolidation partially submitted' : 'Consolidation submitted'} · {sweepTxCount} {sweepTxCount === 1 ? 'transaction' : 'transactions'}
+        {actionError ? 'Consolidation partially submitted' : 'Consolidation submitted'} · {targetLabel} · {sweepTxCount} {sweepTxCount === 1 ? 'transaction' : 'transactions'}
       </p>
       <p class="text-xs text-gray-400">Destination: <span class="font-mono text-gray-300 break-all">{sweepDest}</span></p>
       <p class="text-xs text-gray-400">Last tx: <span class="font-mono text-gray-300 break-all">{sweepResult.tx_id}</span></p>
@@ -91,27 +107,36 @@ function isLocked(output: UtxoOutput): boolean {
 
   {actionError && (
     <div class="rounded-lg border border-red-700 bg-red-900/30 p-3 mb-5 text-red-300 text-sm">
-      {actionError}
+      {targetLabel}: {actionError}
     </div>
   )}
 
-  {error && (
-    <div class="rounded-lg border border-red-700 bg-red-900/30 p-4 text-red-300 text-sm mb-6">
-      <strong class="font-semibold">Error loading UTXOs:</strong> {error}
-    </div>
+  {status === 'partial' && (
+    <p role="alert" class="mb-2 text-sm text-red-300">Incomplete UTXO list: some accounts could not be loaded.</p>
+  )}
+  {(context.scope === 'all' || status === 'partial') && (
+    <ul class="mb-4 text-sm text-gray-400">
+      {results.map(result => (
+        <li class:list={['break-all', { 'text-red-300': 'error' in result }]}>
+          #{result.account.index} · {accountLabel(result.account)}:
+          {'value' in result ? ` ${result.value.length} ${result.value.length === 1 ? 'UTXO' : 'UTXOs'}` : ` ${loadErrors.get(result.account.index)}`}
+        </li>
+      ))}
+    </ul>
   )}
 
-  {!error && utxos.length === 0 && (
+  {status === 'complete' && utxos.length === 0 && (
     <p class="text-gray-500 text-sm">No unspent outputs found.</p>
   )}
 
-  {!error && utxos.length > 0 && (
+  {utxos.length > 0 && (
     <div>
-      <p class="text-xs text-gray-500 mb-3">{utxos.length} unspent output{utxos.length !== 1 ? 's' : ''}</p>
+      <p class="text-xs text-gray-500 mb-3">{utxos.length} unspent output{utxos.length !== 1 ? 's' : ''} shown</p>
       <div class="overflow-x-auto rounded-xl border border-gray-800">
         <table class="w-full text-sm">
           <thead>
             <tr class="border-b border-gray-800 bg-gray-900/60 text-left text-xs text-gray-500 uppercase tracking-wider">
+              <th class="px-4 py-3">Account</th>
               <th class="px-4 py-3">Outpoint</th>
               <th class="px-4 py-3">Type</th>
               <th class="px-4 py-3 text-right">Value</th>
@@ -119,10 +144,11 @@ function isLocked(output: UtxoOutput): boolean {
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-800/60">
-            {utxos.map((utxo) => {
+            {utxos.map(({ account, utxo }) => {
               const id = getOutpointId(utxo);
               return (
                 <tr class="bg-gray-900 hover:bg-gray-800/60 transition-colors">
+                  <td class="px-4 py-3 text-gray-300 break-all">#{account.index} · {accountLabel(account)}</td>
                   <td class="px-4 py-3 font-mono text-xs text-gray-300">
                     <span title={id}>{truncateId(id)}</span>
                     <span class="text-gray-600">:{utxo.outpoint.index}</span>

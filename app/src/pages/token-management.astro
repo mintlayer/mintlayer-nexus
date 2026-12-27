@@ -1,6 +1,9 @@
 ---
 import Layout from '@/layouts/Layout.astro';
 import TokenSearch from '@/components/TokenSearch';
+import AccountHoldings from '@/components/AccountHoldings';
+import { loadHoldings } from '@/components/loadHoldings';
+import IssuedAssets from '@/components/IssuedAssets';
 import IssuedTokensPanel from '@/components/IssuedTokensPanel';
 import OwnedNFTsPanel from '@/components/OwnedNFTsPanel';
 import IssueTokenButton from '@/components/IssueTokenButton';
@@ -9,6 +12,13 @@ import { getStringPref } from '@/lib/prefs-db';
 import IndexerOfflineBanner from '@/components/IndexerOfflineBanner.astro';
 
 import { kuboAvailable } from '@/lib/kubo';
+import { accountLabel, accountPath } from '@/lib/accounts';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
+const context = Astro.locals.accounts;
+if (!context) return new Response('Account list unavailable. Refresh the wallet.', { status: 409 });
+const { network, scope } = context;
+const holdings = scope === 'all' ? await loadHoldings(context) : null;
 
 const ipfsEnabled = (() => {
   const p = getStringPref('ipfs.provider');
@@ -17,7 +27,6 @@ const ipfsEnabled = (() => {
   if (p === 'pinata')   return !!getStringPref('ipfs.pinata_jwt');
   return !!getStringPref('ipfs.pinata_jwt'); // backward compat: provider unset but pinata_jwt present
 })();
-const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
 ---
 
 <Layout title="Token Management" activeNav="token-management">
@@ -33,27 +42,43 @@ const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
     Token results may be incomplete until the scan finishes.
   </div>
 
-  <!-- ── Tab bar ─────────────────────────────────────────────────────────────── -->
-  <div class="flex border-b border-gray-800 mb-6">
-    <button id="tab-tokens" data-tab="tokens"
-      class="tab-btn px-5 py-2.5 text-sm font-medium border-b-2 border-mint-500 text-mint-400 transition-colors -mb-px">
-      Tokens
-    </button>
-    <button id="tab-nfts" data-tab="nfts"
-      class="tab-btn px-5 py-2.5 text-sm font-medium border-b-2 border-transparent text-gray-500 hover:text-gray-300 transition-colors -mb-px">
-      NFTs
-    </button>
-  </div>
+  {scope === 'all' ? (
+    <>
+      <AccountHoldings holdings={holdings} />
+      <nav aria-label="Token management accounts" class="mb-6 flex flex-wrap items-center gap-3 text-sm text-gray-300">
+        <span>Choose an account to issue or manage tokens and NFTs:</span>
+        {context.accounts.map(account => (
+          <a class="break-all text-mint-400 underline" href={accountPath(Astro.url.pathname + Astro.url.search, account.index)}>
+            <bdi>{accountLabel(account)}</bdi>{account.name?.trim() && ` (Account ${account.index})`}
+          </a>
+        ))}
+      </nav>
+      <IssuedAssets client:load accounts={context.accounts} />
+    </>
+  ) : (
+    <div class="flex border-b border-gray-800 mb-6">
+      <button id="tab-tokens" data-tab="tokens"
+        class="tab-btn px-5 py-2.5 text-sm font-medium border-b-2 border-mint-500 text-mint-400 transition-colors -mb-px">
+        Tokens
+      </button>
+      <button id="tab-nfts" data-tab="nfts"
+        class="tab-btn px-5 py-2.5 text-sm font-medium border-b-2 border-transparent text-gray-500 hover:text-gray-300 transition-colors -mb-px">
+        NFTs
+      </button>
+    </div>
+  )}
 
   <!-- ── Tokens panel ───────────────────────────────────────────────────────── -->
   <div id="panel-tokens">
-    <section class="mb-8">
-      <div class="flex items-center justify-between mb-3">
-        <h2 class="text-base font-semibold text-gray-200">Tokens you manage</h2>
-        <IssueTokenButton client:load ipfsEnabled={ipfsEnabled} />
-      </div>
-      <IssuedTokensPanel client:load network={network} />
-    </section>
+    {scope !== 'all' && (
+      <section class="mb-8">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-base font-semibold text-gray-200">Tokens you manage</h2>
+          <IssueTokenButton client:load account={scope} ipfsEnabled={ipfsEnabled} />
+        </div>
+        <IssuedTokensPanel client:load account={scope} />
+      </section>
+    )}
 
     <section class="mb-8">
       <h2 class="text-base font-semibold text-gray-200 mb-3">Search on-chain tokens</h2>
@@ -68,15 +93,17 @@ const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
   </div>
 
   <!-- ── NFTs panel ─────────────────────────────────────────────────────────── -->
-  <div id="panel-nfts" style="display:none">
-    <section class="mb-8">
-      <div class="flex items-center justify-between mb-3">
-        <h2 class="text-base font-semibold text-gray-200">My NFTs</h2>
-        <IssueNFTButton client:load ipfsEnabled={ipfsEnabled} />
-      </div>
-      <OwnedNFTsPanel client:load network={network} />
-    </section>
-  </div>
+  {scope !== 'all' && (
+    <div id="panel-nfts" style="display:none">
+      <section class="mb-8">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-base font-semibold text-gray-200">My NFTs</h2>
+          <IssueNFTButton client:load account={scope} ipfsEnabled={ipfsEnabled} />
+        </div>
+        <OwnedNFTsPanel client:load account={scope} network={network} />
+      </section>
+    </div>
+  )}
 
 </Layout>
 

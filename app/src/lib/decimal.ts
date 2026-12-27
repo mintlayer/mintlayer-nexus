@@ -9,6 +9,15 @@
  * every result is the mathematically exact decimal, then format minimally.
  */
 
+export function addAmounts(a: string, b: string): string {
+  const x = parseDecimal(a);
+  const y = parseDecimal(b);
+  if (!x || !y || x.neg || y.neg) throw new TypeError('Invalid balance');
+  const scale = Math.max(x.scale, y.scale);
+  const units = (n: Decimal) => n.unscaled * 10n ** BigInt(scale - n.scale);
+  return trimTrailingZeros(formatUnscaled({ neg: false, scale, unscaled: units(x) + units(y) }));
+}
+
 interface Decimal {
   neg: boolean;
   unscaled: bigint; // digits without the decimal point

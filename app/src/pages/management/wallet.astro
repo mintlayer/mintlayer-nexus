@@ -3,20 +3,21 @@ import ManagementLayout from '@/layouts/ManagementLayout.astro';
 import {
   walletInfo,
   walletShowSeedPhrase,
-  walletLockPrivateKeys,
   walletUnlockPrivateKeys,
   walletSetLookaheadSize,
   walletClose,
   openWallet,
   recoverWallet,
-  getStakingStatus,
   isWalletNotOpenError,
   WalletRpcError,
   type WalletInfo,
   type SeedPhraseResult,
 } from '@/lib/wallet-rpc';
 import { recoverUnderLease } from '@/lib/wallet-recovery';
-import { resumePreviousSelection, selectedWallet, confirmOpenedWallet } from '@/lib/wallet-selection';
+import { lockIfIdle, readWalletStaking, type WalletStaking } from '@/lib/wallet-staking-guard';
+import { resumePreviousSelection, selectedWallet, confirmOpenedWallet, walletNetwork } from '@/lib/wallet-selection';
+import { accountContext, AccountUnavailable } from '@/lib/accounts';
+import { walletReturnPath } from '@/lib/wallet-request';
 import { requireStepUp, verifyAndBurnTotpCode } from '@/lib/step-up';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import ActionDialog from '@/components/ActionDialog.astro';
@@ -63,18 +64,17 @@ let actionSuccess: string | null = null;
 let actionError: string | null = null;
 // null = unknown (probe failed for unrelated reason), true = locked, false = unlocked
 let isLocked: boolean | null = null;
-let isStaking = false;
+let staking: WalletStaking | undefined;
+const stakingActive = 'Cannot lock while staking is running. Stop staking first.';
+const stakingUnknown = 'Cannot lock until staking status is verified for every account.';
 let lookaheadSize: number = getPref<number>('wallet.lookahead_size') ?? 20;
 // Advanced cards (file backup, key lock, lookahead, seed import) only render
 // when this preference is on - see the toggle next to the page title.
 let advancedUi = getPref<boolean>('ml_advanced_ui') === true;
 
-// Load wallet info and staking status
+// Load the current account directory; staking is checked against the final wallet below.
 try {
-  [info] = await Promise.all([
-    walletInfo(),
-    getStakingStatus(0).then(s => { isStaking = s === 'Staking'; }).catch(() => {}),
-  ]);
+  info = await walletInfo();
 } catch (err) {
   infoError = (err as Error).message;
 }
@@ -100,7 +100,7 @@ if (Astro.request.method === 'POST') {
   if (action === 'toggle_advanced') {
     advancedUi = !advancedUi;
     setPref('ml_advanced_ui', advancedUi);
-    return Astro.redirect('/management/wallet', 303);
+    return Astro.redirect(walletReturnPath(Astro.url, '/management/wallet'), 303);
   }
 
   try {
@@ -121,16 +121,14 @@ if (Astro.request.method === 'POST') {
         }
       }
     } else if (action === 'lock') {
-    // Mirror the UI guard server-side: locking while staking is running
-    // silently stalls block signing.
-    if ((await getStakingStatus(0).catch(() => 'NotStaking')) === 'Staking') {
-      actionError = 'Cannot lock while staking is running. Stop staking first.';
-    } else {
-      await walletLockPrivateKeys();
-      isLocked = true;
-      actionSuccess = 'Private keys locked.';
-    }
-  } else if (action === 'unlock') {
+      staking = await lockIfIdle(info, Astro.locals.walletId);
+      if (staking === 'NotStaking') {
+        isLocked = true;
+        actionSuccess = 'Private keys locked.';
+      } else {
+        actionError = staking === 'Staking' ? stakingActive : stakingUnknown;
+      }
+    } else if (action === 'unlock') {
       const password = form.get('password');
       await withWalletPasswordLimit(getClientAddress(Astro.request, Astro.clientAddress),
         () => walletUnlockPrivateKeys(typeof password === 'string' ? password : ''));
@@ -200,12 +198,6 @@ if (Astro.request.method === 'POST') {
         // rendering 'Wallet file is closed.' with a Reopen button while the
         // info card above shows the freshly opened wallet.
         sessionState = info ? 'open' : 'unknown';
-        // Refresh staking too: recovery closed the old wallet (staking
-        // stops with it), so a pre-import 'staking' snapshot would show a
-        // ghost 'Cannot lock while staking is running' on the new wallet.
-        isStaking = await getStakingStatus(0)
-          .then((s) => s === 'Staking')
-          .catch(() => false);
         actionSuccess = 'Wallet recovered from seed phrase and blockchain scan complete.';
         }
       }
@@ -213,12 +205,10 @@ if (Astro.request.method === 'POST') {
   } catch (err) {
     if (action === 'import_seed' || action === 'reopen_wallet') {
       info = null;
-      isStaking = false;
       sessionState = 'unknown';
       try {
         info = await walletInfo();
         sessionState = 'open';
-        isStaking = await getStakingStatus(0).then(s => s === 'Staking').catch(() => false);
       } catch (probe) {
         if (isWalletNotOpenError(probe)) sessionState = 'closed';
       }
@@ -233,18 +223,15 @@ if (Astro.request.method === 'POST') {
   try { Astro.locals.walletId = selectedWallet().id ?? ''; } catch { Astro.locals.walletId = ''; }
 }
 
-// Probe lock state on initial GET (or if an action didn't resolve it).
-// Never probe with a seed-revealing RPC on every page view: staking_status
-// needs the private keys loaded, so a "locked" failure marks the keys as
-// locked without touching seed material. Any other error stays 'unknown'
-// (same as before) and the unlock form is shown either way.
-if (isLocked === null && sessionState === 'open') {
-  try {
-    await getStakingStatus(0);
-    isLocked = false;
-  } catch (err) {
-    isLocked = /lock/i.test((err as Error).message) ? true : null;
-  }
+// Reopen and recovery (including errors) may have changed the active wallet.
+Astro.locals.accounts = undefined;
+if (sessionState === 'open' && info?.wallet_id && info.wallet_id === Astro.locals.walletId) {
+  try { Astro.locals.accounts = accountContext(info, walletNetwork(), Astro.url.searchParams); }
+  catch (error) { if (!(error instanceof AccountUnavailable)) throw error; }
+}
+if (sessionState === 'open') {
+  staking ??= await readWalletStaking(info, Astro.locals.walletId);
+  if (isLocked === null && staking !== 'Unknown') isLocked = staking === 'Locked';
 }
 // The show_seed action renders seed-phrase material - never cache this page.
 Astro.response.headers.set('Cache-Control', 'no-store');
@@ -301,11 +288,12 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </div>
         <div class="flex gap-3">
           <dt class="text-gray-500 w-32 shrink-0">Accounts</dt>
-          <dd class="text-gray-300">{info.account_names.length}</dd>
+          <dd class="text-gray-300">{Array.isArray(info.account_names) && info.account_names.length ? info.account_names.length : 'Unknown'}</dd>
         </div>
         <div class="flex gap-3">
           <dt class="text-gray-500 w-32 shrink-0">Private Keys</dt>
           <dd>
+            {isLocked === null && 'Unknown'}
             {isLocked === true && (
               <span class="inline-flex items-center gap-1.5 text-orange-400 text-sm">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -513,7 +501,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         {sessionState === 'closed'
           ? 'The wallet file is closed. Reopen it to manage keys.'
           : isLocked === null
-            ? 'Key lock state unknown - check that the wallet daemon is reachable.'
+            ? `Key lock state unknown. ${stakingUnknown}`
             : isLocked
               ? 'Keys are locked. Enter your password to unlock.'
               : 'Keys are unlocked. Lock them to require the password for signing.'}
@@ -536,9 +524,9 @@ Astro.response.headers.set('Cache-Control', 'no-store');
             Unlock Keys
           </button>
         </form>
-      ) : isStaking ? (
+      ) : staking !== 'NotStaking' ? (
         <p class="text-xs text-orange-400">
-          Cannot lock while staking is running. Stop staking first.
+          {staking === 'Staking' ? stakingActive : stakingUnknown}
         </p>
       ) : (
         <form method="POST" class="flex items-center gap-2">

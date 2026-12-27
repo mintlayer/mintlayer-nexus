@@ -64,6 +64,31 @@ describe('address wrappers', () => {
 
 // ── Staking ───────────────────────────────────────────────────────────────────
 
+describe('account-scoped wallet RPCs', () => {
+  it('never infers account zero from a missing argument, even for untyped callers', async () => {
+    const api = await import('@/lib/wallet-rpc');
+    const calls = [
+      'getBalance', 'newAddress', 'showAddresses', 'getStakingStatus', 'startStaking', 'stopStaking',
+      'listPools', 'listDecommissionablePools', 'listCreatedBlocksPage', 'listDelegations', 'listOwnOrders',
+      'listAllActiveOrders', 'listTransactions', 'listPendingTransactions', 'listUtxos',
+    ] as const;
+    for (const method of calls) {
+      await expect(Reflect.apply(api[method] as Function, undefined, [])).rejects.toThrow(/account/i);
+    }
+    await expect(Reflect.apply(api.sendToAddress, undefined, ['addr', '1'])).rejects.toThrow(/account/i);
+    await expect(Reflect.apply(api.sweepSpendable, undefined, ['dest', ['src']])).rejects.toThrow(/account/i);
+    await expect(Reflect.apply(api.getTransactionSignedRaw, undefined, ['tx'])).rejects.toThrow(/account/i);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([-1, 1.5, 2 ** 31, NaN])('rejects invalid account %s at the transport boundary', async account => {
+    const { startStaking, rpcCall } = await import('@/lib/wallet-rpc');
+    await expect(startStaking(account)).rejects.toThrow(/account/i);
+    await expect(rpcCall('token_lock_supply', { account_index: account })).rejects.toThrow(/account/i);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
 describe('staking wrappers', () => {
   it('getStakingStatus calls "staking_status"', async () => {
     const { getStakingStatus } = await import('@/lib/wallet-rpc');
@@ -76,6 +101,13 @@ describe('staking wrappers', () => {
     const { listPools } = await import('@/lib/wallet-rpc');
     await listPools(0);
     expect(getLastBody().method).toBe('staking_list_pools');
+  });
+
+  it('lists decommission authority separately from staking authority', async () => {
+    mockFetch.mockImplementationOnce(() => Promise.resolve(mockOk([{ pool_id: 'owner' }])));
+    const { listDecommissionablePools } = await import('@/lib/wallet-rpc');
+    expect(await listDecommissionablePools(2)).toEqual([{ pool_id: 'owner' }]);
+    expect(getLastBody()).toMatchObject({ method: 'staking_list_owned_pools_for_decommission', params: { account: 2 } });
   });
 
   const cursor = { id: 'a'.repeat(64), height: 42 };
@@ -113,12 +145,12 @@ describe('staking wrappers', () => {
 
   it('createPool maps all 5 params to correct RPC fields', async () => {
     const { createPool } = await import('@/lib/wallet-rpc');
-    await createPool(0, '1000', '0.5', '10', 'decomAddr');
+    await createPool(0, '1000', '0.5', '1%', 'decomAddr');
     const { method, params } = getLastBody();
     expect(method).toBe('staking_create_pool');
     expect(params['amount']).toEqual({ decimal: '1000' });
     expect(params['cost_per_block']).toEqual({ decimal: '0.5' });
-    expect(params['margin_ratio_per_thousand']).toBe('10');
+    expect(params['margin_ratio_per_thousand']).toBe('1%');
     expect(params['decommission_address']).toBe('decomAddr');
   });
 

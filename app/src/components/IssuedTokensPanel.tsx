@@ -4,7 +4,7 @@ import { CopyButton } from '@/components/CopyButton';
 import TokenManagePanel from '@/components/TokenManagePanel';
 import { TokenIdTooltip } from '@/components/TokenIdTooltip';
 import { rpc } from '@/lib/client-rpc';
-import { issuedTokensKey, walletHeaders } from '@/lib/wallet-client';
+import { issuedTokensKey, readIssuedTokens, walletHeaders } from '@/lib/wallet-client';
 import { getTokensInfoByIds } from '@/lib/token-info-client';
 import { explorerBase as explorerBaseFn } from '@/lib/explorer-base';
 
@@ -34,7 +34,7 @@ type FungibleContent = {
 type TokenLiveInfo = { type: 'FungibleToken'; content: FungibleContent } | null;
 
 interface Props {
-  network: string;
+  account: number;
 }
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -42,15 +42,13 @@ interface Props {
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-function loadStored(): StoredToken[] {
-  const key = issuedTokensKey();
-  if (!key) return [];
+function loadStored(account: number): StoredToken[] {
   try {
     // Array.isArray guards against legacy shapes: JSON.parse('null') and
     // JSON.parse('5') do not throw but are not token lists either. The
     // element filter keeps junk entries from crashing the render below
     // (each card dereferences tokenId) - drop, don't trust.
-    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    const parsed: unknown = JSON.parse(readIssuedTokens(account));
     if (!Array.isArray(parsed)) return [];
     // Token ids are bech32 token addresses from the wallet daemon (mmltk1…,
     // the RPC post-process dehexifies them), not 64-hex - the old hex-only
@@ -69,11 +67,11 @@ function loadStored(): StoredToken[] {
   }
 }
 
-function saveStored(list: StoredToken[]) {
+function saveStored(account: number, list: StoredToken[]) {
   // Deduplicate by tokenId before persisting
   const seen = new Set<string>();
   const deduped = list.filter(t => !seen.has(t.tokenId) && seen.add(t.tokenId));
-  const key = issuedTokensKey();
+  const key = issuedTokensKey(account);
   if (key) localStorage.setItem(key, JSON.stringify(deduped));
 }
 
@@ -96,7 +94,7 @@ function supplyBadge(info: FungibleContent) {
 
 // ── Main component ─────────────────────────────────────────────────────────────
 
-export default function IssuedTokensPanel({ network }: Props) {
+export default function IssuedTokensPanel({ account }: Props) {
   const [stored, setStored] = useState<StoredToken[]>([]);
   const [scanError, setScanError] = useState<string | null>(null);
   const [liveInfos, setLiveInfos] = useState<Map<string, TokenLiveInfo>>(new Map());
@@ -130,7 +128,7 @@ export default function IssuedTokensPanel({ network }: Props) {
     );
     if (pendingWithTx.length === 0) return;
     try {
-      const pendingTxIds = await rpc<string[]>('transaction_list_pending', { account: 0 });
+      const pendingTxIds = await rpc<string[]>('transaction_list_pending', { account });
       const pendingSet = new Set(pendingTxIds);
       const failed = pendingWithTx.filter(t => !pendingSet.has(t.txId!));
       if (failed.length > 0) {
@@ -174,7 +172,7 @@ export default function IssuedTokensPanel({ network }: Props) {
 
   function removeToken(tokenId: string) {
     const updated = stored.filter(t => t.tokenId !== tokenId);
-    saveStored(updated);
+    saveStored(account, updated);
     setStored(updated);
     setLiveInfos(prev => { const next = new Map(prev); next.delete(tokenId); return next; });
     setFailedTokenIds(prev => { const next = new Set(prev); next.delete(tokenId); return next; });
@@ -190,7 +188,7 @@ export default function IssuedTokensPanel({ network }: Props) {
 
       // Get all wallet addresses (receive + change - authority could be either)
       const addresses = await rpc<{ address: string }[]>(
-        'address_show', { account: 0, include_change_addresses: true }
+        'address_show', { account, include_change_addresses: true }
       );
       if (addresses.length === 0) return;
 
@@ -221,7 +219,7 @@ export default function IssuedTokensPanel({ network }: Props) {
       setStored(prev => {
         const prevIds = new Set(prev.map(t => t.tokenId));
         const merged = [...prev, ...newEntries.filter(e => !prevIds.has(e.tokenId))];
-        saveStored(merged);
+        saveStored(account, merged);
         return merged;
       });
       setLiveInfos(prev => {
@@ -240,7 +238,7 @@ export default function IssuedTokensPanel({ network }: Props) {
    */
   async function augmentFromWallet(current: StoredToken[]) {
     try {
-      const res = await fetch('/api/scan-issued-tokens', { headers: walletHeaders() });
+      const res = await fetch('/api/scan-issued-tokens', { headers: walletHeaders(account) });
       const data = await res.json() as {
         ok: boolean;
         error?: string;
@@ -271,7 +269,7 @@ export default function IssuedTokensPanel({ network }: Props) {
         const addable = newEntries.filter(t => !existingIds.has(t.tokenId));
         if (addable.length === 0) return prev;
         const merged = [...prev, ...addable];
-        saveStored(merged);
+        saveStored(account, merged);
         return merged;
       });
       setLiveInfos(prev => {
@@ -285,7 +283,7 @@ export default function IssuedTokensPanel({ network }: Props) {
   }
 
   useEffect(() => {
-    const list = loadStored();
+    const list = loadStored(account);
     setStored(list);
     loadLiveInfos(list);
     augmentFromIndexer(list);
@@ -298,7 +296,7 @@ export default function IssuedTokensPanel({ network }: Props) {
         if (msg.type === 'NewBlock') {
           setLiveInfos(current => {
             const hasPending = [...current.values()].some(v => v === null);
-            if (hasPending) loadLiveInfos(loadStored());
+            if (hasPending) loadLiveInfos(loadStored(account));
             return current;
           });
         }
@@ -306,7 +304,7 @@ export default function IssuedTokensPanel({ network }: Props) {
     };
 
     const resyncInterval = setInterval(() => {
-      const list = loadStored();
+      const list = loadStored(account);
       loadLiveInfos(list);
       augmentFromWallet(list);
     }, 2 * 60 * 1000);
@@ -327,7 +325,7 @@ export default function IssuedTokensPanel({ network }: Props) {
       return (
         <div className="rounded-lg border border-amber-800 bg-amber-900/20 px-4 py-3 text-sm text-amber-300">
           <p>Could not scan the wallet for your tokens: {scanError}</p>
-          <button onClick={() => { setScanError(null); augmentFromWallet(loadStored()); }}
+          <button onClick={() => { setScanError(null); augmentFromWallet(loadStored(account)); }}
             className="mt-2 rounded-lg bg-gray-700 hover:bg-gray-600 border border-gray-600 px-3 py-1 text-xs font-medium text-gray-200">
             Retry
           </button>
@@ -336,7 +334,7 @@ export default function IssuedTokensPanel({ network }: Props) {
     }
     return (
       <p className="text-sm text-gray-500">
-        This wallet does not manage any tokens yet.
+        This account does not manage any tokens yet.
       </p>
     );
   }
@@ -446,6 +444,7 @@ export default function IssuedTokensPanel({ network }: Props) {
 
       {manageTokenId && (
         <TokenManagePanel
+          account={account}
           tokenId={manageTokenId}
           onClose={() => setManageTokenId(null)}
           onRefresh={refresh}

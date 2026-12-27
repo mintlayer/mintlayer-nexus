@@ -13,6 +13,10 @@ import { rpcCall } from '@/lib/wallet-rpc';
 
 const mockRpcCall = vi.mocked(rpcCall);
 
+function scanContext(targetAccount: unknown) {
+  return { locals: { targetAccount } } as never;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -47,9 +51,23 @@ const VALID_TX_ID = 'a'.repeat(64); // 32 bytes as hex
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 describe('GET /api/scan-issued-tokens', () => {
+  it('rejects absent or invalid targets before scanning', async () => {
+    for (const target of [undefined, 'all', '2', -1, 1.5, 2 ** 31]) {
+      expect((await GET(scanContext(target))).status).toBe(409);
+    }
+    expect(mockRpcCall).not.toHaveBeenCalled();
+  });
+
+  it('scopes both UTXOs and issuance transactions to the same verified account', async () => {
+    mockRpcCall.mockResolvedValueOnce([makeFungibleUtxo()]).mockResolvedValueOnce(makeTxGetResult(VALID_TX_ID));
+    expect((await GET(scanContext(2))).status).toBe(200);
+    expect(mockRpcCall).toHaveBeenCalledWith('account_utxos', { account: 2 });
+    expect(mockRpcCall).toHaveBeenCalledWith('transaction_get', { account: 2, transaction_id: 'issuer-tx' });
+  });
+
   it('returns empty arrays when UTXO list is empty', async () => {
     mockRpcCall.mockResolvedValueOnce([]);
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as Record<string, unknown>;
     expect(res.status).toBe(200);
     expect(body).toEqual({ ok: true, fungible: [], nfts: [] });
@@ -57,7 +75,7 @@ describe('GET /api/scan-issued-tokens', () => {
 
   it('returns ok:false when account_utxos throws (broken backend is not an empty wallet)', async () => {
     mockRpcCall.mockRejectedValueOnce(new Error('wallet not open'));
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as Record<string, unknown>;
     expect(res.status).toBe(502);
     expect(body).toMatchObject({ ok: false, fungible: [], nfts: [] });
@@ -70,7 +88,7 @@ describe('GET /api/scan-issued-tokens', () => {
         output: { type: 'Transfer' },
       },
     ]);
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as Record<string, unknown>;
     expect(body).toEqual({ ok: true, fungible: [], nfts: [] });
   });
@@ -84,7 +102,7 @@ describe('GET /api/scan-issued-tokens', () => {
         output: { type: 'IssueNft', content: { token_id: 'nft-id-1', data: {}, destination: 'addr' } },
       },
     ]);
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as { ok: boolean; nfts: Array<{ tokenId: string }>; fungible: unknown[] };
     expect(body.nfts).toEqual([{ tokenId: 'nft-id-1' }]);
     expect(body.fungible).toEqual([]);
@@ -97,7 +115,7 @@ describe('GET /api/scan-issued-tokens', () => {
         output: { type: 'IssueNft', content: { token_id: '', data: {}, destination: 'addr' } },
       },
     ]);
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as { nfts: unknown[] };
     expect(body.nfts).toEqual([]);
   });
@@ -116,7 +134,7 @@ describe('GET /api/scan-issued-tokens', () => {
         },
       },
     ]);
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as { fungible: unknown[] };
     expect(body.fungible).toEqual([]);
   });
@@ -125,7 +143,7 @@ describe('GET /api/scan-issued-tokens', () => {
     mockRpcCall
       .mockResolvedValueOnce([makeFungibleUtxo()])
       .mockRejectedValueOnce(new Error('tx not found'));
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as { fungible: unknown[] };
     expect(body.fungible).toEqual([]);
   });
@@ -134,7 +152,7 @@ describe('GET /api/scan-issued-tokens', () => {
     mockRpcCall
       .mockResolvedValueOnce([makeFungibleUtxo()])
       .mockResolvedValueOnce(null);
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as { fungible: unknown[] };
     expect(body.fungible).toEqual([]);
   });
@@ -143,7 +161,7 @@ describe('GET /api/scan-issued-tokens', () => {
     mockRpcCall
       .mockResolvedValueOnce([makeFungibleUtxo()])
       .mockResolvedValueOnce([{ V1: { inputs: [] } }, {}]);
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as { fungible: unknown[] };
     expect(body.fungible).toEqual([]);
   });
@@ -152,7 +170,7 @@ describe('GET /api/scan-issued-tokens', () => {
     mockRpcCall
       .mockResolvedValueOnce([makeFungibleUtxo()])
       .mockResolvedValueOnce([{ V1: { inputs: [{ Coinbase: {} }] } }, {}]);
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as { fungible: unknown[] };
     expect(body.fungible).toEqual([]);
   });
@@ -162,7 +180,7 @@ describe('GET /api/scan-issued-tokens', () => {
       .mockResolvedValueOnce([makeFungibleUtxo('issuer-tx', 'ML', 8)])
       .mockResolvedValueOnce(makeTxGetResult(VALID_TX_ID, 0));
 
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as {
       ok: boolean;
       fungible: Array<{ tokenId: string; ticker: string; decimals: number }>;
@@ -184,7 +202,7 @@ describe('GET /api/scan-issued-tokens', () => {
       .mockResolvedValueOnce([makeFungibleUtxo('issuer-tx', 'ANY', 0)])
       .mockResolvedValueOnce(makeTxGetResult(VALID_TX_ID, 0));
 
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as {
       fungible: Array<{ ticker: string }>;
     };
@@ -206,7 +224,7 @@ describe('GET /api/scan-issued-tokens', () => {
       ])
       .mockResolvedValueOnce(makeTxGetResult(VALID_TX_ID, 1));
 
-    const res = await GET({} as Parameters<typeof GET>[0]);
+    const res = await GET(scanContext(2));
     const body = await res.json() as {
       ok: boolean;
       nfts: Array<{ tokenId: string }>;

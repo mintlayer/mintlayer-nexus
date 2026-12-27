@@ -35,7 +35,7 @@ export async function stakeTrade(
   try {
     res = await fetch('/api/stake-trade', {
       method: 'POST',
-      headers: { ...walletHeaders(), 'Content-Type': 'application/json' },
+      headers: { ...walletHeaders(batch[0]?.params.account), 'Content-Type': 'application/json' },
       body: JSON.stringify({ actions: batch, totp_code: totpCode }),
     });
   } catch {

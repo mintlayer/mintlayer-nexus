@@ -1,0 +1,65 @@
+---
+import Layout from '@/layouts/Layout.astro';
+import { accountLabel, accountPath } from '@/lib/accounts';
+import { poolAlias } from '@/lib/pool-alias';
+import { historyQuery, loadHistory } from '@/lib/staking-source';
+import type { HistoryPage } from '@/lib/staking-history';
+
+const context = Astro.locals.accounts;
+if (!context) return new Response('Verify your wallet and account.', { status: 409 });
+const query = Astro.url.searchParams;
+let filters;
+try { filters = historyQuery(query); } catch { return new Response('Invalid history filter.', { status: 400 }); }
+const offset = filters.offset ?? 0;
+let page: HistoryPage | null = null;
+let stale = false;
+try {
+  page = await loadHistory(context, filters, true);
+} catch { stale = true; }
+const next = (start: number, pool = filters.poolId, day = filters.day) => {
+  const params = new URLSearchParams({ wallet: context.walletId, account: String(context.scope) });
+  if (pool) params.set('pool', pool);
+  if (day) params.set('day', day);
+  if (start > 0) params.set('offset', String(start));
+  return `/staking/blocks?${params}`;
+};
+const explorer = (process.env.ML_EXPLORER_URL ?? (context.network === 'mainnet' ? 'https://explorer.mintlayer.org' : context.network === 'testnet' ? 'https://lovelace.explorer.mintlayer.org' : '')).replace(/\/+$/, '');
+const short = (id: string) => `${id.slice(0, 10)}…${id.slice(-7)}`;
+const aliases = new Map([...new Set(page?.blocks.map(b => b.pool_id))].map(id => [id, poolAlias(context, id) || short(id)]));
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+---
+<Layout title="Block history" activeNav="staking">
+  <a href={accountPath('/staking', context.scope)} class="inline-block py-2 text-sm text-mint-400 hover:underline">Back to staking</a>
+  <h1 class="text-2xl font-semibold mb-5">Block history</h1>
+  <form class="flex flex-wrap items-end gap-3 mb-5 text-sm" method="get">
+    <input type="hidden" name="wallet" value={context.walletId} />
+    <input type="hidden" name="account" value={context.scope} />
+    <label class="block">Day (UTC)<input type="date" value={filters.day} name="day" class="mt-1 block min-h-11 rounded-lg bg-gray-900 border border-gray-700 px-3" /></label>
+    <label class="block min-w-0 flex-1">Pool ID<input name="pool" value={filters.poolId} placeholder="All pools" maxlength="120" class="mt-1 block min-h-11 rounded-lg bg-gray-900 border border-gray-700 px-3 w-full" /></label>
+    <button class="min-h-11 px-4 rounded-lg bg-gray-800 hover:bg-gray-700" type="submit">Filter</button>
+    {(filters.poolId || filters.day) && <a href={next(0, '', '')} class="py-3 text-mint-400 hover:underline">Clear filters</a>}
+  </form>
+  {stale && <p class="mb-4 text-sm text-amber-300" role="alert">Could not verify block history. Check your wallet and <a class="underline" href={next(offset)}>retry</a>.</p>}
+  {page && <>
+    {!page.complete && <p class="mb-4 text-sm text-gray-400">History is incomplete. <a class="underline" href={next(offset)}>Load more history</a></p>}
+    {page.missingTimestamps > 0 && <p class="mb-4 text-sm text-gray-400">Some block dates are unavailable. Undated blocks are excluded from day filters.</p>}
+    {page.complete && !stale && page.total === 0 && <p>No blocks found for this selection.</p>}
+    <div class="divide-y divide-gray-800 text-sm tabular-nums">
+      {page.blocks.map(block => (
+        <div class="grid gap-2 py-4 sm:grid-cols-2 lg:grid-cols-4 items-center">
+          <span>{block.timestamp === null ? 'Date unavailable' : `${new Date(block.timestamp * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`}</span>
+          <span>#{block.height.toLocaleString()}{context.scope === 'all' && <span class="block break-words text-xs text-gray-400">{accountLabel(context.accounts[block.account])}</span>}</span>
+          <a class="break-all text-mint-400 hover:underline" title={block.pool_id} href={next(0, block.pool_id)}>{aliases.get(block.pool_id)}</a>
+          <div class="flex gap-2 items-center min-w-0">
+            {explorer ? <a class="text-mint-400 hover:underline font-mono text-xs" href={`${explorer}/block/${block.id}`} target="_blank" rel="noopener noreferrer" title={block.id}>{short(block.id)}</a> : <span class="font-mono text-xs" title={block.id}>{short(block.id)}</span>}
+            <button type="button" data-copy-value={block.id} class="min-h-11 px-2 text-gray-300 hover:underline" title="Copy block ID">Copy</button>
+          </div>
+        </div>
+      ))}
+    </div>
+    <nav aria-label="Block history" class="mt-5 flex justify-between text-sm text-mint-400">
+      {offset > 0 && <a class="py-3 hover:underline" href={next(Math.max(0,offset - 50))}>Newer blocks</a>}
+      {page.hasMore && <a class="ml-auto py-3 hover:underline" href={next(offset + 50)}>Older blocks</a>}
+    </nav>
+  </>}
+</Layout>

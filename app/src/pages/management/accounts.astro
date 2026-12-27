@@ -1,0 +1,95 @@
+---
+import ManagementLayout from '@/layouts/ManagementLayout.astro';
+import ActionDialog from '@/components/ActionDialog.astro';
+import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
+import { ACCOUNT_NAME_LIMIT, accountNotice, postAccountManagement } from '@/lib/account-management';
+import { accountLabel, accountPath } from '@/lib/accounts';
+
+Astro.response.headers.set('Cache-Control', 'no-store');
+if (Astro.request.method === 'POST') return postAccountManagement(Astro.request, Astro.clientAddress);
+const context = Astro.locals.accounts;
+if (!context) return new Response('Account list unavailable. Refresh the wallet.', { status: 409 });
+const { accounts, network, walletId, scope } = context;
+const action = accountPath('/management/accounts', scope);
+const notice = accountNotice(Astro.request, context);
+const last = accounts.length - 1;
+---
+
+<ManagementLayout title="Wallet accounts" activeTab="settings">
+  <div class="max-w-2xl space-y-5 text-sm text-gray-300">
+    <header class="space-y-2">
+      <h1 class="text-2xl font-semibold text-gray-100">Wallet accounts</h1>
+      <p>All accounts in this {network} wallet share one seed. Creating or renaming an account does not switch accounts or start staking.</p>
+      <p class="text-xs text-gray-400">Wallet ID: <code class="break-all">{walletId}</code></p>
+    </header>
+
+    {notice && <p role={notice.success ? 'status' : 'alert'} class={notice.success ? 'text-mint-300' : 'text-amber-300'}>{notice.message}</p>}
+
+    <ul class="divide-y divide-gray-800 border-y border-gray-800">
+      {accounts.map(account => (
+        <li class="flex flex-wrap items-center justify-between gap-3 py-3">
+          <div class="min-w-0">
+            <h2 class="font-medium text-gray-100">Account {account.index}</h2>
+            <bdi class="break-all text-gray-400">{account.name?.trim() ? accountLabel(account) : 'Unnamed'}</bdi>
+          </div>
+          <ActionDialog title={`Rename account ${account.index}`} label="Rename">
+            <form method="post" action={action} class="space-y-4">
+              <input type="hidden" name="action" value="rename" />
+              <input type="hidden" name="wallet_id" value={walletId} />
+              <input type="hidden" name="network" value={network} />
+              <input type="hidden" name="account" value={account.index} />
+              <p class="text-gray-300">This changes only the label in your {network} wallet. Leave it blank to clear the name.</p>
+              <label class="block">Account name
+                <input class="account-name" type="text" name="name" value={account.name ?? ''} maxlength={ACCOUNT_NAME_LIMIT} autocomplete="off" />
+              </label>
+              <AuthenticatorCode id={`rename-account-${account.index}-code`} />
+              <button type="submit" class="save-account">Save name</button>
+            </form>
+          </ActionDialog>
+        </li>
+      ))}
+    </ul>
+
+    <section class="space-y-3">
+      <h2 class="text-base font-semibold text-gray-100">Adding an account</h2>
+      <p>The wallet must be unlocked and the last account (account {last}) must have confirmed transaction history. A pending transaction or a new address alone is not enough. A positive balance is not required.</p>
+      <ActionDialog title={`Create account ${accounts.length}`} label="Create account">
+        <form method="post" action={action} class="space-y-4">
+          <input type="hidden" name="action" value="create" />
+          <input type="hidden" name="wallet_id" value={walletId} />
+          <input type="hidden" name="network" value={network} />
+          <input type="hidden" name="account_count" value={accounts.length} />
+          <p class="text-gray-300">This adds the next account to your {network} wallet. Accounts cannot be deleted.</p>
+          <label class="block">Account name (optional)
+            <input class="account-name" type="text" name="name" maxlength={ACCOUNT_NAME_LIMIT} autocomplete="off" />
+          </label>
+          <AuthenticatorCode id="create-account-code" />
+          <button type="submit" class="save-account">Create account {accounts.length}</button>
+        </form>
+      </ActionDialog>
+    </section>
+
+    <section class="space-y-2">
+      <h2 class="text-base font-semibold text-gray-100">Seed recovery</h2>
+      <p>Use the same network and seed passphrase, if any. Recovery starts with account 0 and looks for confirmed activity in the next account. It cannot skip an unused account.</p>
+      <p>Account names and an unused last account beyond account 0 are not restored from the seed. Keep a current wallet file backup to preserve them.</p>
+    </section>
+  </div>
+</ManagementLayout>
+
+<style>
+  .account-name, .save-account {
+    display: block;
+    width: 100%;
+    min-height: 2.75rem;
+    border-radius: 0.5rem;
+    padding: 0.5rem 0.75rem;
+  }
+  .account-name {
+    margin-top: 0.25rem;
+    border: 1px solid var(--color-gray-700);
+    background: var(--color-gray-800);
+  }
+  .save-account { background: var(--color-mint-700); color: white; font-weight: 500; }
+  .save-account:hover { background: var(--color-mint-600); }
+</style>

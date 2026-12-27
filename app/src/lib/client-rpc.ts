@@ -9,7 +9,7 @@ export async function rpc<T>(method: string, params: Record<string, unknown> = {
   try {
     res = await fetch('/api/rpc', {
       method: 'POST',
-      headers: { ...walletHeaders(), 'Content-Type': 'application/json' },
+      headers: { ...walletHeaders(params.account), 'Content-Type': 'application/json' },
       body: JSON.stringify({ method, params }),
       signal: AbortSignal.timeout(15_000),
     });
@@ -28,7 +28,7 @@ export async function rpc<T>(method: string, params: Record<string, unknown> = {
     throw new Error(`Wallet service error (HTTP ${res.status}).`);
   }
   if (!res.ok) {
-    if (res.status === 409) throw new Error('Wallet changed or unavailable. Refresh and verify your wallet.');
+    if (res.status === 409) throw new Error('Wallet or account changed or unavailable. Refresh and verify your wallet.');
     throw new Error(data.error?.message ?? `Wallet service error (HTTP ${res.status}).`);
   }
   if (!data.ok) throw new Error(data.error?.message ?? 'RPC error');

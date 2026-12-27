@@ -1,0 +1,27 @@
+---
+import { accountLabel, type AccountContext } from '@/lib/accounts';
+
+interface Props {
+  context: AccountContext;
+}
+const { context } = Astro.props;
+const { scope, accounts } = context;
+---
+<input type="hidden" name="wallet_id" value={context.walletId} />
+<input type="hidden" name="network" value={context.network} />
+{scope === 'all' ? (
+  <label class="block text-xs text-gray-400">
+    Source account
+    <select name="account" required class="mt-1 block w-full rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-sm text-gray-100">
+      <option value="" disabled selected>Select an account</option>
+      {accounts.map(account => (
+        <option value={account.index}>#{account.index} · {accountLabel(account)}</option>
+      ))}
+    </select>
+  </label>
+) : (
+  <>
+    <input type="hidden" name="account" value={scope} />
+    <p class="text-sm text-gray-300 break-all">Source account: #{scope} · {accountLabel(accounts[scope])}</p>
+  </>
+)}

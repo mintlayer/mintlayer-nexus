@@ -29,6 +29,7 @@ export async function tokenManage(
   totpCode: string,
   publication?: FormData,
 ): Promise<TokenManageResponse> {
+  const headers = walletHeaders(action === 'token_lock_supply' ? params.account_index : params.account);
   const operation = JSON.stringify({ action, params, totp_code: totpCode });
   if (publication) {
     publication.set('operation', operation);
@@ -38,7 +39,7 @@ export async function tokenManage(
   try {
     res = await fetch('/api/token-manage', {
       method: 'POST',
-      headers: publication ? walletHeaders() : { ...walletHeaders(), 'Content-Type': 'application/json' },
+      headers: publication ? headers : { ...headers, 'Content-Type': 'application/json' },
       body: publication ?? operation,
     });
   } catch {

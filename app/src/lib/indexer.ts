@@ -155,9 +155,20 @@ export async function listIndexerPools(offset = 0, items = 50): Promise<IndexerP
   return indexerGet<IndexerPool[]>('/pool', { offset, items });
 }
 
-/** Get pool block stats (how many blocks the pool has produced). */
-export async function getPoolBlockStats(poolId: string): Promise<IndexerPoolBlockStats> {
-  return indexerGet<IndexerPoolBlockStats>(`/pool/${encodeURIComponent(poolId)}/block-stats`);
+/**
+ * Count pool blocks between UNIX timestamps in seconds. Core 1.5.2 clamps the
+ * derived end height to the start height plus 100,000, so the count may cover
+ * only the beginning of a long time range.
+ */
+export async function getPoolBlockStats(
+  poolId: string,
+  from: number,
+  to: number,
+): Promise<IndexerPoolBlockStats> {
+  if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from) {
+    throw new RangeError('Expected safe integer UNIX seconds with 0 <= from <= to');
+  }
+  return indexerGet<IndexerPoolBlockStats>(`/pool/${encodeURIComponent(poolId)}/block-stats`, { from, to });
 }
 
 // ── 1.4.1 endpoints ───────────────────────────────────────────────────────────────────

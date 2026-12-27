@@ -12,7 +12,8 @@ import QRCode from 'qrcode';
 import type { TelegramUpdate } from './telegram';
 import { sendTelegramMessage, sendTelegramPhoto, deleteTelegramMessage } from './telegram';
 import { getPref } from './prefs-db';
-import { withWalletLifecycle, selectedWallet, verifySelectedWallet } from './wallet-selection';
+import { withWalletLifecycle, selectedWallet, verifySelectedWallet, walletNetwork } from './wallet-selection';
+import { accountContext, accountTarget } from './accounts';
 import { requestStakingChange } from './telegram-controls';
 import { escapeHtml } from './telegram-notifications';
 import {
@@ -56,7 +57,7 @@ export async function handleUpdate(
     switch (cmd) {
       case '/balance': await cmdBalance(botToken, allowedChatId); break;
       case '/sync':    await cmdSync(botToken, allowedChatId); break;
-      case '/address': await cmdAddress(botToken, allowedChatId); break;
+      case '/address': await cmdAddress(botToken, allowedChatId, args); break;
       case '/status':  await cmdStatus(botToken, allowedChatId); break;
       case '/staking': await cmdStaking(botToken, allowedChatId, args, msg.message_id); break;
       case '/start':
@@ -82,16 +83,18 @@ async function cmdHelp(botToken: string, chatId: string): Promise<void> {
   await sendTelegramMessage(botToken, chatId, [
     '🤖 <b>Mintlayer Nexus Bot</b>',
     '',
-    '<b>Read-only commands:</b>',
-    '/balance - Current wallet balance',
+    'Balance, addresses and staking always use account 0.',
+    '',
+    '<b>Commands:</b>',
+    '/balance - Current balance',
     '/sync - Sync status and block heights',
-    '/address - Generate a fresh receive address (with QR)',
+    '/address 0 - Generate a fresh receive address for account 0 (with QR)',
     '/status - Overall node &amp; wallet health',
     '/staking - Staking status and pools',
     '',
     '<b>Requests</b> (approve in Nexus, never send a code here):',
-    '/staking on - Request staking start',
-    '/staking off - Request staking stop',
+    '/staking on 0 - Request staking start for account 0',
+    '/staking off 0 - Request staking stop for account 0',
     '/help - Show this message',
   ].join('\n'));
 }
@@ -101,7 +104,7 @@ async function cmdHelp(botToken: string, chatId: string): Promise<void> {
 async function cmdBalance(botToken: string, chatId: string): Promise<void> {
   const bal = await getBalance(0, 'Any');
 
-  const lines: string[] = ['💰 <b>Wallet Balance</b>', ''];
+  const lines: string[] = ['💰 <b>Account 0 Balance</b>', ''];
   lines.push(`ML: <code>${bal.coins.decimal}</code>`);
 
   const tokens = Object.entries(bal.tokens);
@@ -151,10 +154,19 @@ async function cmdSync(botToken: string, chatId: string): Promise<void> {
 
 // ── /address ──────────────────────────────────────────────────────────────────
 
-async function cmdAddress(botToken: string, chatId: string): Promise<void> {
+async function cmdAddress(botToken: string, chatId: string, args: string[]): Promise<void> {
+  if (args.length !== 1 || args[0] !== '0') {
+    await sendTelegramMessage(botToken, chatId, 'Use /address 0. Telegram can only generate addresses for account 0.');
+    return;
+  }
   const { address } = await withWalletLifecycle(async () => {
-    await verifySelectedWallet(selectedWallet().id, walletInfo);
-    return newAddress(0);
+    const walletId = selectedWallet().id;
+    const network = walletNetwork();
+    const info = await verifySelectedWallet(walletId, walletInfo);
+    const context = accountContext(info, network, new URLSearchParams());
+    const account = accountTarget(context, { walletId, network, account: args[0] });
+    if (account !== 0) throw new Error('Account 0 is not available in this wallet.');
+    return newAddress(account);
   });
 
   // Generate QR code PNG buffer
@@ -165,16 +177,11 @@ async function cmdAddress(botToken: string, chatId: string): Promise<void> {
     // Fall back to text-only if QR generation fails
   }
 
+  const caption = `📬 <b>Fresh Receive Address (account 0)</b>\n\n<code>${address}</code>`;
   if (qrBuffer) {
-    await sendTelegramPhoto(
-      botToken, chatId, qrBuffer,
-      `📬 <b>Fresh Receive Address</b>\n\n<code>${address}</code>`,
-    );
+    await sendTelegramPhoto(botToken, chatId, qrBuffer, caption);
   } else {
-    await sendTelegramMessage(
-      botToken, chatId,
-      `📬 <b>Fresh Receive Address</b>\n\n<code>${address}</code>`,
-    );
+    await sendTelegramMessage(botToken, chatId, caption);
   }
 }
 
@@ -203,7 +210,7 @@ async function cmdStatus(botToken: string, chatId: string): Promise<void> {
     `💼 Wallet:   <code>${walletBlock.height.toLocaleString()}</code> blocks${synced ? ' ✅' : ` (${behind} behind)`}`,
     `🆔 Wallet ID: <code>${info.wallet_id.slice(0, 20)}…</code>`,
     '',
-    stakeStr,
+    `Account 0: ${stakeStr}`,
   ].join('\n'));
 }
 
@@ -213,14 +220,14 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
   const subCmd = args[0]?.toLowerCase();
 
   if (subCmd === 'on' || subCmd === 'off') {
-    if (args.length !== 1) {
+    if (args.length !== 2 || args[1] !== '0') {
       if (messageId) await deleteTelegramMessage(botToken, chatId, messageId);
-      await sendTelegramMessage(botToken, chatId, 'Never post an authenticator code in chat. Send /staking on or /staking off without a code.');
+      await sendTelegramMessage(botToken, chatId, 'Never post an authenticator code in chat. Send /staking on 0 or /staking off 0 without a code.');
       return;
     }
-    const queued = await requestStakingChange(botToken, chatId, subCmd === 'on');
+    const queued = await requestStakingChange(botToken, chatId, subCmd === 'on', Number(args[1]));
     await sendTelegramMessage(botToken, chatId, queued
-      ? `Request to turn staking ${subCmd} expires in five minutes. Approve in Nexus → Management → Settings → Telegram. Never post a code here.`
+      ? `Request to turn staking ${subCmd} for account 0 expires in five minutes. Approve in Nexus → Management → Settings → Telegram. Never post a code here.`
       : 'No request was queued. Check the open wallet and enable staking requests in Nexus → Settings → Telegram.');
     return;
   }
@@ -234,7 +241,7 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
 
   if (subCmd && subCmd !== 'status') {
     await sendTelegramMessage(botToken, chatId,
-      'Usage: /staking for status; /staking on or /staking off to request a change. Approve in Nexus.');
+      'Usage: /staking for status; /staking on 0 or /staking off 0 to request a change. Approve in Nexus.');
     return;
   }
 
@@ -246,7 +253,7 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
 
   const statusEmoji = status === 'Staking' ? '⛏' : '💤';
   const lines: string[] = [
-    `${statusEmoji} <b>Staking Status: ${status}</b>`,
+    `${statusEmoji} <b>Account 0 Staking Status: ${status}</b>`,
     '',
   ];
 
@@ -255,7 +262,7 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
     for (const p of pools) {
       lines.push(`• <code>${escapeHtml(p.pool_id.slice(0, 16))}…</code>`);
       lines.push(`  Balance: ${p.balance.decimal} ML`);
-      lines.push(`  Pledge:  ${p.pledge.decimal} ML`);
+      lines.push(`  Staker balance: ${p.pledge.decimal} ML`);
     }
   } else {
     lines.push('No staking pools.');
@@ -274,7 +281,7 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
   }
 
   lines.push('');
-  lines.push('<i>Request a change with /staking on or /staking off. Approve only in Nexus.</i>');
+  lines.push('<i>Request a change with /staking on 0 or /staking off 0. Approve only in Nexus.</i>');
 
   await sendTelegramMessage(botToken, chatId, lines.join('\n'));
 }

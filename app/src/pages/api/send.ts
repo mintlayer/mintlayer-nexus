@@ -1,7 +1,8 @@
 import type { APIRoute } from 'astro';
 import { unknownWrite } from '@/lib/write-outcome';
 import { json } from '@/lib/api-utils';
-import { withDisplayedWallet } from '@/lib/wallet-selection';
+import { withDisplayedWallet, walletNetwork } from '@/lib/wallet-selection';
+import { accountContext, accountTarget, AccountUnavailable } from '@/lib/accounts';
 import { rpcCall, WalletRpcError, walletInfo } from '@/lib/wallet-rpc';
 import { requireStepUp, totpFromBody } from '@/lib/step-up';
 import { isValidAmount } from '@/lib/validation';
@@ -61,7 +62,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   // step-up. The daemon stays authoritative for checksum and semantic checks
   // (this only rejects strings that could never be valid here).
   try {
-    const expectedHrp = hrpForNetwork('ml', (process.env.NETWORK ?? 'mainnet').toLowerCase());
+    const expectedHrp = hrpForNetwork('ml', walletNetwork());
     const { prefix } = bech32Decode(address, 'bech32m');
     if (expectedHrp && prefix !== expectedHrp) {
       return json(
@@ -73,13 +74,25 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     return json({ ok: false, error: 'Destination address is not a valid Mintlayer address' }, 400);
   }
 
-  return withDisplayedWallet(body.wallet_id, walletInfo, () => submit(
-    { address, amount, assetType, tokenId }, totpFromBody(body), request, clientAddress,
-  ));
+  return withDisplayedWallet(body.wallet_id, walletInfo, async (_, info) => {
+    let account: number | null;
+    try {
+      const context = accountContext(info, walletNetwork(), new URLSearchParams());
+      account = accountTarget(context, {
+        walletId: body.wallet_id, network: body.network,
+        account: typeof body.account === 'number' ? String(body.account) : null,
+      });
+    } catch (error) {
+      if (!(error instanceof AccountUnavailable)) throw error;
+      return json({ ok: false, error: error.message }, 409);
+    }
+    if (account === null) return json({ ok: false, error: 'Refresh and verify the selected account.' }, 409);
+    return submit({ account, address, amount, assetType, tokenId }, totpFromBody(body), request, clientAddress);
+  });
 };
 
 async function submit(
-  { address, amount, assetType, tokenId }: { address: string; amount: string; assetType: 'ml' | 'token'; tokenId: string },
+  { account, address, amount, assetType, tokenId }: { account: number; address: string; amount: string; assetType: 'ml' | 'token'; tokenId: string },
   code: ReturnType<typeof totpFromBody>, request: Request, clientAddress?: string,
 ) {
   const stepUp = requireStepUp(code, request, clientAddress);
@@ -91,14 +104,14 @@ async function submit(
     const result =
       assetType === 'ml'
         ? await rpcCall<{ tx_id: string }>('address_send', {
-            account: 0,
+            account,
             address,
             amount: { decimal: amount },
             selected_utxos: [],
             options: {},
           })
         : await rpcCall<{ tx_id: string }>('token_send', {
-            account: 0,
+            account,
             token_id: tokenId,
             address,
             amount: { decimal: amount },

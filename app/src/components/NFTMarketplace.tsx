@@ -5,6 +5,8 @@ import { hexToText } from "@/lib/token-utils";
 import { nftImageUri as resolveUri } from "@/lib/safe-uri";
 import type { TokenCurrency, OrderInfo } from "@/lib/wallet-rpc";
 import { rpc } from '@/lib/client-rpc';
+import type { AccountContext, WalletAccount } from '@/lib/accounts';
+import { loadOwnOrders, tradingAccountLabel } from './tradingOrders';
 import { isValidAmount } from '@/lib/validation';
 import { AuthenticatedActionDialog } from '@/components/ui/AuthenticatedActionDialog';
 import { submitStakeTrade } from '@/lib/staking-client';
@@ -37,6 +39,7 @@ interface ActiveOrderRaw {
 }
 
 interface NFTListing {
+  account: WalletAccount;
   orderId: string;
   nftId: string;
   name: string;
@@ -76,10 +79,12 @@ function friendlyError(err: unknown): string {
 // ── Sell modal ────────────────────────────────────────────────────────────────
 
 function SellNFTModal({
+  account,
   nft,
   onClose,
   onDone,
 }: {
+  account: WalletAccount;
   nft: OwnedNFT;
   onClose: () => void;
   onDone: () => void;
@@ -90,11 +95,11 @@ function SellNFTModal({
   async function list(fields: FormData, code: string) {
     const decimal = String(fields.get('price')).trim();
     if (!isValidAmount(decimal, 11)) throw new Error('Enter a positive ML price with up to 11 decimal places.');
-    const { address } = await rpc<{ address: string }>('address_new', { account: 0 });
+    const { address } = await rpc<{ address: string }>('address_new', { account: account.index });
     const result = await submitStakeTrade({
       action: 'order_create',
       params: {
-        account: 0,
+        account: account.index,
         give: { type: 'Token', content: { id: nft.tokenId, amount: { atoms: '1' } } },
         ask: { type: 'Coin', content: { amount: { decimal } } },
         conclude_address: address, options: {},
@@ -108,6 +113,7 @@ function SellNFTModal({
   return (
     <AuthenticatedActionDialog title="List NFT for Sale" onClose={onClose} onSubmit={list}>
 
+        <p className="break-all text-sm text-gray-300"><bdi>{tradingAccountLabel(account)}</bdi></p>
         {/* NFT preview */}
         <div className="flex gap-4 items-center">
           <div className="w-20 h-20 shrink-0 rounded-xl overflow-hidden bg-gray-800 border border-gray-700 flex items-center justify-center">
@@ -166,17 +172,20 @@ function NFTCard({
   listing,
   showBuy,
   showCancel,
+  showOwner = false,
   onAction,
 }: {
   listing: NFTListing;
   showBuy: boolean;
   showCancel: boolean;
+  showOwner?: boolean;
   onAction: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const label = showBuy ? `Buy for ${listing.priceML} ML` : 'Cancel listing';
   return (
     <div className="rounded-xl bg-gray-900 border border-gray-800 p-4 flex flex-col gap-3">
+      {showOwner && <p className="break-all text-sm text-gray-300"><bdi>{tradingAccountLabel(listing.account)}</bdi></p>}
       <NFTImage uri={listing.iconUri} name={listing.name} />
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 flex-wrap mb-1">
@@ -207,12 +216,13 @@ function NFTCard({
             if (listing.frozen || (!showBuy && !showCancel)) throw new Error('This listing is no longer available.');
             const result = await submitStakeTrade(showBuy ? {
               action: 'order_fill',
-              params: { account: 0, order_id: listing.orderId, fill_amount_in_ask_currency: { decimal: listing.priceML }, output_address: null, options: {} },
-            } : { action: 'order_conclude', params: { account: 0, order_id: listing.orderId } }, code);
+              params: { account: listing.account.index, order_id: listing.orderId, fill_amount_in_ask_currency: { decimal: listing.priceML }, output_address: null, options: {} },
+            } : { action: 'order_conclude', params: { account: listing.account.index, order_id: listing.orderId } }, code);
             if (!result.ok) return { ...result, error: friendlyError(new Error(result.error)) };
             onAction();
             return result;
           }}>
+          <p className="break-all text-sm text-gray-300"><bdi>{tradingAccountLabel(listing.account)}</bdi></p>
           <p className="text-sm text-gray-200 break-words">{listing.name} · {listing.priceML} ML</p>
           <p className="text-xs text-gray-300 break-all">NFT ID: {listing.nftId}</p>
           <p className="text-xs text-gray-300 break-all">Order ID: {listing.orderId}</p>
@@ -226,13 +236,16 @@ function NFTCard({
 // ── Main component ────────────────────────────────────────────────────────────
 
 export default function NFTMarketplace({
+  context,
   ownedNFTs,
   initialNFTId = null,
 }: {
+  context: AccountContext;
   ownedNFTs: OwnedNFT[];
   initialNFTId?: string | null;
 }) {
-  const [tab, setTab] = useState<"browse" | "sell">(initialNFTId ? "sell" : "browse");
+  const account = context.scope === 'all' ? null : context.accounts[context.scope];
+  const [tab, setTab] = useState<"browse" | "sell">(!account || initialNFTId ? "sell" : "browse");
 
   // Browse state
   const [listings, setListings] = useState<NFTListing[]>([]);
@@ -252,7 +265,7 @@ export default function NFTMarketplace({
   useEffect(() => { if (tab === "sell") loadMyListings(); }, [tab]);
   // Pre-open sell modal when arriving from /balances Sell button
   useEffect(() => {
-    if (!initialNFTId) return;
+    if (!account || !initialNFTId) return;
     const nft = ownedNFTs.find(n => n.tokenId === initialNFTId);
     if (nft) setSellModalNFT(nft);
   }, []);
@@ -260,11 +273,12 @@ export default function NFTMarketplace({
   // ── Data loaders ────────────────────────────────────────────────────────────
 
   async function loadListings() {
+    if (!account) return;
     setBrowseLoading(true);
     setBrowseError(null);
     try {
       const raw = await rpc<ActiveOrderRaw[]>("order_list_all_active", {
-        account: 0,
+        account: account.index,
         ask_currency: { type: "Coin" },
         give_currency: null,
       });
@@ -334,6 +348,7 @@ export default function NFTMarketplace({
           // hid live offers behind an RPC glitch.
           const meta = metaMap.get(id) ?? { name: "unknown collection", ticker: "", iconUri: null };
           return {
+            account,
             orderId: o.order_id,
             nftId: id,
             name: meta.name,
@@ -355,8 +370,9 @@ export default function NFTMarketplace({
 
   async function loadMyListings() {
     setMyListingsLoading(true);
+    setMyListingsError(null);
     try {
-      const raw = await rpc<OrderInfo[]>("order_list_own", { account: 0 });
+      const raw = await loadOwnOrders(context, account => rpc<OrderInfo[]>("order_list_own", { account }));
 
       const nftSells = raw.filter(
         o =>
@@ -404,6 +420,7 @@ export default function NFTMarketplace({
           const meta = metaMap.get(id) ?? { name: id.slice(0, 8) + "…", ticker: "", iconUri: null };
           const data = o.existing_order_data!;
           return {
+            account: o.owner,
             orderId: o.order_id,
             nftId: id,
             name: meta.name,
@@ -439,14 +456,14 @@ export default function NFTMarketplace({
   return (
     <div>
       {/* Inner tab bar */}
-      <div className="flex gap-1 mb-6 border-b border-gray-800 pb-3">
+      {account && <div className="flex gap-1 mb-6 border-b border-gray-800 pb-3">
         <button className={tabBtnCls(tab === "browse")} onClick={() => setTab("browse")}>
           Browse &amp; Buy
         </button>
         <button className={tabBtnCls(tab === "sell")} onClick={() => setTab("sell")}>
           Sell Your NFT
         </button>
-      </div>
+      </div>}
 
       {/* ── Browse tab ─────────────────────────────────────────────────────── */}
       {tab === "browse" && (
@@ -497,8 +514,9 @@ export default function NFTMarketplace({
       )}
 
       {/* ── Sell modal ─────────────────────────────────────────────────────── */}
-      {sellModalNFT && (
+      {account && sellModalNFT && (
         <SellNFTModal
+          account={account}
           nft={sellModalNFT}
           onClose={() => setSellModalNFT(null)}
           onDone={async () => {
@@ -513,7 +531,7 @@ export default function NFTMarketplace({
         <div className="space-y-8">
 
           {/* NFT picker */}
-          <div>
+          {account && <div>
             <h2 className="text-base font-semibold text-gray-100 mb-4">List an NFT for Sale</h2>
 
             {ownedNFTs.length === 0 ? (
@@ -543,7 +561,7 @@ export default function NFTMarketplace({
                 </div>
               </div>
             )}
-          </div>
+          </div>}
 
           {/* My active listings */}
           <div>
@@ -579,7 +597,8 @@ export default function NFTMarketplace({
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
                   {myListings.map(listing => (
                     <NFTCard
-                      key={listing.orderId}
+                      key={`${listing.account.index}:${listing.orderId}`}
+                      showOwner={context.scope === 'all'}
                       listing={listing}
                       showBuy={false}
                       showCancel={true}

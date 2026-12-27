@@ -11,12 +11,13 @@ vi.mock('@/lib/client-rpc', () => ({ rpc: vi.fn() }));
 vi.mock('@/lib/txWatcher', () => ({ watchTx: vi.fn() }));
 vi.mock('@/lib/toastStore', () => ({ submitWithToast: (fn: () => Promise<string>) => fn() }));
 const delegation = { delegation_id: 'delegation-A', pool_id: 'pool-A', balance: { atoms: '1000000000000', decimal: '10' } };
+const account = { index: 2, name: 'Ops' };
+const context = { walletId: 'test', network: 'regtest', scope: 2, accounts: [{ index: 0, name: null }, { index: 1, name: null }, account] };
 function overview() {
   render(<>
-    <CreatePoolModal initialDecommissionAddress="address" />
-    <DecommissionButton poolId="pool-A" />
-    <DelegationPanel poolId="pool-A" initialDelegations={[delegation]} />
-    <DelegationPanel poolId="pool-B" initialDelegations={[]} />
+    <CreatePoolModal context={context} />
+    <DecommissionButton account={account} poolId="pool-A" />
+    <DelegationPanel context={context} poolId="pool-B" initialDelegations={[{ account, delegation }]} />
   </>);
 }
 function open(name: string) {
@@ -72,8 +73,21 @@ it.each([
   fillCode();
   fireEvent.click(submit);
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  expect(stakeTrade).toHaveBeenCalledExactlyOnceWith({ action, params: { account: 0, ...params } }, '123456');
+  expect(stakeTrade).toHaveBeenCalledExactlyOnceWith({ action, params: { account: 2, ...params } }, '123456');
+  for (const [, args] of vi.mocked(rpc).mock.calls) expect(args).toMatchObject({ account: 2 });
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('requires a source before deriving a delegation address in all accounts mode', async () => {
+  render(<DelegationPanel context={{ ...context, scope: 'all' }} poolId="pool-B" initialDelegations={[]} />);
+  const dialog = open('Create Delegation');
+  fillCode();
+  const code = dialog.getByLabelText('Authenticator code');
+  fireEvent.submit(code.closest('form')!);
+  expect(await dialog.findByRole('alert')).toHaveTextContent('account');
+  expect(rpc).not.toHaveBeenCalled();
+  fireEvent.change(dialog.getByRole('combobox'), { target: { value: '1' } });
+  expect(code).toHaveValue('');
 });
 
 it('does not request a wallet address for an invalid withdrawal', async () => {

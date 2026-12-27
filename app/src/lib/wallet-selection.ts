@@ -5,13 +5,21 @@ import { getPref, setPref, deletePref, withPrefsTransaction } from './prefs-db';
 // identity change: callers must refresh and explicitly retry instead.
 let busy = false;
 let readers = 0;
+let epoch = 0;
+
+/** Display snapshots never survive an exclusive operation or a wallet event. */
+export function walletEpoch() { return epoch; }
+export function invalidateWalletSnapshots() { epoch++; }
 
 export class WalletBusy extends Error {}
 
 export async function withWalletLifecycle<T>(operation: () => Promise<T>): Promise<T> {
   if (busy || readers) throw new WalletBusy('Another wallet operation is in progress. Wait for it to finish.');
   busy = true;
-  try { return await operation(); } finally { busy = false; }
+  try { return await operation(); } finally {
+    invalidateWalletSnapshots();
+    busy = false;
+  }
 }
 
 // Read-only address and token scans can run together, but a switch cannot
@@ -202,8 +210,8 @@ export function saveWalletSelection(origin: 'create' | 'import' | 'upload' | 're
 
 // Hold the lifecycle lock through the operation, not just the identity read.
 // A preflight conflict is distinct from a lost response after submission.
-export async function withDisplayedWallet(expected: unknown, info: () => Promise<{ wallet_id: string }>,
-  run: (wallet: ReturnType<typeof selectedWallet>) => Promise<Response>, readOnly = false): Promise<Response> {
+export async function withDisplayedWallet<T extends { wallet_id: string }>(expected: unknown, info: () => Promise<T>,
+  run: (wallet: ReturnType<typeof selectedWallet>, verified: T) => Promise<Response>, readOnly = false): Promise<Response> {
   if (typeof expected !== 'string' || !expected) return walletConflict();
   return withActiveWallet(info, run, expected, readOnly);
 }
@@ -213,18 +221,20 @@ function walletConflict() {
     { status: 409, headers: { 'Cache-Control': 'no-store' } });
 }
 
-export async function withActiveWallet(info: Probe['walletInfo'],
-  run: (wallet: ReturnType<typeof selectedWallet>) => Promise<Response>, expected?: string, readOnly = false): Promise<Response> {
+export async function withActiveWallet<T extends { wallet_id: string }>(info: () => Promise<T>,
+  run: (wallet: ReturnType<typeof selectedWallet>, verified: T) => Promise<Response>, expected?: string, readOnly = false): Promise<Response> {
   if (busy || (!readOnly && readers)) return walletConflict();
   const lease = readOnly ? withWalletRead : withWalletLifecycle;
   return lease(async () => {
     let wallet: ReturnType<typeof selectedWallet>;
+    let verified: T;
     try {
       wallet = selectedWallet();
-      const active = (await info()).wallet_id;
+      verified = await info();
+      const active = verified.wallet_id;
       if (!active || wallet.id !== active || (expected && active !== expected)) return walletConflict();
     } catch { return walletConflict(); }
-    return run(wallet);
+    return run(wallet, verified);
   });
 }
 
@@ -238,9 +248,11 @@ export async function confirmOpenedWallet(id: string | null, info: Probe['wallet
   saveWalletSelection('existing', { file: defaultWalletFilename(), id: wallet_id });
 }
 
-export async function verifySelectedWallet(id: string | null, info: Probe['walletInfo']) {
+export async function verifySelectedWallet<T extends { wallet_id: string }>(id: string | null, info: () => Promise<T>) {
   if (!id) throw new SelectionRequired('Wallet file identity unknown. Close the wallet in Settings and reopen it in Nexus.');
-  if ((await info()).wallet_id !== id) {
+  const verified = await info();
+  if (verified.wallet_id !== id) {
     throw new Error('The active wallet does not match the saved selection. Check the wallet before continuing.');
   }
+  return verified;
 }

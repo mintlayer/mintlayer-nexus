@@ -4,7 +4,7 @@
  *   read    - available whenever MCP is enabled
  *   actions - harmless writes, gated by mcp.allow_actions
  *   spend   - moves funds, gated by mcp.allow_spend
- * Methods absent from this map (seed phrase, key unlock, wallet open/create)
+ * Methods absent from this map (seed phrase, key lock/unlock, wallet open/create)
  * are never callable via MCP regardless of settings.
  */
 export const METHOD_TIERS = {
@@ -30,7 +30,6 @@ export const METHOD_TIERS = {
   staking_start: 'actions',
   staking_stop: 'actions',
   transaction_abandon: 'actions',
-  wallet_lock_private_keys: 'actions',
   // spend
   address_send: 'spend',
   address_sweep_spendable: 'spend',

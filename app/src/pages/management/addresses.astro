@@ -1,13 +1,19 @@
 ---
 import ManagementLayout from '@/layouts/ManagementLayout.astro';
-import { showAddresses, newAddress, isWalletNotOpenError, WalletRpcError, type AddressEntry, type SweepResult } from '@/lib/wallet-rpc';
+import { showAddresses, newAddress, isWalletNotOpenError, type SweepResult } from '@/lib/wallet-rpc';
+import { accountLabel } from '@/lib/accounts';
+import { mapAccounts } from '@/lib/account-snapshots';
+import ManagementAccount from '@/components/ManagementAccount.astro';
 import { consolidateWallet } from '@/lib/consolidate-wallet';
 import { readFormWithinLimit, LOGIN_BODY_LIMIT } from '@/lib/api-utils';
 import AuthenticatorCode from '@/components/AuthenticatorCode.astro';
 import ActionDialog from '@/components/ActionDialog.astro';
 
-let addresses: AddressEntry[] = [];
-let error: string | null = null;
+const { accounts: context, targetAccount } = Astro.locals;
+if (!context) return new Response('Account list unavailable.', { status: 409 });
+const target = targetAccount == null ? undefined : context.accounts[targetAccount];
+const targetLabel = target && `#${target.index} · ${accountLabel(target)}`;
+
 let newAddrResult: string | null = null;
 let newAddrError: string | null = null;
 let sweepResult: SweepResult | null = null;
@@ -15,18 +21,19 @@ let sweepTxCount = 0;
 
 // Handle form submissions
 if (Astro.request.method === 'POST') {
+  if (!target) return new Response('Account unavailable.', { status: 409 });
   const form = await readFormWithinLimit(Astro.request, LOGIN_BODY_LIMIT);
   if (!form) return new Response('Invalid form submission.', { status: 400 });
   const action = form.get('action');
   if (action === 'new_address') {
     try {
-      const result = await newAddress(0);
+      const result = await newAddress(target.index);
       newAddrResult = result.address;
     } catch (err) {
       newAddrError = (err as Error).message;
     }
   } else if (action === 'consolidate') {
-    const result = await consolidateWallet(form.get('totp_code'), Astro.request, Astro.clientAddress);
+    const result = await consolidateWallet(target.index, form.get('totp_code'), Astro.request, Astro.clientAddress);
     newAddrResult = result.last ? result.destination : null;
     sweepResult = result.last;
     sweepTxCount = result.count;
@@ -35,24 +42,33 @@ if (Astro.request.method === 'POST') {
 }
 
 // Fetch current address list (include change addresses - funds often land there)
-try {
-  addresses = await showAddresses(0, true);
-} catch (err) {
-  if (isWalletNotOpenError(err)) {
-    return new Response(null, { status: 302, headers: { Location: '/' } });
+const loadErrors = new Map<number, string>();
+let walletClosed = false;
+const { results, status } = await mapAccounts(context, 4, async ({ index }) => {
+  try {
+    const entries = await showAddresses(index, true);
+    if (!Array.isArray(entries) || entries.some(entry => !entry?.address || !entry.coins)) throw new Error('Invalid address list');
+    return entries;
+  } catch (err) {
+    if (isWalletNotOpenError(err)) walletClosed = true;
+    loadErrors.set(index, 'Unavailable');
+    throw err;
   }
-  error = err instanceof WalletRpcError ? err.message : (err as Error).message;
-}
+});
+if (walletClosed) return new Response(null, { status: 302, headers: { Location: '/' } });
+const addresses = results.flatMap(result => 'value' in result
+  ? result.value.map(addr => ({ account: result.account, addr }))
+  : []);
 ---
 
 <ManagementLayout title="Addresses" activeTab="addresses">
-  <div class="flex items-center justify-between mb-6">
+  <div class="flex flex-wrap items-center justify-between gap-2 mb-6">
     <h1 class="text-2xl font-bold text-gray-100">Addresses</h1>
 
-    <div class="flex items-center gap-2">
-      <ActionDialog title="Consolidate" description="Combine funded addresses into one new wallet address. Network fees apply.">
+    <div class="flex flex-wrap items-end gap-2">
+      <ActionDialog title="Consolidate" description="Combine funded addresses into one new address in the same account. Network fees apply.">
       <form method="POST" class="space-y-2">
-        <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
+        <ManagementAccount context={context} />
         <input type="hidden" name="action" value="consolidate" />
         <AuthenticatorCode id="consolidate-addresses-code" />
         <button
@@ -65,8 +81,8 @@ try {
       </form>
       </ActionDialog>
       <!-- Generate new address button -->
-      <form method="POST">
-        <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
+      <form method="POST" class="flex flex-wrap items-end gap-2">
+        <ManagementAccount context={context} />
         <input type="hidden" name="action" value="new_address" />
         <button
           type="submit"
@@ -82,7 +98,7 @@ try {
   {sweepResult && newAddrResult && (
     <div class="rounded-lg border border-mint-700 bg-mint-900/30 p-4 mb-5 space-y-1">
       <p class="text-xs text-mint-400 uppercase tracking-wider">
-        {newAddrError ? 'Consolidation partially submitted' : 'Consolidation submitted'} · {sweepTxCount} {sweepTxCount === 1 ? 'transaction' : 'transactions'}
+        {newAddrError ? 'Consolidation partially submitted' : 'Consolidation submitted'} · {targetLabel} · {sweepTxCount} {sweepTxCount === 1 ? 'transaction' : 'transactions'}
       </p>
       <p class="text-xs text-gray-400">Destination: <span class="font-mono text-gray-300 break-all">{newAddrResult}</span></p>
       <p class="text-xs text-gray-400">Last tx: <span class="font-mono text-gray-300 break-all">{sweepResult.tx_id}</span></p>
@@ -93,29 +109,37 @@ try {
   <!-- Newly generated address banner -->
   {newAddrResult && !sweepResult && (
     <div class="rounded-lg border border-mint-700 bg-mint-900/30 p-4 mb-5">
-      <p class="text-xs text-mint-400 uppercase tracking-wider mb-1">New address generated</p>
+      <p class="text-xs text-mint-400 uppercase tracking-wider mb-1">New address generated · {targetLabel}</p>
       <p class="font-mono text-sm text-mint-300 break-all">{newAddrResult}</p>
     </div>
   )}
 
   {newAddrError && (
     <div class="rounded-lg border border-red-700 bg-red-900/30 p-3 mb-5 text-red-300 text-sm">
-      {newAddrError}
+      {targetLabel}: {newAddrError}
     </div>
   )}
 
-  {error && (
-    <div class="rounded-lg border border-red-700 bg-red-900/30 p-4 text-red-300 text-sm">
-      <strong class="font-semibold">Error loading addresses:</strong> {error}
-    </div>
+  {status === 'partial' && (
+    <p role="alert" class="mb-2 text-sm text-red-300">Incomplete address list: some accounts could not be loaded.</p>
+  )}
+  {(context.scope === 'all' || status === 'partial') && (
+    <ul class="mb-4 text-sm text-gray-400">
+      {results.map(result => (
+        <li class:list={['break-all', { 'text-red-300': 'error' in result }]}>
+          #{result.account.index} · {accountLabel(result.account)}:
+          {'value' in result ? ` ${result.value.length} ${result.value.length === 1 ? 'address' : 'addresses'}` : ` ${loadErrors.get(result.account.index)}`}
+        </li>
+      ))}
+    </ul>
   )}
 
   <!-- Address table -->
-  {!error && addresses.length === 0 && (
+  {status === 'complete' && addresses.length === 0 && (
     <p class="text-gray-500 text-sm">No addresses yet. Generate your first one above.</p>
   )}
 
-  {!error && addresses.length > 0 && (
+  {addresses.length > 0 && (
     <div class="mb-3 flex items-center gap-2">
       <label class="flex items-center gap-2 cursor-pointer select-none text-sm text-gray-400">
         <input id="show-zero" type="checkbox" class="rounded accent-mint-500" />
@@ -124,11 +148,12 @@ try {
     </div>
   )}
 
-  {!error && addresses.length > 0 && (
+  {addresses.length > 0 && (
     <div class="overflow-x-auto rounded-xl border border-gray-800">
       <table class="w-full text-sm">
         <thead>
           <tr class="border-b border-gray-800 bg-gray-900/60 text-left text-xs text-gray-500 uppercase tracking-wider">
+            <th class="px-4 py-3">Account</th>
             <th class="px-4 py-3 w-12">#</th>
             <th class="px-4 py-3">Address</th>
             <th class="px-4 py-3 text-right">Status</th>
@@ -136,10 +161,11 @@ try {
           </tr>
         </thead>
         <tbody class="divide-y divide-gray-800/60">
-          {addresses.map((addr) => (
+          {addresses.map(({ account, addr }) => (
             <tr class="bg-gray-900 hover:bg-gray-800/60 transition-colors"
                 data-address={addr.address}
                 data-zero={addr.coins.decimal === '0' ? 'true' : undefined}>
+              <td class="px-4 py-3 text-gray-300 break-all">#{account.index} · {accountLabel(account)}</td>
               <td class="px-4 py-3 text-gray-500 font-mono">{addr.index}</td>
               <td class="px-4 py-3 font-mono text-xs text-gray-300 break-all max-w-xs">
                 {addr.address}
@@ -244,12 +270,18 @@ try {
     const addresses = Array.from(rows).map(r => r.dataset.address!).filter(Boolean);
     if (addresses.length === 0) return;
 
-    const res = await fetch(`/api/address-tokens?addresses=${encodeURIComponent(addresses.join(','))}`).catch(() => null);
-    if (!res?.ok) return;
-    const data = await res.json() as { ok: boolean; result?: Record<string, TokenHolding[]> };
-    if (!data.ok || !data.result) return;
+    // Keep the URL and indexer fan-out bounded even across large wallets.
+    for (let offset = 0; offset < addresses.length; offset += 50) {
+      const batch = addresses.slice(offset, offset + 50);
+      const res = await fetch(`/api/address-tokens?addresses=${encodeURIComponent(batch.join(','))}`).catch(() => null);
+      if (!res?.ok) continue;
+      const data = await res.json().catch(() => null) as { ok: boolean; result?: Record<string, TokenHolding[]> } | null;
+      if (data?.ok && data.result) showHoldings(data.result);
+    }
+  }
 
-    for (const [addr, tokens] of Object.entries(data.result)) {
+  function showHoldings(holdings: Record<string, TokenHolding[]>) {
+    for (const [addr, tokens] of Object.entries(holdings)) {
       if (tokens.length === 0) continue;
 
       // Reveal the row if it was hidden due to zero ML balance

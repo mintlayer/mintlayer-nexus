@@ -1,8 +1,11 @@
 ---
 import Layout from '@/layouts/Layout.astro';
 import ReceiveModal from '@/components/ReceiveModal';
-import { selectedWallet, withWalletLifecycle } from '@/lib/wallet-selection';
-import { walletInfo, getBalance, getTokensInfo, isWalletNotOpenError, type TokenInfo } from '@/lib/wallet-rpc';
+import { selectedWallet, walletNetwork, withWalletRead, verifySelectedWallet } from '@/lib/wallet-selection';
+import { accountContext, accountLabel, accountPath } from '@/lib/accounts';
+import { readBalances } from '@/lib/portfolio';
+import { readHoldingMetadata } from '@/components/loadHoldings';
+import { walletInfo, isWalletNotOpenError, type TokenInfo } from '@/lib/wallet-rpc';
 import { hexToText } from '@/lib/token-utils';
 import { safeImageUri } from '@/lib/safe-uri';
 import IndexerOfflineBanner from '@/components/IndexerOfflineBanner.astro';
@@ -19,14 +22,20 @@ let tokenInfos: Map<string, TokenInfo> = new Map();
 let loadError: string | null = null;
 
 let displayedWallet = '';
+let sources: Awaited<ReturnType<typeof readBalances>>['rows'] = [];
 try {
-  const [balance, locked] = await withWalletLifecycle(async () => {
-    const selected = selectedWallet();
-    const { wallet_id } = await walletInfo();
-    if (!wallet_id || wallet_id !== selected.id) throw new Error('Wallet selection changed. Verify the open wallet.');
-    displayedWallet = wallet_id;
-    return Promise.all([getBalance(0, 'Unlocked'), getBalance(0, 'Locked')]);
+  const [available, reserved] = await withWalletRead(async () => {
+    const info = await verifySelectedWallet(selectedWallet().id, walletInfo);
+    const context = accountContext(info, walletNetwork(), Astro.url.searchParams);
+    Astro.locals.accounts = context;
+    Astro.locals.walletId = context.walletId;
+    return Promise.all([readBalances(context, 'Unlocked'), readBalances(context, 'Locked')]);
   });
+  const balance = available.total;
+  const locked = reserved.total;
+  if (!balance || !locked) throw new Error('Some accounts are unavailable. Select an account or refresh to see the total.');
+  sources = available.rows;
+  displayedWallet = Astro.locals.walletId ?? '';
   mlBalance = balance.coins.decimal;
   mlLocked = locked.coins.decimal;
   tokenBalances = balance.tokens ?? {};
@@ -36,14 +45,7 @@ try {
     ...Object.keys(tokenBalances),
     ...Object.keys(tokenLocked),
   ]));
-  if (tokenIds.length > 0) {
-    const results = await Promise.all(
-      tokenIds.map(id => getTokensInfo([id]).then(([info]) => ({ id, info: info ?? null })))
-    );
-    for (const { id, info } of results) {
-      if (info) tokenInfos.set(id, info);
-    }
-  }
+  tokenInfos = await readHoldingMetadata(tokenIds);
 } catch (err) {
   if (isWalletNotOpenError(err)) {
     return new Response(null, { status: 302, headers: { Location: '/' } });
@@ -51,6 +53,11 @@ try {
   loadError = (err as Error).message;
 }
 
+const accounts = Astro.locals.accounts;
+const trade = (id: string, kind = 'token') => {
+  const path = `/trading?${kind}=${encodeURIComponent(id)}`;
+  return accounts && accounts.accounts.length > 1 ? accountPath(path, accounts.scope) : path;
+};
 const allTokenIds = Array.from(new Set([...Object.keys(tokenBalances), ...Object.keys(tokenLocked)]));
 const tokenEntries = allTokenIds.map(id => ({ id, bal: tokenBalances[id] ?? { atoms: '0', decimal: '0' }, locked: tokenLocked[id] ?? { atoms: '0', decimal: '0' } }));
 const network = (process.env.NETWORK ?? 'mainnet').toLowerCase();
@@ -81,7 +88,7 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
 <Layout title="Balances" activeNav="balances">
   <div class="flex items-center justify-between mb-6">
     <h1 class="text-2xl font-bold text-gray-100">Balances</h1>
-    {displayedWallet && <ReceiveModal client:load />}
+    {displayedWallet && accounts && <ReceiveModal context={accounts} client:load />}
   </div>
 
   <IndexerOfflineBanner description="Token information may be incomplete." />
@@ -249,14 +256,14 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
               </td>
               <td class="px-4 py-3 text-right">
                 <div class="inline-flex items-center justify-end gap-1.5">
-                  {!nft && (
+                  {info && !nft && (
                     <>
-                      <a href={`/trading?token=${tokenId}`}
+                      <a href={trade(tokenId)}
                          class="rounded-lg bg-gray-800 hover:bg-mint-700 border border-gray-700 hover:border-mint-600
                                 px-3 py-1.5 text-xs font-semibold text-gray-300 hover:text-white transition-colors">
                         Buy
                       </a>
-                      <a href={`/trading?token=${tokenId}`}
+                      <a href={trade(tokenId)}
                          class="rounded-lg bg-gray-800 hover:bg-mint-700 border border-gray-700 hover:border-mint-600
                                 px-3 py-1.5 text-xs font-semibold text-gray-300 hover:text-white transition-colors">
                         Sell
@@ -264,13 +271,13 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
                     </>
                   )}
                   {nft && (
-                    <a href={`/trading?nft=${tokenId}`}
+                    <a href={trade(tokenId, 'nft')}
                        class="rounded-lg bg-gray-800 hover:bg-mint-700 border border-gray-700 hover:border-mint-600
                               px-3 py-1.5 text-xs font-semibold text-gray-300 hover:text-white transition-colors">
                       Sell
                     </a>
                   )}
-                  <button type="button" disabled={!displayedWallet}
+                  <button type="button" disabled={!displayedWallet || !info} title={!info ? 'Token details unavailable' : undefined}
                     class="send-btn rounded-lg bg-gray-800 hover:bg-mint-700 border border-gray-700 hover:border-mint-600
                            px-3 py-1.5 text-xs font-semibold text-gray-300 hover:text-white transition-colors"
                     data-asset-type="token"
@@ -290,7 +297,7 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
   </div>
 
   <!-- ── Send modal ────────────────────────────────────────────────────────── -->
-  <dialog id="send-modal" data-wallet-id={displayedWallet} aria-labelledby="send-modal-title"
+  <dialog id="send-modal" data-wallet-id={displayedWallet} data-network={network} data-scope={accounts?.scope} aria-labelledby="send-modal-title"
        class="m-auto w-full max-w-lg bg-transparent text-inherit backdrop:bg-black/70 backdrop:backdrop-blur-xs">
     <div class="relative bg-gray-900 border border-gray-800 rounded-2xl p-6 max-w-md mx-auto shadow-2xl">
       <div class="flex items-center justify-between mb-5">
@@ -305,6 +312,19 @@ function nftIconUrl(info: TokenInfo | undefined): string | null {
       </div>
 
       <div class="space-y-4">
+        <div id="send-source-row" hidden={!accounts || accounts.accounts.length === 1}>
+          <label for="send-source" class="block text-sm text-gray-300 mb-1.5">From account</label>
+          <select id="send-source" disabled={accounts?.scope !== 'all'} class="h-11 w-full rounded-lg border border-gray-700 bg-gray-900 px-3 text-sm">
+            {accounts?.scope === 'all' && <option value="" disabled selected>Choose an account</option>}
+            {sources.map(({ account, value }) => (
+              <option value={account.index} data-ml={value.coins.decimal}
+                data-tokens={JSON.stringify(Object.fromEntries(Object.entries(value.tokens).map(([id, amount]) => [id, amount.decimal])))}>
+                {accountLabel(account)}{account.name && ` (Account ${account.index})`}
+              </option>
+            ))}
+          </select>
+          <p id="send-available" class="mt-1 text-sm text-gray-400 tabular-nums"></p>
+        </div>
         <div id="send-recipient-row">
           <label for="send-address" class="block text-sm font-medium text-gray-300 mb-1.5">
             Recipient address
@@ -408,7 +428,22 @@ let activeAssetId = '';
 let activeIsNft   = false;
 
 const modal = document.getElementById('send-modal') as HTMLDialogElement;
-const historyUrl = `/management/transactions?wallet=${encodeURIComponent(modal.dataset.walletId ?? '')}`;
+const source = document.getElementById('send-source') as HTMLSelectElement;
+const sourceRow = document.getElementById('send-source-row')!;
+const showSource = !sourceRow.hidden;
+const historyBase = `/management/transactions?wallet=${encodeURIComponent(modal.dataset.walletId ?? '')}`;
+let historyUrl = historyBase;
+function updateAvailable() {
+  const option = source.selectedOptions[0];
+  const value = !option?.value ? null : activeAssetType === 'ml' ? option.dataset.ml
+    : JSON.parse(option.dataset.tokens ?? '{}')[activeAssetId] ?? '0';
+  document.getElementById('send-available')!.textContent = value ? `Available: ${value} ${tickerEl.textContent}` : '';
+}
+source.addEventListener('change', () => {
+  if (sending || uncertain) return;
+  editDraft();
+  updateAvailable();
+});
 let opener: HTMLButtonElement | null = null;
 let sending = false;
 let uncertain = false;
@@ -428,6 +463,7 @@ let reviewed: string | null = null;
 
 function editDraft() {
   reviewed = null;
+  sourceRow.hidden = !showSource;
   review.classList.add('hidden');
   editPayment.disabled = false;
   document.getElementById('send-recipient-row')!.classList.remove('hidden');
@@ -465,10 +501,13 @@ function openSendModal(assetType: 'ml' | 'token', assetId: string, ticker: strin
   resultBox.classList.add('hidden');
   submitBtn.disabled    = false;
   editDraft();
+  source.value = modal.dataset.scope === 'all' ? '' : modal.dataset.scope ?? '';
+  updateAvailable();
 
   hideSuggestion();
   modal.showModal();
-  addrInput.focus();
+  if (!source.value) source.focus();
+  else addrInput.focus();
 }
 
 function closeModal() {
@@ -546,6 +585,13 @@ submitBtn.addEventListener('click', async () => {
     return;
   }
 
+  if (!source.value) {
+    errBox.textContent = 'Choose the account to send from.';
+    errBox.classList.remove('hidden');
+    source.focus();
+    return;
+  }
+  const account = Number(source.value);
   const address = addrInput.value.trim();
   const amount  = activeIsNft ? '1' : amtInput.value.trim();
   const totpCode = totpInput.value.trim();
@@ -563,12 +609,15 @@ submitBtn.addEventListener('click', async () => {
     return;
   }
 
-  const payment = JSON.stringify([activeAssetType, activeAssetId, activeIsNft, amount, address]);
+  const payment = JSON.stringify([modal.dataset.network, modal.dataset.walletId, account, activeAssetType, activeAssetId, activeIsNft, amount, address]);
   if (reviewed !== payment) {
     reviewed = payment;
     totpInput.value = '';
     const summary = activeIsNft ? `NFT ${activeAssetId}` : `${amount} ${tickerEl.textContent}`;
-    document.getElementById('send-summary')!.textContent = `Send ${summary} to\n${address}`;
+    sourceRow.hidden = true;
+    const from = showSource ? `From ${source.selectedOptions[0].text.trim()}\n` : '';
+    document.getElementById('send-summary')!.textContent = `${from}Send ${summary} to\n${address}`;
+    historyUrl = showSource ? `${historyBase}&account=${account}` : historyBase;
     document.getElementById('send-recipient-row')!.classList.add('hidden');
     amtRow.style.display = 'none';
     review.classList.remove('hidden');
@@ -603,6 +652,7 @@ submitBtn.addEventListener('click', async () => {
             address,
             amount,
             wallet_id: modal.dataset.walletId,
+            network: modal.dataset.network, account,
             asset_type: activeAssetType === 'ml' ? 'ml' : 'token',
             token_id: activeAssetId,
             totp_code: totpCode,

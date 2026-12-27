@@ -1,19 +1,19 @@
 "use client";
 
 import { useEffect, useState } from 'react';
+import type { AccountContext, WalletAccount } from '@/lib/accounts';
+import StakingAccount, { accountTitle, sourceAccount } from './StakingAccount';
 import { toastStore } from '@/lib/toastStore';
 import { freshAddress, submitStakeTrade } from '@/lib/staking-client';
-import { mulDecimal } from '@/lib/decimal';
 import { isValidAmount } from '@/lib/validation';
 import { AuthenticatedActionDialog } from '@/components/ui/AuthenticatedActionDialog';
 
 const inputClass = 'mt-1 block w-full min-h-11 rounded-lg bg-gray-800 border border-gray-700 text-gray-100 px-3 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-mint-600';
 
-export function CreatePoolModal({ initialDecommissionAddress }: { initialDecommissionAddress: string }) {
+export function CreatePoolModal({ context }: { context: AccountContext }) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState('');
   const [notice, setNotice] = useState('');
-  const [address, setAddress] = useState(initialDecommissionAddress);
 
   useEffect(() => {
     if (!pending) return;
@@ -38,6 +38,7 @@ export function CreatePoolModal({ initialDecommissionAddress }: { initialDecommi
   }, [pending]);
 
   async function create(fields: FormData, code: string) {
+    const account = sourceAccount(context, fields);
     const amount = String(fields.get('amount'));
     const cost = String(fields.get('cost')) || '0';
     const margin = String(fields.get('margin'));
@@ -45,19 +46,17 @@ export function CreatePoolModal({ initialDecommissionAddress }: { initialDecommi
     if (!isValidAmount(cost, 11, true)) throw new Error('Enter a valid cost per block.');
     if (!isValidAmount(margin, 1) || Number(margin) > 100) throw new Error('Enter a margin between 0.1% and 100%.');
     const entered = String(fields.get('address')).trim();
-    if (address && !entered) throw new Error('Enter a decommission address you control.');
-    const decommissionAddress = entered || await freshAddress();
+    const decommissionAddress = entered || await freshAddress(account);
     const result = await submitStakeTrade({
       action: 'staking_create_pool',
       params: {
-        account: 0, amount: { decimal: amount }, cost_per_block: { decimal: cost },
-        margin_ratio_per_thousand: mulDecimal(margin, '10'),
+        account, amount: { decimal: amount }, cost_per_block: { decimal: cost },
+        margin_ratio_per_thousand: `${margin.replace(/^0+(?=\d)/, '')}%`,
         decommission_address: decommissionAddress, staker_address: null, vrf_public_key: null, options: {},
       },
     }, code);
     if (result.ok) {
       const id = result.results[0]?.tx_id;
-      setAddress('');
       setPending(typeof id === 'string' ? id : '');
       setNotice(id ? '' : 'Pool submitted. Check wallet history for confirmation.');
     }
@@ -73,6 +72,7 @@ export function CreatePoolModal({ initialDecommissionAddress }: { initialDecommi
       {(pending || notice) && <span role="status" className="text-xs text-amber-300">{notice || 'Pool submitted. Awaiting confirmation.'}</span>}
       {open && (
         <AuthenticatedActionDialog title="Create Pool" onClose={() => setOpen(false)} onSubmit={create}>
+          <StakingAccount context={context} />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block text-sm text-gray-300">Pledge amount (ML)
               <input name="amount" type="number" min="40000" step="any" required placeholder="40000" className={inputClass} />
@@ -87,8 +87,8 @@ export function CreatePoolModal({ initialDecommissionAddress }: { initialDecommi
             <span className="text-xs text-gray-400">Your share of rewards before distribution to delegators.</span>
           </label>
           <label className="block text-sm text-gray-300">Decommission address
-            <input name="address" defaultValue={address} required={!!address} placeholder="Use a new wallet address" className={inputClass} />
-            <span className="text-xs text-amber-300">This address controls who can dismiss the pool. Only use an address you control.{!address && ' Leave blank to use a receive address from this wallet.'}</span>
+            <input name="address" placeholder="Use a new wallet address" className={inputClass} />
+            <span className="text-xs text-amber-300">This address controls who can dismiss the pool. Only use an address you control. Leave blank to use a receive address from the selected account.</span>
           </label>
         </AuthenticatedActionDialog>
       )}
@@ -96,7 +96,7 @@ export function CreatePoolModal({ initialDecommissionAddress }: { initialDecommi
   );
 }
 
-export function DecommissionButton({ poolId }: { poolId: string }) {
+export function DecommissionButton({ poolId, account }: { poolId: string; account: WalletAccount }) {
   const [open, setOpen] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   return (
@@ -109,10 +109,11 @@ export function DecommissionButton({ poolId }: { poolId: string }) {
         <AuthenticatedActionDialog title="Dismiss Pool" destructive onClose={() => setOpen(false)}
           onSubmit={async (_, code) => {
             const result = await submitStakeTrade({ action: 'staking_decommission_pool',
-              params: { account: 0, pool_id: poolId, output_address: null } }, code);
+              params: { account: account.index, pool_id: poolId, output_address: null } }, code);
             if (result.ok) setSubmitted(true);
             return result;
           }}>
+          <p>Decommission authority: {accountTitle(account)}</p>
           <p className="text-sm text-gray-300">Pool ID<span className="mt-1 block break-all font-mono text-xs">{poolId}</span></p>
           <p className="rounded-lg bg-red-900/30 p-3 text-sm text-red-200">This permanently closes the pool and returns your stake to your wallet. You cannot undo this action.</p>
         </AuthenticatedActionDialog>

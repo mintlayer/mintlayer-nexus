@@ -12,16 +12,22 @@ import { requireStepUp, totpFromBody } from '@/lib/step-up';
  * intentionally absent from the browser/plugin RPC allowlist - this endpoint
  * is the only path.
  *
- * Body: { totp_code, transaction_id }. The account is fixed server-side.
+ * Body: { totp_code, transaction_id, account }. Middleware verifies the header
+ * target under the active wallet lease; bind the confirmation before step-up.
  */
 
-export const POST: APIRoute = async ({ request, clientAddress }) => {
+export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
   let body: Record<string, unknown> = {};
   try {
     const parsed: unknown = await request.json();
     if (parsed !== null && typeof parsed === 'object') body = parsed as Record<string, unknown>;
   } catch {
     return json({ ok: false, error: 'Invalid request body.' }, 400);
+  }
+
+  const account = locals.targetAccount;
+  if (typeof account !== 'number' || !Number.isSafeInteger(account) || account < 0 || account >= 2 ** 31 || body.account !== account) {
+    return json({ ok: false, error: 'Account changed or unavailable. Refresh and check the source account.' }, 409);
   }
 
   const transactionId = typeof body.transaction_id === 'string' ? body.transaction_id.trim() : '';
@@ -36,7 +42,7 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   }
 
   try {
-    await rpcCall('transaction_abandon', { account: 0, transaction_id: transactionId });
+    await rpcCall('transaction_abandon', { account, transaction_id: transactionId });
     return json({ ok: true }, 200);
   } catch (err) {
     if (err instanceof WalletRpcError) {

@@ -1,6 +1,7 @@
 ---
 import ManagementLayout from '@/layouts/ManagementLayout.astro';
 import { readFormWithinLimit } from '@/lib/api-utils';
+import { walletReturnPath } from '@/lib/wallet-request';
 import TotpQrCode from '@/components/TotpQrCode';
 import { getClientAddress } from '@/lib/auth';
 import { rotateTotp } from '@/lib/totp-rotation';
@@ -47,7 +48,7 @@ if (Astro.request.method === 'POST') {
     // service. Redirect (303) so a refresh can't resubmit the toggle.
     advancedUi = form.get('advanced') === '1';
     setPref('ml_advanced_ui', advancedUi);
-    return Astro.redirect('/management/settings', 303);
+    return Astro.redirect(walletReturnPath(Astro.url, '/management/settings'), 303);
   } else if (section === 'password') {
     // Shared logic with /api/settings/password (single source of truth).
     const str = (v: FormDataEntryValue | null) => (typeof v === 'string' ? v : '');
@@ -149,15 +150,15 @@ if (Astro.request.method === 'POST') {
     }
 
   } else if (section === 'telegram_approve') {
-    const approval = approveStakingChange(str(form.get('request_id')), form.get('totp_code'), Astro.request, Astro.clientAddress);
+    const approval = await approveStakingChange(str(form.get('request_id')), form.get('totp_code'), Astro.request, Astro.locals.targetAccount, Astro.clientAddress);
     if (!approval.ok) {
       result = { action: 'error', section: 'telegram_controls', message: approval.error };
     } else {
       try {
-        await (approval.enabled ? startStaking(0) : stopStaking(0));
-        result = { action: 'success', section: 'telegram_controls', message: approval.enabled ? 'Staking started.' : 'Staking stopped.' };
+        await (approval.enabled ? startStaking(approval.account) : stopStaking(approval.account));
+        result = { action: 'success', section: 'telegram_controls', message: approval.enabled ? 'Staking started for account 0.' : 'Staking stopped for account 0.' };
       } catch {
-        result = { action: 'error', section: 'telegram_controls', message: 'Could not confirm the change. Check staking status before trying again.' };
+        result = { action: 'error', section: 'telegram_controls', message: 'Could not confirm the change. Check staking status for account 0 before trying again.' };
       }
     }
   } else if (section === 'telegram_controls') {
@@ -292,7 +293,8 @@ const notifLargeSend     = notifPref('large_send',     false);
 const largeSendThreshold = getStringPref('telegram.notify.large_send_threshold') || '100';
 const stakingStatus      = getPref<boolean>('telegram.staking.status')   ?? true;
 const stakingControls    = Boolean(telegramStakingGrant(telegramBotToken, telegramChatId));
-const stakingRequest = pendingStakingChange();
+const stakingRequest = Astro.locals.accounts && (Astro.locals.accounts.scope === 'all' || Astro.locals.accounts.scope === 0)
+  ? pendingStakingChange() : null;
 
 const isDesktop = isDesktopRuntime();
 
@@ -385,13 +387,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 
     <div class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="text-2xl font-semibold text-gray-100">Settings</h1>
-      <form method="post" action="/management/settings" class="flex items-center gap-2">
+      <form method="post" action={walletReturnPath(Astro.url, '/management/settings')} class="flex items-center gap-2">
         <input type="hidden" name="section" value="ui_mode" />
         <input type="hidden" name="advanced" value={advancedUi ? '0' : '1'} />
         <button
           type="submit"
           aria-pressed={advancedUi ? 'true' : 'false'}
-          title="Show advanced sections: HTTPS, IPFS, MCP, update rollback, stopping services"
+          title="Show advanced sections: wallet accounts, HTTPS, IPFS, MCP, update rollback, stopping services"
           class={`rounded-lg border px-3 py-1 text-sm font-medium transition-colors ${
             advancedUi
               ? 'border-mint-600 bg-mint-950/50 text-mint-300 hover:bg-mint-900/50'
@@ -402,6 +404,12 @@ Astro.response.headers.set('Cache-Control', 'no-store');
         </button>
       </form>
     </div>
+
+    {advancedUi && (
+      <a href={walletReturnPath(Astro.url, '/management/accounts')} class="inline-flex min-h-11 items-center text-sm font-medium text-mint-400 underline hover:text-mint-300">
+        Manage wallet accounts
+      </a>
+    )}
 
     <!-- ── Security ──────────────────────────────────────────────────────────── -->
     <section class="bg-gray-900 border border-gray-800 rounded-xl p-6">
@@ -1862,7 +1870,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
     <section class="bg-gray-900 border border-gray-800 rounded-xl p-6">
       <h2 id="telegram" class="text-lg font-semibold text-gray-100 mb-1">Telegram Notifications</h2>
       <p class="text-sm text-gray-500 mb-5">
-        Receive wallet alerts via a Telegram bot. Create a bot with
+        Telegram always uses account 0 for balances, transactions, addresses and staking, regardless of the account selected in Nexus. Create a bot with
         <a href="https://t.me/BotFather" target="_blank" rel="noopener" class="text-mint-400 hover:text-mint-300 transition-colors">@BotFather</a>,
         message your bot privately, then choose <strong class="text-gray-400">Configure Telegram</strong>.
         Enter the bot token and select <strong class="text-gray-400">Detect chat ID</strong>
@@ -2027,7 +2035,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       <form method="post" action="/management/settings#telegram" class="space-y-3">
         <input type="hidden" name="section" value="telegram_controls" />
         <input type="hidden" name="enable" value={stakingControls ? '0' : '1'} />
-        <p class="text-xs text-gray-400">The configured chat may request a staking change. Approve here within five minutes. Never send an authenticator code in Telegram.</p>
+        <p class="text-xs text-gray-400">The configured chat may request a staking change for account 0 only. Approve here within five minutes. Never send an authenticator code in Telegram.</p>
         {!stakingControls && <AuthenticatorCode id="telegram-controls-code" />}
         <button type="submit" class="py-2 px-4 rounded-lg bg-gray-700 hover:bg-gray-600 text-white text-sm font-medium">
           {stakingControls ? 'Disable Staking Commands' : 'Enable Staking Commands'}
@@ -2035,11 +2043,13 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       </form>
       </ActionDialog>
       {stakingRequest && (
-        <ActionDialog title={`Review Telegram request: ${stakingRequest.enabled ? 'start' : 'stop'} staking`}>
-        <form method="post" action="/management/settings#telegram" class="mt-4 space-y-3">
-          <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
+        <ActionDialog title={`Review Telegram request: ${stakingRequest.enabled ? 'start' : 'stop'} staking for account 0`}>
+        <form method="post" action={`${walletReturnPath(Astro.url, '/management/settings')}#telegram`} class="mt-4 space-y-3">
+          <input type="hidden" name="wallet_id" value={stakingRequest.walletId} />
           <input type="hidden" name="section" value="telegram_approve" />
           <input type="hidden" name="request_id" value={stakingRequest.id} />
+          <input type="hidden" name="network" value={stakingRequest.network} />
+          <input type="hidden" name="account" value={stakingRequest.account} />
           <p class="break-all">Telegram requests: {stakingRequest.enabled ? 'start' : 'stop'} staking for account 0 on {stakingRequest.network} wallet <code>{stakingRequest.walletId}</code>.</p>
           <AuthenticatorCode id="telegram-approval-code" />
           <button type="submit" class="px-4 py-2 rounded-lg bg-mint-700 text-white">Approve {stakingRequest.enabled ? 'start' : 'stop'} staking</button>

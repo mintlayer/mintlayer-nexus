@@ -94,7 +94,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
     const failedTarget = process.env.ML_RUNTIME === 'desktop' && pathname === '/'
       ? context.url.searchParams.get('switchFailed') : null;
     const nextParam = failedTarget === 'mainnet' || failedTarget === 'testnet'
-      ? `?switchFailed=${failedTarget}` : pathname !== '/' ? `?next=${encodeURIComponent(walletReturnPath(context.url))}` : '';
+      ? `?switchFailed=${failedTarget}` : pathname !== '/' || context.url.searchParams.has('account')
+        ? `?next=${encodeURIComponent(walletReturnPath(context.url))}` : '';
     return new Response(null, {
       status: 302,
       headers: { Location: `/login${nextParam}` },
@@ -104,7 +105,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   if (!pathname.startsWith('/api/')) {
     Object.assign(context.locals, { walletId: renderedWalletId() });
   }
-  const response = await withWalletRequest(context.request, { walletInfo, isWalletNotOpenError }, next, context.locals.walletId);
+  const response = await withWalletRequest(context.request, { walletInfo, isWalletNotOpenError }, next, context.locals.walletId, context.locals);
 
   const contentType = response.headers.get('content-type') ?? '';
   const alreadySetsCookie = response.headers.has('Set-Cookie');

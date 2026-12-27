@@ -1,7 +1,7 @@
 // RPCs that allocate, change or display wallet-specific destinations or settings.
 export const BOUND_WALLET_METHODS = new Set([
   'address_show', 'address_new', 'staking_start', 'staking_stop',
-  'wallet_lock_private_keys', 'wallet_set_lookahead_size',
+  'wallet_set_lookahead_size',
 ]);
 
 export const ALLOWED_RPC_METHODS = new Set([
@@ -51,9 +51,8 @@ export const ALLOWED_RPC_METHODS = new Set([
   // /api/stake-trade (TOTP step-up) - shared by the order book and the NFT
   // marketplace.
   // Wallet settings - non-sensitive only
-  // NOTE: wallet_show_seed_phrase and wallet_unlock_private_keys are intentionally
-  // absent - they are handled server-side in management/wallet.astro directly.
-  'wallet_lock_private_keys',
+  // Key locking requires a complete, wallet-wide staking check. Keep both
+  // lock and unlock exclusively on the wallet management route.
   'wallet_set_lookahead_size',
   // Transactions
   'transaction_list_by_address',

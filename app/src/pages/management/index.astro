@@ -1,3 +1,4 @@
 ---
-return Astro.redirect('/management/wallet');
+import { walletReturnPath } from '@/lib/wallet-request';
+return Astro.redirect(walletReturnPath(Astro.url, '/management/wallet'));
 ---

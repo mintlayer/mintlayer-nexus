@@ -2,55 +2,52 @@
 import Layout from '@/layouts/Layout.astro';
 import OrderBook from '@/components/OrderBook';
 import NFTMarketplace from '@/components/NFTMarketplace';
-import { listOwnOrders, getBalance, getTokensInfo, isWalletNotOpenError, type OrderInfo } from '@/lib/wallet-rpc';
-import { hexToText } from '@/lib/wallet-rpc';
+import { listOwnOrders, getBalance, isWalletNotOpenError, hexToText } from '@/lib/wallet-rpc';
+import AccountHoldings from '@/components/AccountHoldings';
+import { loadHoldings, readHoldingMetadata } from '@/components/loadHoldings';
 import IndexerOfflineBanner from '@/components/IndexerOfflineBanner.astro';
+import { accountPath } from '@/lib/accounts';
+import { loadOwnOrders, tradingAccountLabel, type OwnedOrder } from '@/components/tradingOrders';
 
-let ownOrders: OrderInfo[] = [];
+Astro.response.headers.set('Cache-Control', 'no-store');
+const context = Astro.locals.accounts;
+if (!context) return new Response('Account list unavailable. Refresh the wallet.', { status: 409 });
+const { scope } = context;
+const holdings = scope === 'all' ? await loadHoldings(context) : null;
+let ownOrders: OwnedOrder[] = [];
 let loadError: string | null = null;
-let balanceTokens: { tokenId: string; ticker: string; decimals: number }[] = [];
-let ownedNFTs: { tokenId: string; name: string; ticker: string; iconUri: string | null }[] = [];
+const balanceTokens: { tokenId: string; ticker: string; decimals: number }[] = [];
+const ownedNFTs: { tokenId: string; name: string; ticker: string; iconUri: string | null }[] = [];
 
 try {
   const [orders, balance] = await Promise.all([
-    listOwnOrders(0),
-    getBalance(0),
+    loadOwnOrders(context, listOwnOrders),
+    typeof scope === 'number' ? getBalance(scope) : null,
   ]);
   ownOrders = orders;
 
-  const tokenIds = Object.keys(balance.tokens).filter(
-    id => parseFloat(balance.tokens[id].decimal) > 0
-  );
-  if (tokenIds.length > 0) {
-    // node_get_tokens_info does not preserve input order - call one at a time to
-    // guarantee the ticker is assigned to the correct token ID.
-    const infoResults = await Promise.all(
-      tokenIds.map(id => getTokensInfo([id]).then(([info]) => ({ id, info: info ?? null })))
-    );
-
-    balanceTokens = infoResults
-      .filter(({ info }) => info?.type === 'FungibleToken' || info === null)
-      .map(({ id, info }) => {
-        let ticker = id.slice(0, 8) + '…';
-        let decimals = 18;
-        if (info?.type === 'FungibleToken') {
-          ticker = hexToText(info.content.token_ticker) || ticker;
-          decimals = info.content.number_of_decimals;
-        }
-        return { tokenId: id, ticker, decimals };
+  const tokenIds = balance ? Object.keys(balance.tokens).filter(
+    id => BigInt(balance.tokens[id].atoms) > 0n
+  ) : [];
+  const metadata = await readHoldingMetadata(tokenIds);
+  // Only identified assets from the selected account enter the trading pickers.
+  for (const tokenId of tokenIds) {
+    const info = metadata.get(tokenId);
+    if (info?.type === 'FungibleToken') {
+      balanceTokens.push({
+        tokenId,
+        ticker: hexToText(info.content.token_ticker) || tokenId.slice(0, 8) + '…',
+        decimals: info.content.number_of_decimals,
       });
-
-    ownedNFTs = infoResults
-      .filter(({ info }) => info?.type === 'NonFungibleToken')
-      .map(({ id, info }) => {
-        const meta = (info as Extract<typeof info, { type: 'NonFungibleToken' }>)!.content.metadata;
-        return {
-          tokenId: id,
-          name:    hexToText(meta.name)    || id.slice(0, 8) + '…',
-          ticker:  hexToText(meta.ticker)  || '',
-          iconUri: meta.icon_uri ? (hexToText(meta.icon_uri) ?? null) : null,
-        };
+    } else if (info?.type === 'NonFungibleToken') {
+      const meta = info.content.metadata;
+      ownedNFTs.push({
+        tokenId,
+        name: hexToText(meta.name) || tokenId.slice(0, 8) + '…',
+        ticker: hexToText(meta.ticker) || '',
+        iconUri: hexToText(meta.icon_uri),
       });
+    }
   }
 } catch (err) {
   if (isWalletNotOpenError(err)) {
@@ -68,6 +65,18 @@ const initialTab     = initialNFTId ? 'nft' : 'trading';
   <div class="flex items-center justify-between mb-6">
     <h1 class="text-2xl font-bold text-gray-100">Trading</h1>
   </div>
+
+  {scope === 'all' && <AccountHoldings holdings={holdings} />}
+  {scope === 'all' && (
+    <nav aria-label="Trading accounts" class="mb-6 flex flex-wrap items-center gap-3 text-sm text-gray-300">
+      <span>Choose an account to trade tokens or NFTs:</span>
+      {context.accounts.map(account => (
+        <a class="break-all text-mint-400 underline" href={accountPath(Astro.url.pathname + Astro.url.search, account.index)}>
+          <bdi>{tradingAccountLabel(account)}</bdi>
+        </a>
+      ))}
+    </nav>
+  )}
 
   <IndexerOfflineBanner description="The market order book and pair filters require the indexer." />
 
@@ -105,12 +114,12 @@ const initialTab     = initialNFTId ? 'nft' : 'trading';
 
   <!-- ── Token Trading panel ────────────────────────────────────────────────── -->
   <div id="panel-trading" style={initialTab === 'nft' ? 'display:none' : ''}>
-    <OrderBook client:load initialOwnOrders={ownOrders} balanceTokens={balanceTokens} initialTokenId={initialTokenId} />
+    <OrderBook client:load context={context} initialOwnOrders={ownOrders} balanceTokens={balanceTokens} initialTokenId={initialTokenId} />
   </div>
 
   <!-- ── NFT Marketplace panel ──────────────────────────────────────────────── -->
   <div id="panel-nft" style={initialTab === 'trading' ? 'display:none' : ''}>
-    <NFTMarketplace client:load ownedNFTs={ownedNFTs} initialNFTId={initialNFTId} />
+    <NFTMarketplace client:load context={context} ownedNFTs={ownedNFTs} initialNFTId={initialNFTId} />
   </div>
 
 </Layout>

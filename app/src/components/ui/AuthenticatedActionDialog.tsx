@@ -60,7 +60,9 @@ export function AuthenticatedActionDialog({ title, children, destructive, onClos
     <ModalOverlay label={title} onClose={onClose} dismissible={!busy} maxHeight="max-h-[90dvh]">
       <form onSubmit={submit} aria-busy={busy} className="overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-5">
         <h2 className="text-lg font-semibold text-gray-100">{title}</h2>
-        <fieldset disabled={busy || uncertain} className="min-w-0 space-y-4">
+        <fieldset disabled={busy || uncertain} className="min-w-0 space-y-4" onChange={event => {
+          if (event.nativeEvent.target !== codeRef.current) { setCode(''); setError(''); }
+        }}>
           {children}
           <TotpField value={code} onChange={setCode} inputRef={codeRef} disabled={busy || uncertain} />
         </fieldset>

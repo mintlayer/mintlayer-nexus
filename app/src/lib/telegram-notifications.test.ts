@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { freshState, pollNotifications } from './telegram-notifications';
 
-const feeds = vi.hoisted(() => ({ id: 'A', staking: true, blocks: vi.fn(), transactions: vi.fn(), send: vi.fn() }));
+const feeds = vi.hoisted(() => ({ id: 'A', staking: true, balance: vi.fn(), blocks: vi.fn(), transactions: vi.fn(), send: vi.fn() }));
 vi.mock('./prefs-db', () => ({ getPref: (key: string) => {
   if (key === 'wallet.selection') return { file: 'mintlayer.wallet', id: feeds.id };
   if (key === 'telegram.notify.staking') return feeds.staking;
@@ -10,7 +10,7 @@ vi.mock('./prefs-db', () => ({ getPref: (key: string) => {
 vi.mock('./telegram', () => ({ sendTelegramMessage: feeds.send }));
 vi.mock('./wallet-rpc', () => ({
   walletInfo: async () => ({ wallet_id: feeds.id }),
-  getBalance: async () => ({ coins: { atoms: '100' } }),
+  getBalance: feeds.balance,
   walletBestBlock: async () => ({ height: 1 }),
   nodeBestBlockHeight: async () => 1,
   listCreatedBlocksPage: feeds.blocks,
@@ -32,8 +32,32 @@ beforeEach(() => {
   vi.clearAllMocks();
   feeds.id = 'A';
   feeds.staking = true;
+  feeds.balance.mockResolvedValue({ coins: { atoms: '100' } });
   feeds.blocks.mockResolvedValue({ blocks: [{ id: 'A', height: 1 }] });
   feeds.transactions.mockResolvedValue([]);
+});
+
+it('samples only account 0 and labels its receipt separately from wallet sync', async () => {
+  const state = freshState();
+  const balances = [100, 200];
+  feeds.balance.mockImplementation(async account => ({ coins: { atoms: String(balances[account]) } }));
+  const poll = () => pollNotifications('test', 'chat', state);
+  await poll();
+  balances[1]++;
+  await poll();
+  expect(feeds.send).not.toHaveBeenCalled();
+  balances[0]++;
+  feeds.transactions.mockResolvedValue([{ id: 'deposit' }]);
+  state.walletWasBehind = true;
+  await poll();
+  expect(feeds.balance.mock.calls).toEqual(Array(3).fill([0, 'Any']));
+  expect(feeds.blocks.mock.calls).toEqual(Array(3).fill([0, 100]));
+  expect(feeds.transactions.mock.calls).toEqual(Array(3).fill([0, 20]));
+  expect(feeds.send.mock.calls).toEqual([
+    ['test', 'chat', expect.stringMatching(/account 0/i)],
+    ['test', 'chat', expect.stringContaining('Wallet sync complete')],
+  ]);
+  expect(feeds.send.mock.calls[1][2]).not.toMatch(/account 0/i);
 });
 
 it('notifies once when a full page rolls forward, not on a reorg at the same height', async () => {
