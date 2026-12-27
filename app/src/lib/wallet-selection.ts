@@ -202,8 +202,8 @@ export function saveWalletSelection(origin: 'create' | 'import' | 'upload' | 're
 
 // Hold the lifecycle lock through the operation, not just the identity read.
 // A preflight conflict is distinct from a lost response after submission.
-export async function withDisplayedWallet(expected: unknown, info: () => Promise<{ wallet_id: string }>,
-  run: (wallet: ReturnType<typeof selectedWallet>) => Promise<Response>, readOnly = false): Promise<Response> {
+export async function withDisplayedWallet<T extends { wallet_id: string }>(expected: unknown, info: () => Promise<T>,
+  run: (wallet: ReturnType<typeof selectedWallet>, verified: T) => Promise<Response>, readOnly = false): Promise<Response> {
   if (typeof expected !== 'string' || !expected) return walletConflict();
   return withActiveWallet(info, run, expected, readOnly);
 }
@@ -213,18 +213,20 @@ function walletConflict() {
     { status: 409, headers: { 'Cache-Control': 'no-store' } });
 }
 
-export async function withActiveWallet(info: Probe['walletInfo'],
-  run: (wallet: ReturnType<typeof selectedWallet>) => Promise<Response>, expected?: string, readOnly = false): Promise<Response> {
+export async function withActiveWallet<T extends { wallet_id: string }>(info: () => Promise<T>,
+  run: (wallet: ReturnType<typeof selectedWallet>, verified: T) => Promise<Response>, expected?: string, readOnly = false): Promise<Response> {
   if (busy || (!readOnly && readers)) return walletConflict();
   const lease = readOnly ? withWalletRead : withWalletLifecycle;
   return lease(async () => {
     let wallet: ReturnType<typeof selectedWallet>;
+    let verified: T;
     try {
       wallet = selectedWallet();
-      const active = (await info()).wallet_id;
+      verified = await info();
+      const active = verified.wallet_id;
       if (!active || wallet.id !== active || (expected && active !== expected)) return walletConflict();
     } catch { return walletConflict(); }
-    return run(wallet);
+    return run(wallet, verified);
   });
 }
 

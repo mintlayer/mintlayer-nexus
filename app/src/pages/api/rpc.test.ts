@@ -11,7 +11,7 @@ import { ALLOWED_RPC_METHODS } from '@/lib/rpc-allowlist';
 
 // vi.mock is hoisted before imports by Vitest
 vi.mock('@/lib/wallet-rpc', () => ({
-  walletInfo: async () => ({ wallet_id: 'active' }),
+  walletInfo: async () => ({ wallet_id: 'active', account_names: [null, 'Ops'] }),
   rpcCall: vi.fn(),
   WalletRpcError: class WalletRpcError extends Error {
     code: number;
@@ -47,6 +47,8 @@ function makeReq(body: unknown, ip = '1.2.3.4'): Request {
       'Content-Type': 'application/json',
       'x-forwarded-for': ip,
       'X-Nexus-Wallet': 'active',
+      'X-Nexus-Network': (process.env.NETWORK || 'mainnet').toLowerCase(),
+      'X-Nexus-Account': '0',
     },
     body: JSON.stringify(body),
   });
@@ -155,10 +157,26 @@ describe('allowlist enforcement - allowed methods', () => {
   it.each(ALLOWED_METHODS)('allows method "%s"', async (method) => {
     // wallet_set_lookahead_size is server-clamped to [0, 10000]; empty
     // params would be rejected before the proxy call.
-    const params = method === 'wallet_set_lookahead_size' ? { lookahead_size: 100 } : {};
+    const params = method === 'wallet_set_lookahead_size' ? { lookahead_size: 100 } : { account: 0 };
     const { status, json } = await postRpc({ method, params });
     expect(status).toBe(200);
     expect(json).toMatchObject({ ok: true });
+  });
+
+  it.each(['staking_start', 'staking_stop', 'address_new', 'account_balance', 'order_list_own', 'delegation_list_ids'])('binds %s to the reviewed network and an existing account', async method => {
+    for (const [header, account] of [['1', 0], ['all', 1], ['2', 2], ['1', '1'], ['0', undefined], ['', 0]] as const) {
+      const request = makeReq({ method, params: { account } });
+      request.headers.set('X-Nexus-Account', header);
+      expect((await POST(makeApiContext({ request }))).status).toBe(409);
+    }
+    const wrong = makeReq({ method, params: { account: 0 } });
+    wrong.headers.set('X-Nexus-Network', 'wrong-network');
+    expect((await POST(makeApiContext({ request: wrong }))).status).toBe(409);
+    expect(rpcCall).not.toHaveBeenCalled();
+    const request = makeReq({ method, params: { account: 1 } });
+    request.headers.set('X-Nexus-Account', '1');
+    expect((await POST(makeApiContext({ request }))).status).toBe(200);
+    expect(rpcCall).toHaveBeenCalledExactlyOnceWith(method, { account: 1 });
   });
 
   it('clamps wallet_set_lookahead_size to a sane maximum', async () => {

@@ -5,7 +5,13 @@ export function issuedTokensKey(): string | null {
   return page?.walletId && page.network ? `ml_issued_tokens:${page.network}:${page.walletId}` : null;
 }
 
-export function walletHeaders(): Record<string, string> {
-  const id = typeof document !== 'undefined' && document.body?.dataset.walletId;
-  return id ? { 'X-Nexus-Wallet': id } : {};
+export function walletHeaders(account?: unknown): Record<string, string> {
+  const page = typeof document === 'undefined' ? undefined : document.body?.dataset;
+  if (!page?.walletId) return {};
+  const headers: Record<string, string> = { 'X-Nexus-Wallet': page.walletId };
+  if (page.network) headers['X-Nexus-Network'] = page.network;
+  if (typeof account === 'number' && Number.isSafeInteger(account) && account >= 0) {
+    headers['X-Nexus-Account'] = String(account);
+  }
+  return headers;
 }

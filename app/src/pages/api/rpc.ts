@@ -1,5 +1,6 @@
 import type { APIRoute } from 'astro';
-import { withDisplayedWallet } from '@/lib/wallet-selection';
+import { withDisplayedWallet, walletNetwork } from '@/lib/wallet-selection';
+import { accountContext, AccountUnavailable, requestAccount } from '@/lib/accounts';
 import { rpcCall, walletInfo, WalletRpcError } from '@/lib/wallet-rpc';
 import { checkRpcRateLimit, getClientAddress } from '@/lib/auth';
 import { ALLOWED_RPC_METHODS, BOUND_WALLET_METHODS } from '@/lib/rpc-allowlist';
@@ -46,14 +47,24 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     (rpcParams as Record<string, unknown>).lookahead_size = size;
   }
 
-  const run = () => dispatch(method, rpcParams);
   const readOnly = WALLET_READS.has(method);
-  return readOnly || BOUND_WALLET_METHODS.has(method)
-    ? withDisplayedWallet(request.headers.get('X-Nexus-Wallet'), walletInfo, run, readOnly)
-    : run();
+  if (!readOnly && !BOUND_WALLET_METHODS.has(method)) return dispatch(method, rpcParams);
+  return withDisplayedWallet(request.headers.get('X-Nexus-Wallet'), walletInfo, async (_, info) => {
+    if (readOnly || method === 'address_new' || method === 'staking_start' || method === 'staking_stop') {
+      try {
+        const context = accountContext(info, walletNetwork(), new URLSearchParams());
+        const account = requestAccount(context, request.headers);
+        if (account === null || account !== rpcParams.account) return jsonError('Verify the selected account.', 409);
+      } catch (error) {
+        if (!(error instanceof AccountUnavailable)) throw error;
+        return jsonError(error.message, 409);
+      }
+    }
+    return dispatch(method, rpcParams);
+  }, readOnly);
 };
 
-const WALLET_READS = new Set(['address_show', 'account_balance', 'order_list_own', 'account_utxos',
+const WALLET_READS = new Set(['address_show', 'account_balance', 'order_list_own', 'order_list_all_active', 'account_utxos',
   'transaction_list_pending', 'transaction_list_by_address', 'staking_status', 'staking_list_pools',
   'staking_list_created_block_ids_paginated', 'delegation_list_ids']);
 

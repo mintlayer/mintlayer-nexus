@@ -1,5 +1,6 @@
 import { LOGIN_BODY_LIMIT, readFormWithinLimit } from './api-utils';
-import { WalletBusy, selectedWallet, withDisplayedWallet, withWalletLifecycle } from './wallet-selection';
+import { WalletBusy, selectedWallet, walletNetwork, withDisplayedWallet, withWalletLifecycle } from './wallet-selection';
+import { AccountUnavailable, accountContext } from './accounts';
 
 // Capture before rendering wallet-dependent data, not when a user submits a
 // potentially old form. Do not query the daemon to fill in a missing binding.
@@ -8,16 +9,18 @@ export function renderedWalletId(): string {
 }
 
 export function walletReturnPath(url: URL, target = url.pathname) {
+  const params = new URLSearchParams();
   const wallet = url.searchParams.get('wallet');
-  if (target.replace(/\/+$/, '') === '/management/transactions' && wallet !== null) {
-    return `${target}?wallet=${encodeURIComponent(wallet)}`;
-  }
+  if (target.replace(/\/+$/, '') === '/management/transactions' && wallet !== null) params.set('wallet', wallet);
   const failed = url.searchParams.get('switchFailed');
-  return (target === '/' || target === '/setup') && (failed === 'mainnet' || failed === 'testnet')
-    ? `${target}?switchFailed=${failed}` : target;
+  if ((target === '/' || target === '/setup') && (failed === 'mainnet' || failed === 'testnet')) params.set('switchFailed', failed);
+  if (target !== '/setup') {
+    for (const value of url.searchParams.getAll('account')) params.append('account', value);
+  }
+  return params.size ? `${target}?${params}` : target;
 }
 
-const walletPages = new Set(['/staking', '/trading', '/token-management', '/management/addresses', '/management/utxos', '/management/transactions']);
+const walletPages = new Set(['/staking', '/staking/blocks', '/management/accounts', '/trading', '/token-management', '/management/addresses', '/management/utxos', '/management/transactions']);
 const writes = new Set([
   '/api/ipfs-upload',
   '/api/stake-trade', '/api/token-manage', '/api/transaction-abandon',
@@ -26,17 +29,17 @@ const writes = new Set([
 const management = new Set(['/management/wallet', '/management/addresses', '/management/utxos', '/management/settings']);
 
 type Probe = {
-  walletInfo(): Promise<{ wallet_id: string }>;
+  walletInfo(): Promise<{ wallet_id: string; account_names?: unknown }>;
   isWalletNotOpenError(error: unknown): boolean;
 };
 
-export async function withWalletRequest(request: Request, probe: Probe, next: () => Promise<Response>, pageId?: string) {
+export async function withWalletRequest(request: Request, probe: Probe, next: () => Promise<Response>, pageId?: string, locals?: App.Locals) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '');
   // Astro next accepts an optional rewrite target; never pass the lease's
   // selected-file argument through to it.
   const dispatch = () => next();
-  if (request.method === 'GET' && walletPages.has(path)) {
+  if (request.method === 'GET' && (walletPages.has(path) || path.startsWith('/staking/pool/'))) {
     const id = pageId ?? renderedWalletId();
     const historyId = path === '/management/transactions' ? url.searchParams.get('wallet') : null;
     if (!id && historyId === null) return new Response(null, { status: 302, headers: { Location: '/' } });
@@ -45,13 +48,24 @@ export async function withWalletRequest(request: Request, probe: Probe, next: ()
     }
     let closed = false;
     const response = await withDisplayedWallet(id, async () => {
-      try { return await probe.walletInfo(); } catch (error) {
+      try {
+        return await probe.walletInfo();
+      } catch (error) {
         closed = probe.isWalletNotOpenError(error);
         throw error;
       }
-    }, dispatch, true);
+    }, async (_, info) => {
+      try {
+        const accounts = accountContext(info, walletNetwork(), url.searchParams);
+        if (locals) locals.accounts = accounts;
+      } catch (error) {
+        if (!(error instanceof AccountUnavailable)) throw error;
+        return new Response(error.message, { status: 409 });
+      }
+      return dispatch();
+    }, true);
     if (closed && historyId === null) return new Response(null, { status: 302, headers: { Location: '/' } });
-    if (response.status === 409) return new Response('Wallet changed or unavailable. Return to the dashboard and verify the wallet before continuing.', { status: 409 });
+    if (response.status === 409) return new Response('Wallet or account changed or unavailable. Return to the dashboard and verify the wallet before continuing.', { status: 409 });
     return response;
   }
   if ((request.method === 'POST' && writes.has(path)) || (request.method === 'GET' && path === '/api/scan-issued-tokens')) {

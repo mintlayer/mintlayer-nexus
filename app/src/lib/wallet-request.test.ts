@@ -3,7 +3,7 @@ import { walletReturnPath, withWalletRequest } from './wallet-request';
 import { withWalletLifecycle } from './wallet-selection';
 
 vi.mock('./prefs-db', () => ({ getPref: (key: string) => key === 'wallet.selection' ? { file: 'mintlayer.wallet', id: 'B' } : null }));
-const probe = { walletInfo: async () => ({ wallet_id: 'B' }), isWalletNotOpenError: () => false };
+const probe = { walletInfo: async () => ({ wallet_id: 'B', account_names: [null, 'Ops'] }), isWalletNotOpenError: () => false };
 const next = vi.fn(async () => new Response());
 
 describe('rendered wallet identity', () => {
@@ -11,6 +11,39 @@ describe('rendered wallet identity', () => {
     expect(walletReturnPath(new URL('http://localhost/management/transactions?wallet=A&junk=1'))).toBe('/management/transactions?wallet=A');
     expect(walletReturnPath(new URL('http://localhost/?switchFailed=testnet'), '/setup')).toBe('/setup?switchFailed=testnet');
     expect(walletReturnPath(new URL('http://localhost/?switchFailed=other'), '/setup')).toBe('/setup');
+  });
+
+  it('retains explicit account scope with payment history and across login', () => {
+    expect(walletReturnPath(new URL('http://localhost/management/transactions?account=2&wallet=A&junk=1'))).toBe('/management/transactions?wallet=A&account=2');
+    expect(walletReturnPath(new URL('http://localhost/staking?account=all&after=old'))).toBe('/staking?account=all');
+    expect(walletReturnPath(new URL('http://localhost/?account=1'))).toBe('/?account=1');
+    expect(walletReturnPath(new URL('http://localhost/?account=1'), '/setup')).toBe('/setup');
+  });
+
+  it('derives account context only from the verified probe, once per tab', async () => {
+    const walletInfo = vi.fn(probe.walletInfo);
+    for (const scope of [1, 'all', 0]) {
+      const locals: App.Locals = {};
+      const res = await withWalletRequest(new Request(`http://localhost/staking?account=${scope}`), { ...probe, walletInfo }, async () => {
+        expect(locals.accounts).toMatchObject({ walletId: 'B', scope, accounts: [{ index: 0 }, { index: 1, name: 'Ops' }] });
+        return new Response();
+      }, 'B', locals);
+      expect(res.status).toBe(200);
+    }
+    expect(walletInfo).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['/staking?account=2', '/staking/pool/abc?account=999', '/staking/blocks?account=1&account=0', '/management/accounts?account=00'])('refuses unavailable scope without a fallback for %s', async path => {
+    const run = vi.fn(async () => new Response());
+    expect((await withWalletRequest(new Request('http://localhost' + path), probe, run, 'B', {})).status).toBe(409);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('does not populate locals for a mismatched wallet', async () => {
+    const locals: App.Locals = {};
+    const result = await withWalletRequest(new Request('http://localhost/staking'), probe, next, 'A', locals);
+    expect(result.status).toBe(409);
+    expect(locals.accounts).toBeUndefined();
   });
 
   it('does not pass the wallet object to Astro next as a rewrite payload', async () => {
