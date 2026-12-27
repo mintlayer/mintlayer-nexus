@@ -32,10 +32,11 @@ vi.mock('@/lib/tar-extract', () => ({
 
 vi.mock('@/lib/wallet-rpc', () => ({
   rpcCall: vi.fn(),
+  walletInfo: vi.fn(),
 }));
 
 import { getPref, setPref, deletePref } from '@/lib/prefs-db';
-import { rpcCall } from '@/lib/wallet-rpc';
+import { rpcCall, walletInfo } from '@/lib/wallet-rpc';
 import { extractTgzArchive } from '@/lib/tar-extract';
 import {
   cpSync,
@@ -318,11 +319,31 @@ describe('makePluginContext', () => {
     expect(rpcCall).not.toHaveBeenCalled();
   });
 
+  it('does not inject browser scope into plugin calls or infer a method grant from a wallet header', async () => {
+    mockGetPref.mockImplementation(key => key === 'wallet.selection' ? { file: 'mintlayer.wallet', id: 'A' } : null);
+    vi.mocked(walletInfo).mockResolvedValueOnce({ wallet_id: 'A', account_names: [null, null] });
+    const ctx = makePluginContext('tools', new Request('http://localhost/plugins/tools?account=1', {
+      headers: { 'X-Nexus-Wallet': 'A', 'X-Nexus-Network': 'mainnet', 'X-Nexus-Account': '1' },
+    }));
+    await ctx.walletRpc('account_balance');
+    await ctx.walletRpc('account_balance', { account: 1 });
+    await ctx.walletRpc('address_new', { account: 0 });
+    for (const method of ['address_send', 'account_create', 'account_rename']) {
+      expect(ctx.supportsWalletRpc(method)).toBe(false);
+      await expect(ctx.walletRpc(method, { account: 1 })).rejects.toThrow(/not permitted/);
+    }
+    expect(vi.mocked(rpcCall).mock.calls).toEqual([
+      ['account_balance', {}], ['account_balance', { account: 1 }], ['address_new', { account: 0 }],
+    ]);
+  });
+
   it('bundled Tools exposes only supported actions and never allocates change for disabled composition', async () => {
     const path = new URL('../../../examples/tools/index.mjs', import.meta.url).href;
     const { handler } = await import(/* @vite-ignore */ path);
-    const run = (route: string) => {
-      const request = new Request(`http://localhost/plugins/tools/${route}`, { method: 'POST', body: '{}' });
+    const run = (route: string, body = {}) => {
+      const request = new Request(`http://localhost/plugins/tools/${route}?account=1`, {
+        method: 'POST', headers: { 'X-Nexus-Account': '1' }, body: JSON.stringify(body),
+      });
       return handler(request, makePluginContext('tools', request));
     };
     const page = await run('');
@@ -332,7 +353,9 @@ describe('makePluginContext', () => {
     expect(rpcCall).not.toHaveBeenCalled();
     vi.mocked(rpcCall).mockResolvedValueOnce([]);
     expect(await (await run('api/utxos')).json()).toEqual({ ok: true, utxos: [] });
-    expect(rpcCall).toHaveBeenCalledWith('account_utxos', { account: 0 });
+    vi.mocked(rpcCall).mockResolvedValueOnce([]);
+    expect(await (await run('api/utxos', { account: 1 })).json()).toEqual({ ok: true, utxos: [] });
+    expect(vi.mocked(rpcCall).mock.calls).toEqual([['account_utxos', { account: 0 }], ['account_utxos', { account: 1 }]]);
   });
   it('returns a context with required shape', () => {
     const req = new Request('http://localhost/test');

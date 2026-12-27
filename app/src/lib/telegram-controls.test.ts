@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { requireStepUp } from '@/lib/step-up';
-import { deletePref, setPref } from '@/lib/prefs-db';
+import { deletePref, getPref, setPref } from '@/lib/prefs-db';
 import { approveStakingChange, pendingStakingChange, requestStakingChange, saveTelegramChannel, setTelegramStakingControls, telegramStakingGrant } from './telegram-controls';
 
 vi.hoisted(() => { process.env.PREFS_DB_PATH = ':memory:'; });
@@ -42,8 +42,36 @@ describe('Telegram staking controls', () => {
     expect(approveStakingChange(first.id, '123456', request).ok).toBe(false);
     vi.mocked(requireStepUp).mockReturnValueOnce({ ok: false, status: 401, error: 'Invalid code' });
     expect(approveStakingChange(second.id, '', request).ok).toBe(false);
-    expect(approveStakingChange(second.id, '123456', request)).toEqual({ ok: true, enabled: false });
+    expect(approveStakingChange(second.id, '123456', request)).toEqual({ ok: true, enabled: false, account: 0 });
     expect(approveStakingChange(second.id, '123456', request).ok).toBe(false);
+  });
+
+  it('persists account 0 and only approves a legacy accountless request as 0 from a different browser scope', async () => {
+    vi.mocked(requireStepUp).mockReturnValue({ ok: true });
+    setTelegramStakingControls(true, '123456', request);
+    await requestStakingChange('fixture-bot', '42', true);
+    const { account, ...legacy } = getPref<Record<string, unknown>>('telegram.staking.request')!;
+    expect(account).toBe(0);
+    setPref('telegram.staking.request', legacy);
+    const review = pendingStakingChange()!;
+    expect(review).toEqual({ ...legacy, account: 0 });
+    const otherTab = new Request(`${request.url}?account=1`, {
+      method: 'POST', headers: { 'X-Nexus-Wallet': 'A', 'X-Nexus-Account': '1', 'X-Nexus-Network': 'mainnet' },
+    });
+    expect(approveStakingChange(review.id, '123456', otherTab)).toEqual({ ok: true, enabled: true, account: 0 });
+    expect(approveStakingChange(review.id, '123456', otherTab).ok).toBe(false);
+  });
+
+  it.each([1, '0', 'all', null])('rejects a stored account of %j before step-up', async account => {
+    vi.mocked(requireStepUp).mockReturnValue({ ok: true });
+    setTelegramStakingControls(true, '123456', request);
+    await requestStakingChange('fixture-bot', '42', true);
+    const queued = pendingStakingChange()!;
+    setPref('telegram.staking.request', { ...queued, account });
+    vi.mocked(requireStepUp).mockClear();
+    expect(pendingStakingChange()).toBeNull();
+    expect(approveStakingChange(queued.id, '123456', request).ok).toBe(false);
+    expect(requireStepUp).not.toHaveBeenCalled();
   });
 
   it('requires an explicit grant with a fresh code', () => {

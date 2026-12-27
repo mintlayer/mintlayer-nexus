@@ -155,10 +155,10 @@ if (Astro.request.method === 'POST') {
       result = { action: 'error', section: 'telegram_controls', message: approval.error };
     } else {
       try {
-        await (approval.enabled ? startStaking(0) : stopStaking(0));
-        result = { action: 'success', section: 'telegram_controls', message: approval.enabled ? 'Staking started.' : 'Staking stopped.' };
+        await (approval.enabled ? startStaking(approval.account) : stopStaking(approval.account));
+        result = { action: 'success', section: 'telegram_controls', message: approval.enabled ? 'Staking started for account 0.' : 'Staking stopped for account 0.' };
       } catch {
-        result = { action: 'error', section: 'telegram_controls', message: 'Could not confirm the change. Check staking status before trying again.' };
+        result = { action: 'error', section: 'telegram_controls', message: 'Could not confirm the change. Check staking status for account 0 before trying again.' };
       }
     }
   } else if (section === 'telegram_controls') {
@@ -1869,7 +1869,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
     <section class="bg-gray-900 border border-gray-800 rounded-xl p-6">
       <h2 id="telegram" class="text-lg font-semibold text-gray-100 mb-1">Telegram Notifications</h2>
       <p class="text-sm text-gray-500 mb-5">
-        Receive wallet alerts via a Telegram bot. Create a bot with
+        Telegram always uses account 0 for balances, transactions, addresses and staking, regardless of the account selected in Nexus. Create a bot with
         <a href="https://t.me/BotFather" target="_blank" rel="noopener" class="text-mint-400 hover:text-mint-300 transition-colors">@BotFather</a>,
         message your bot privately, then choose <strong class="text-gray-400">Configure Telegram</strong>.
         Enter the bot token and select <strong class="text-gray-400">Detect chat ID</strong>
@@ -2034,7 +2034,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       <form method="post" action="/management/settings#telegram" class="space-y-3">
         <input type="hidden" name="section" value="telegram_controls" />
         <input type="hidden" name="enable" value={stakingControls ? '0' : '1'} />
-        <p class="text-xs text-gray-400">The configured chat may request a staking change. Approve here within five minutes. Never send an authenticator code in Telegram.</p>
+        <p class="text-xs text-gray-400">The configured chat may request a staking change for account 0 only. Approve here within five minutes. Never send an authenticator code in Telegram.</p>
         {!stakingControls && <AuthenticatorCode id="telegram-controls-code" />}
         <button type="submit" class="py-2 px-4 rounded-lg bg-gray-700 hover:bg-gray-600 text-white text-sm font-medium">
           {stakingControls ? 'Disable Staking Commands' : 'Enable Staking Commands'}
@@ -2042,7 +2042,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       </form>
       </ActionDialog>
       {stakingRequest && (
-        <ActionDialog title={`Review Telegram request: ${stakingRequest.enabled ? 'start' : 'stop'} staking`}>
+        <ActionDialog title={`Review Telegram request: ${stakingRequest.enabled ? 'start' : 'stop'} staking for account 0`}>
         <form method="post" action="/management/settings#telegram" class="mt-4 space-y-3">
           <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
           <input type="hidden" name="section" value="telegram_approve" />

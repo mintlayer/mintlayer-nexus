@@ -6,7 +6,7 @@ import { requireStepUp, type StepUpResult } from '@/lib/step-up';
 
 const GRANT_KEY = 'telegram.staking.grant';
 const REQUEST_KEY = 'telegram.staking.request';
-type StakingRequest = { id: string; grant: string; enabled: boolean; expires: number; walletId: string; network: string };
+type StakingRequest = { id: string; grant: string; enabled: boolean; expires: number; walletId: string; network: string; account: 0 };
 
 export async function requestStakingChange(botToken: string, chatId: string, enabled: boolean): Promise<boolean> {
   const grant = telegramStakingGrant(botToken, chatId);
@@ -15,17 +15,19 @@ export async function requestStakingChange(botToken: string, chatId: string, ena
     const walletId = selectedWallet().id;
     if (!walletId) return false;
     await verifySelectedWallet(walletId, walletInfo);
-    setPref<StakingRequest>(REQUEST_KEY, { id: randomUUID(), grant, enabled, walletId, network: walletNetwork(), expires: Date.now() + 300_000 });
+    setPref<StakingRequest>(REQUEST_KEY, { id: randomUUID(), grant, enabled, walletId, account: 0, network: walletNetwork(), expires: Date.now() + 300_000 });
     return true;
   });
 }
 
 export function pendingStakingChange(): StakingRequest | null {
-  const item = getPref<StakingRequest>(REQUEST_KEY);
+  const item = getPref<Omit<StakingRequest, 'account'> & { account?: unknown }>(REQUEST_KEY);
   if (!item || item.expires <= Date.now() || !item.walletId || item.network !== walletNetwork()) return null;
+  // Legacy requests omitted the account and always meant 0, never the approving tab's scope.
+  if (item.account !== undefined && item.account !== 0) return null;
   try { if (selectedWallet().id !== item.walletId) return null; } catch { return null; }
   const grant = telegramStakingGrant(getStringPref('telegram.bot_token'), getStringPref('telegram.chat_id'));
-  return grant && item.grant === grant ? item : null;
+  return grant && item.grant === grant ? { ...item, account: 0 } : null;
 }
 
 export function approveStakingChange(id: string, code: unknown, request: Request, clientAddress?: string) {
@@ -35,7 +37,7 @@ export function approveStakingChange(id: string, code: unknown, request: Request
     const check = requireStepUp(code, request, clientAddress);
     if (!check.ok) return check;
     deletePref(REQUEST_KEY);
-    return { ok: true as const, enabled: item.enabled };
+    return { ok: true as const, enabled: item.enabled, account: item.account };
   });
 }
 

@@ -247,7 +247,8 @@ async function maybeNotify(
 ): Promise<void> {
   if (!notifEnabled(prefKey, defaultOn)) return;
   try {
-    await sendTelegramMessage(botToken, chatId, text);
+    const globalEvent = prefKey === 'offline' || prefKey === 'sync';
+    await sendTelegramMessage(botToken, chatId, globalEvent ? text : `${text}\nAccount 0`);
   } catch (err) {
     console.error(`[telegram-notifications] failed to send "${prefKey}" notification:`, err);
   }

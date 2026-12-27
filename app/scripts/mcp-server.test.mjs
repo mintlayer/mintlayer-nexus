@@ -1,9 +1,17 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readPerms, rpcCall, tolerant, guarded, toolHandlers } from './mcp-server.mjs';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+
+// Capture the real server at registration to exercise SDK defaults and validation without stdio.
+const registration = vi.spyOn(McpServer.prototype, 'registerTool');
+const { readPerms, rpcCall, tolerant, guarded, toolHandlers } = await import('./mcp-server.mjs');
+const server = registration.mock.contexts[0];
+registration.mockRestore();
 
 // CI runners have been observed to exceed the 5s default on the sqlite-backed
 // readPerms tests under load; give the whole file a generous ceiling instead of
@@ -147,6 +155,68 @@ describe('tolerant', () => {
   it('returns an "unavailable" string when the call fails', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}) })));
     expect(await tolerant('x', {})).toMatch(/unavailable/);
+  });
+});
+
+describe('registered MCP account boundaries', () => {
+  const client = new Client({ name: 'account-test', version: '1' });
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const calls = () => vi.mocked(fetch).mock.calls.map(([, opts]) => {
+    const { method, params } = JSON.parse(opts.body);
+    return [method, params];
+  });
+  beforeAll(async () => {
+    const [local, remote] = InMemoryTransport.createLinkedPair();
+    await server.connect(remote);
+    await client.connect(local);
+  });
+  afterAll(() => client.close());
+  beforeEach(() => {
+    prefsDb('accounts', { 'mcp.enabled': true, 'mcp.allow_actions': true, 'mcp.allow_spend': true });
+    okFetch({});
+  });
+
+  it.each([[{}, 0], [{ account: 1 }, 1]])('keeps %j on one account across composite reads and writes', async (args, account) => {
+    await call('list_transactions', args);
+    await call('get_staking_overview', args);
+    await call('list_orders', args);
+    await call('list_orders', { ...args, scope: 'all' });
+    await call('new_address', args);
+    await call('set_staking', { ...args, enabled: true });
+    await call('send_coins', { ...args, address: 'recipient', amount: '1' });
+    expect(calls()).toEqual([
+      ['transaction_list_by_address', { account, address: null, limit: 50 }],
+      ['transaction_list_pending', { account }],
+      ['staking_status', { account }],
+      ['staking_list_pools', { account }],
+      ['delegation_list_ids', { account }],
+      ['staking_list_created_block_ids_paginated', { account, limit: 50 }],
+      ['order_list_own', { account }],
+      ['order_list_all_active', { account, ask_currency: null, give_currency: null }],
+      ['address_new', { account }],
+      ['staking_start', { account }],
+      ['address_send', { account, address: 'recipient', amount: { decimal: '1' }, selected_utxos: [], options: {} }],
+    ]);
+  });
+
+  it('rejects invalid named account inputs and ungranted lifecycle methods before RPC', async () => {
+    for (const account of [-1, 0.5, '1', 'all']) expect((await call('new_address', { account })).isError).toBe(true);
+    for (const method of ['account_create', 'account_rename']) {
+      expect((await call('wallet_rpc', { method, params: { account: 1 } })).isError).toBe(true);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps status staking fixed at 0 and raw RPC parameters untouched', async () => {
+    await call('get_status', {});
+    await call('wallet_rpc', { method: 'account_balance' });
+    await call('wallet_rpc', { method: 'account_balance', params: { account: 1 } });
+    await call('wallet_rpc', { method: 'token_lock_supply', params: { account_index: 1 } });
+    expect(calls()).toEqual([
+      ['node_best_block_height', {}], ['node_chainstate_info', {}], ['wallet_info', {}], ['wallet_best_block', {}],
+      ['staking_status', { account: 0 }], ['account_balance', {}], ['account_balance', { account: 1 }],
+      ['token_lock_supply', { account_index: 1 }],
+    ]);
   });
 });
 
