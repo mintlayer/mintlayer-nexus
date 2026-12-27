@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { selectedWallet, verifySelectedWallet, walletNetwork, withWalletLifecycle } from './wallet-selection';
 import { walletInfo } from './wallet-rpc';
+import { accountContext, accountTarget } from './accounts';
 import { deletePref, getPref, getStringPref, setPref, withPrefsTransaction } from '@/lib/prefs-db';
 import { requireStepUp, type StepUpResult } from '@/lib/step-up';
 
@@ -8,32 +9,49 @@ const GRANT_KEY = 'telegram.staking.grant';
 const REQUEST_KEY = 'telegram.staking.request';
 type StakingRequest = { id: string; grant: string; enabled: boolean; expires: number; walletId: string; network: string; account: 0 };
 
-export async function requestStakingChange(botToken: string, chatId: string, enabled: boolean): Promise<boolean> {
+async function liveTarget(walletId: string, network: string, account: number, query = new URLSearchParams()) {
+  try {
+    const info = await verifySelectedWallet(walletId, walletInfo);
+    const context = accountContext(info, walletNetwork(), query);
+    return accountTarget(context, { walletId, network, account: String(account) }) === 0;
+  } catch { return false; }
+}
+
+export async function requestStakingChange(botToken: string, chatId: string, enabled: boolean, account: number): Promise<boolean> {
+  if (account !== 0) return false;
   const grant = telegramStakingGrant(botToken, chatId);
   if (!grant) return false;
   return withWalletLifecycle(async () => {
     const walletId = selectedWallet().id;
-    if (!walletId) return false;
-    await verifySelectedWallet(walletId, walletInfo);
-    setPref<StakingRequest>(REQUEST_KEY, { id: randomUUID(), grant, enabled, walletId, account: 0, network: walletNetwork(), expires: Date.now() + 300_000 });
+    const network = walletNetwork();
+    if (!walletId || !await liveTarget(walletId, network, account)) return false;
+    setPref<StakingRequest>(REQUEST_KEY, { id: randomUUID(), grant, enabled, walletId, account, network, expires: Date.now() + 300_000 });
     return true;
   });
 }
 
 export function pendingStakingChange(): StakingRequest | null {
-  const item = getPref<Omit<StakingRequest, 'account'> & { account?: unknown }>(REQUEST_KEY);
-  if (!item || item.expires <= Date.now() || !item.walletId || item.network !== walletNetwork()) return null;
-  // Legacy requests omitted the account and always meant 0, never the approving tab's scope.
-  if (item.account !== undefined && item.account !== 0) return null;
+  const item = getPref<StakingRequest>(REQUEST_KEY);
+  if (!item || !Number.isFinite(item.expires) || item.expires <= Date.now() || !item.walletId || item.network !== walletNetwork()) return null;
+  // Old accountless requests must be reissued, not silently rebound.
+  if (item.account !== 0 || typeof item.enabled !== 'boolean' || !item.id) return null;
   try { if (selectedWallet().id !== item.walletId) return null; } catch { return null; }
   const grant = telegramStakingGrant(getStringPref('telegram.bot_token'), getStringPref('telegram.chat_id'));
-  return grant && item.grant === grant ? { ...item, account: 0 } : null;
+  return grant && item.grant === grant ? item : null;
 }
 
-export function approveStakingChange(id: string, code: unknown, request: Request, clientAddress?: string) {
+// The settings POST holds the exclusive wallet lease through dispatch. Do not
+// keep a SQLite transaction open across the live account-directory check.
+export async function approveStakingChange(id: string, code: unknown, request: Request, target: number | undefined, clientAddress?: string) {
+  const reviewed = pendingStakingChange();
+  if (!reviewed || reviewed.id !== id || reviewed.account !== target ||
+      !await liveTarget(reviewed.walletId, reviewed.network, reviewed.account, new URL(request.url).searchParams)) {
+    return { ok: false as const, error: 'Verify account 0 and request the staking change again.' };
+  }
   return withPrefsTransaction(() => {
     const item = pendingStakingChange();
-    if (!item || item.id !== id) return { ok: false as const, error: 'Request expired or replaced. Reload to review the current request.' };
+    if (!item || item.id !== id || item.account !== target || item.walletId !== reviewed.walletId || item.network !== reviewed.network ||
+        item.grant !== reviewed.grant || item.enabled !== reviewed.enabled) return { ok: false as const, error: 'Request expired or replaced. Reload to review the current request.' };
     const check = requireStepUp(code, request, clientAddress);
     if (!check.ok) return check;
     deletePref(REQUEST_KEY);

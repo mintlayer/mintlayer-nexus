@@ -139,7 +139,7 @@ export async function withWalletRequest(request: Request, probe: Probe, next: ()
       }
     }
   }
-  if (path === '/management/addresses' || path === '/management/utxos') {
+  if (path === '/management/addresses' || path === '/management/utxos' || path === '/management/settings') {
     return withDisplayedWallet(expected, probe.walletInfo, (_, info) => dispatchAccount(info, form));
   }
   return withDisplayedWallet(expected, probe.walletInfo, dispatch);

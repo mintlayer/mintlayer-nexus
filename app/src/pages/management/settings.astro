@@ -150,7 +150,7 @@ if (Astro.request.method === 'POST') {
     }
 
   } else if (section === 'telegram_approve') {
-    const approval = approveStakingChange(str(form.get('request_id')), form.get('totp_code'), Astro.request, Astro.clientAddress);
+    const approval = await approveStakingChange(str(form.get('request_id')), form.get('totp_code'), Astro.request, Astro.locals.targetAccount, Astro.clientAddress);
     if (!approval.ok) {
       result = { action: 'error', section: 'telegram_controls', message: approval.error };
     } else {
@@ -293,7 +293,8 @@ const notifLargeSend     = notifPref('large_send',     false);
 const largeSendThreshold = getStringPref('telegram.notify.large_send_threshold') || '100';
 const stakingStatus      = getPref<boolean>('telegram.staking.status')   ?? true;
 const stakingControls    = Boolean(telegramStakingGrant(telegramBotToken, telegramChatId));
-const stakingRequest = pendingStakingChange();
+const stakingRequest = Astro.locals.accounts && (Astro.locals.accounts.scope === 'all' || Astro.locals.accounts.scope === 0)
+  ? pendingStakingChange() : null;
 
 const isDesktop = isDesktopRuntime();
 
@@ -2043,10 +2044,12 @@ Astro.response.headers.set('Cache-Control', 'no-store');
       </ActionDialog>
       {stakingRequest && (
         <ActionDialog title={`Review Telegram request: ${stakingRequest.enabled ? 'start' : 'stop'} staking for account 0`}>
-        <form method="post" action="/management/settings#telegram" class="mt-4 space-y-3">
-          <input type="hidden" name="wallet_id" value={Astro.locals.walletId} />
+        <form method="post" action={`${walletReturnPath(Astro.url, '/management/settings')}#telegram`} class="mt-4 space-y-3">
+          <input type="hidden" name="wallet_id" value={stakingRequest.walletId} />
           <input type="hidden" name="section" value="telegram_approve" />
           <input type="hidden" name="request_id" value={stakingRequest.id} />
+          <input type="hidden" name="network" value={stakingRequest.network} />
+          <input type="hidden" name="account" value={stakingRequest.account} />
           <p class="break-all">Telegram requests: {stakingRequest.enabled ? 'start' : 'stop'} staking for account 0 on {stakingRequest.network} wallet <code>{stakingRequest.walletId}</code>.</p>
           <AuthenticatorCode id="telegram-approval-code" />
           <button type="submit" class="px-4 py-2 rounded-lg bg-mint-700 text-white">Approve {stakingRequest.enabled ? 'start' : 'stop'} staking</button>

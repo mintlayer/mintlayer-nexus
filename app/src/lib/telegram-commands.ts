@@ -92,8 +92,8 @@ async function cmdHelp(botToken: string, chatId: string): Promise<void> {
     '/staking - Staking status and pools',
     '',
     '<b>Requests</b> (approve in Nexus, never send a code here):',
-    '/staking on - Request staking start',
-    '/staking off - Request staking stop',
+    '/staking on 0 - Request staking start for account 0',
+    '/staking off 0 - Request staking stop for account 0',
     '/help - Show this message',
   ].join('\n'));
 }
@@ -210,12 +210,12 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
   const subCmd = args[0]?.toLowerCase();
 
   if (subCmd === 'on' || subCmd === 'off') {
-    if (args.length !== 1) {
+    if (args.length !== 2 || args[1] !== '0') {
       if (messageId) await deleteTelegramMessage(botToken, chatId, messageId);
-      await sendTelegramMessage(botToken, chatId, 'Never post an authenticator code in chat. Send /staking on or /staking off without a code.');
+      await sendTelegramMessage(botToken, chatId, 'Never post an authenticator code in chat. Send /staking on 0 or /staking off 0 without a code.');
       return;
     }
-    const queued = await requestStakingChange(botToken, chatId, subCmd === 'on');
+    const queued = await requestStakingChange(botToken, chatId, subCmd === 'on', Number(args[1]));
     await sendTelegramMessage(botToken, chatId, queued
       ? `Request to turn staking ${subCmd} for account 0 expires in five minutes. Approve in Nexus → Management → Settings → Telegram. Never post a code here.`
       : 'No request was queued. Check the open wallet and enable staking requests in Nexus → Settings → Telegram.');
@@ -231,7 +231,7 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
 
   if (subCmd && subCmd !== 'status') {
     await sendTelegramMessage(botToken, chatId,
-      'Usage: /staking for status; /staking on or /staking off to request a change. Approve in Nexus.');
+      'Usage: /staking for status; /staking on 0 or /staking off 0 to request a change. Approve in Nexus.');
     return;
   }
 
@@ -271,7 +271,7 @@ async function cmdStaking(botToken: string, chatId: string, args: string[], mess
   }
 
   lines.push('');
-  lines.push('<i>Request a change with /staking on or /staking off. Approve only in Nexus.</i>');
+  lines.push('<i>Request a change with /staking on 0 or /staking off 0. Approve only in Nexus.</i>');
 
   await sendTelegramMessage(botToken, chatId, lines.join('\n'));
 }

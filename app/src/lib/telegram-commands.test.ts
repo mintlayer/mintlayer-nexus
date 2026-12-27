@@ -40,12 +40,13 @@ it('reports and allocates on account 0 only, including the text-only address fal
   expect(sendTelegramMessage).toHaveBeenLastCalledWith('bot', '42', expect.stringContaining('receive-zero'));
 });
 
-it('queues only a bare staking request from the configured chat and identifies account 0', async () => {
+it('queues only an explicit account 0 staking request from the configured chat', async () => {
   await command('/staking on', 43);
   expect(sendTelegramMessage).not.toHaveBeenCalled();
   await command('/staking on 1');
-  expect(requestStakingChange).not.toHaveBeenCalled();
   await command('/staking on');
-  expect(vi.mocked(requestStakingChange).mock.calls).toEqual([['bot', '42', true]]);
+  expect(requestStakingChange).not.toHaveBeenCalled();
+  await command('/staking on 0');
+  expect(vi.mocked(requestStakingChange).mock.calls).toEqual([['bot', '42', true, 0]]);
   expect(sendTelegramMessage).toHaveBeenLastCalledWith('bot', '42', expect.stringMatching(/account 0/i));
 });

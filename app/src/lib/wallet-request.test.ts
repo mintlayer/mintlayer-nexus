@@ -119,6 +119,22 @@ describe('rendered wallet identity', () => {
     expect((await post('telegram_notifications')).status).toBe(200);
   });
 
+  it('binds a Telegram approval to its explicit account and verified tab scope', async () => {
+    const run = async (scope: string, account: string | null) => {
+      const locals: App.Locals = {};
+      const body = new URLSearchParams({ section: 'telegram_approve', wallet_id: 'B', network: (process.env.NETWORK || 'mainnet').toLowerCase() });
+      if (account !== null) body.set('account', account);
+      const req = new Request(`http://localhost/management/settings?account=${scope}`, { method: 'POST', body });
+      return withWalletRequest(req, probe, async () => {
+        expect(locals.targetAccount).toBe(0);
+        return new Response();
+      }, 'B', locals);
+    };
+    expect((await run('all', null)).status).toBe(409);
+    expect((await run('1', '0')).status).toBe(409);
+    expect((await run('0', '0')).status).toBe(200);
+  });
+
   it('keeps recovery possible without allowing stale closed-wallet imports', async () => {
     const closed = { walletInfo: async () => { throw new Error('closed'); }, isWalletNotOpenError: () => true };
     const post = (wallet_id: string) => withWalletRequest(new Request('http://localhost/management/wallet', {
