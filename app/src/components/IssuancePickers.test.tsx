@@ -4,13 +4,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import IssueNFTModal from './IssueNFTModal';
 import IssueTokenModal from './IssueTokenModal';
 
-vi.mock('@/lib/client-rpc', () => ({ rpc: async () => [] }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+const rpc = vi.hoisted(() => vi.fn(async () => []));
+vi.mock('@/lib/client-rpc', () => ({ rpc }));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); rpc.mockClear(); });
 
 it('prevents manual hash overrides and submission while hashing a selected file', () => {
   const confirm = vi.fn(() => false);
   vi.stubGlobal('confirm', confirm);
-  render(<IssueNFTModal ipfsEnabled onClose={() => {}} />);
+  render(<IssueNFTModal account={2} ipfsEnabled onClose={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: 'Expert' }));
   const file = new File(['pending'], 'fixture.png');
   Object.defineProperty(file, 'arrayBuffer', { value: () => new Promise(() => {}) });
@@ -24,7 +25,7 @@ it('prevents manual hash overrides and submission while hashing a selected file'
 it('keeps expert metadata local until an authorized mint', () => {
   const send = vi.fn();
   vi.stubGlobal('fetch', send);
-  render(<IssueTokenModal ipfsEnabled onClose={() => {}} />);
+  render(<IssueTokenModal account={2} ipfsEnabled onClose={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: 'Expert' }));
   fireEvent.change(screen.getByLabelText('Upload token metadata'), { target: { files: [new File(['{}'], 'fixture.json')] } });
   expect(send).not.toHaveBeenCalled();
@@ -40,7 +41,8 @@ it('keeps expert metadata local until an authorized mint', () => {
 });
 
 it.each([IssueNFTModal, IssueTokenModal])('keeps file controls focusable in both issuance modes', Modal => {
-  render(<Modal ipfsEnabled onClose={() => {}} />);
+  render(<Modal account={2} ipfsEnabled onClose={() => {}} />);
+  expect(rpc).toHaveBeenCalledWith('address_show', { account: 2, include_change_addresses: false });
   for (const expert of [false, true]) {
     if (expert) fireEvent.click(screen.getByRole('button', { name: 'Expert' }));
     const inputs = document.querySelectorAll<HTMLInputElement>('input[type="file"]');

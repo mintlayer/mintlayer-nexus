@@ -15,6 +15,7 @@
 
 import type { APIRoute } from 'astro';
 import { createHash } from 'node:crypto';
+import { tokenAccount } from '@/lib/token-account';
 import { rpcCall } from '@/lib/wallet-rpc';
 import { hexToText } from '@/lib/token-utils';
 import { json } from '@/lib/api-utils';
@@ -93,7 +94,9 @@ interface TxGetResult {
 
 // ── Endpoint ──────────────────────────────────────────────────────────────────
 
-export const GET: APIRoute = async () => {
+export const GET: APIRoute = async ({ locals }) => {
+  const account = tokenAccount(locals);
+  if (account === null) return json({ ok: false, error: 'Select a valid wallet account.' }, 409);
   // Fail fast on an unknown NETWORK instead of silently bech32-encoding
   // token ids with the wrong HRP (would produce ids that mismatch every
   // real authoritative token - same rule as chain-tip's network guard).
@@ -102,7 +105,7 @@ export const GET: APIRoute = async () => {
     return json({ ok: false, error: `Unsupported NETWORK '${NETWORK}'` }, 400);
   }
   try {
-    const utxos = await rpcCall<UtxoEntry[]>('account_utxos', { account: 0 });
+    const utxos = await rpcCall<UtxoEntry[]>('account_utxos', { account });
 
     const fungibleResult: Array<{ tokenId: string; ticker: string; decimals: number }> = [];
     const nftResult: Array<{ tokenId: string }> = [];
@@ -128,7 +131,7 @@ export const GET: APIRoute = async () => {
       let txJson: [TxGetResult, unknown] | null = null;
       try {
         txJson = await rpcCall<[TxGetResult, unknown]>('transaction_get', {
-          account: 0,
+          account,
           transaction_id: issuanceTxId,
         });
       } catch {

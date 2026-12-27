@@ -13,6 +13,7 @@ import { ModalOverlay } from '@/components/ui/ModalOverlay';
 type Mode = 'easy' | 'expert';
 
 interface Props {
+  account: number;
   ipfsEnabled: boolean;
   onClose: () => void;
   onIssued?: (tokenId: string) => void;
@@ -34,7 +35,7 @@ async function sha256Hex(file: File): Promise<string> {
     .join('');
 }
 
-export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props) {
+export default function IssueNFTModal({ account, ipfsEnabled, onClose, onIssued }: Props) {
   const [mode, setMode] = useState<Mode>('easy');
 
   const [name, setName] = useState('');
@@ -64,13 +65,13 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
 
   // Pre-fill destination address with first unused address on mount
   useEffect(() => {
-    rpc<{ address: string; used: boolean }[]>('address_show', { account: 0, include_change_addresses: false })
+    rpc<{ address: string; used: boolean }[]>('address_show', { account, include_change_addresses: false })
       .then(addrs => {
         const first = addrs.find(a => !a.used) ?? addrs[addrs.length - 1];
         if (first) setDestAddress(first.address);
       })
       .catch(() => setError('Could not load the destination address. Verify your wallet before minting.'));
-  }, []);
+  }, [account]);
 
   async function handleMediaFile(file: File) {
     setMediaUploading(true);
@@ -125,7 +126,7 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
         }
 
         const r = await tokenManage('token_nft_issue_new', {
-          account: 0,
+          account,
           destination_address: destAddress,
           metadata: {
             media_hash: mediaHash,
@@ -400,7 +401,7 @@ export default function IssueNFTModal({ ipfsEnabled, onClose, onIssued }: Props)
         </div>
 
         <div className="px-6 pt-3 pb-1 text-sm text-amber-300 border-t border-gray-800">
-          Issuance burns <span className="font-semibold">5 ML</span> from your wallet (Mintlayer network fee, section 7.2).
+          Issuance burns <span className="font-semibold">5 ML</span> from Account {account} (Mintlayer network fee, section 7.2).
         </div>
         <div className="px-6 pt-3 shrink-0 bg-gray-900">
           {publish && <PublicationConsent checked={approved} onChange={setApproved} disabled={submitting || mediaUploading} />}

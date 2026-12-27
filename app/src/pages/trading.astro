@@ -2,25 +2,30 @@
 import Layout from '@/layouts/Layout.astro';
 import OrderBook from '@/components/OrderBook';
 import NFTMarketplace from '@/components/NFTMarketplace';
-import { listOwnOrders, getBalance, getTokensInfo, isWalletNotOpenError, type OrderInfo } from '@/lib/wallet-rpc';
+import { listOwnOrders, getBalance, getTokensInfo, isWalletNotOpenError } from '@/lib/wallet-rpc';
 import { hexToText } from '@/lib/wallet-rpc';
 import IndexerOfflineBanner from '@/components/IndexerOfflineBanner.astro';
+import { accountPath } from '@/lib/accounts';
+import { loadOwnOrders, tradingAccountLabel, type OwnedOrder } from '@/components/tradingOrders';
 
-let ownOrders: OrderInfo[] = [];
+const context = Astro.locals.accounts;
+if (!context) return new Response('Account list unavailable. Refresh the wallet.', { status: 409 });
+const { scope } = context;
+let ownOrders: OwnedOrder[] = [];
 let loadError: string | null = null;
 let balanceTokens: { tokenId: string; ticker: string; decimals: number }[] = [];
 let ownedNFTs: { tokenId: string; name: string; ticker: string; iconUri: string | null }[] = [];
 
 try {
   const [orders, balance] = await Promise.all([
-    listOwnOrders(0),
-    getBalance(0),
+    loadOwnOrders(context, listOwnOrders),
+    scope === 'all' ? null : getBalance(scope),
   ]);
   ownOrders = orders;
 
-  const tokenIds = Object.keys(balance.tokens).filter(
+  const tokenIds = balance ? Object.keys(balance.tokens).filter(
     id => parseFloat(balance.tokens[id].decimal) > 0
-  );
+  ) : [];
   if (tokenIds.length > 0) {
     // node_get_tokens_info does not preserve input order - call one at a time to
     // guarantee the ticker is assigned to the correct token ID.
@@ -69,6 +74,17 @@ const initialTab     = initialNFTId ? 'nft' : 'trading';
     <h1 class="text-2xl font-bold text-gray-100">Trading</h1>
   </div>
 
+  {scope === 'all' && (
+    <nav aria-label="Trading accounts" class="mb-6 flex flex-wrap items-center gap-3 text-sm text-gray-300">
+      <span>Choose an account to trade tokens or NFTs:</span>
+      {context.accounts.map(account => (
+        <a class="break-all text-mint-400 underline" href={accountPath(Astro.url.pathname + Astro.url.search, account.index)}>
+          <bdi>{tradingAccountLabel(account)}</bdi>
+        </a>
+      ))}
+    </nav>
+  )}
+
   <IndexerOfflineBanner description="The market order book and pair filters require the indexer." />
 
   <div id="indexer-syncing" style="display:none"
@@ -105,12 +121,12 @@ const initialTab     = initialNFTId ? 'nft' : 'trading';
 
   <!-- ── Token Trading panel ────────────────────────────────────────────────── -->
   <div id="panel-trading" style={initialTab === 'nft' ? 'display:none' : ''}>
-    <OrderBook client:load initialOwnOrders={ownOrders} balanceTokens={balanceTokens} initialTokenId={initialTokenId} />
+    <OrderBook client:load context={context} initialOwnOrders={ownOrders} balanceTokens={balanceTokens} initialTokenId={initialTokenId} />
   </div>
 
   <!-- ── NFT Marketplace panel ──────────────────────────────────────────────── -->
   <div id="panel-nft" style={initialTab === 'trading' ? 'display:none' : ''}>
-    <NFTMarketplace client:load ownedNFTs={ownedNFTs} initialNFTId={initialNFTId} />
+    <NFTMarketplace client:load context={context} ownedNFTs={ownedNFTs} initialNFTId={initialNFTId} />
   </div>
 
 </Layout>

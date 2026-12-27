@@ -1,6 +1,8 @@
 import type { APIRoute } from 'astro';
 import { createHash } from 'node:crypto';
-import { verifySelectedWallet } from '@/lib/wallet-selection';
+import { accountContext, requestAccount } from '@/lib/accounts';
+import { tokenAccount } from '@/lib/token-account';
+import { verifySelectedWallet, walletNetwork } from '@/lib/wallet-selection';
 import { readFormWithinLimit, readJsonWithinLimit } from '@/lib/api-utils';
 import { publishFile, withUploadSlot } from './ipfs-upload';
 import { toHexField } from '@/lib/token-utils';
@@ -71,7 +73,6 @@ function validateParams(action: string, p: Params): string | null {
 
   switch (action) {
     case 'token_issue_new': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.destination_address, ID_RE)) return 'destination_address is required';
       if (!isObj(p.metadata)) return 'metadata is required';
       const m = p.metadata as Params;
@@ -93,7 +94,6 @@ function validateParams(action: string, p: Params): string | null {
       return null;
     }
     case 'token_nft_issue_new': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.destination_address, ID_RE)) return 'destination_address is required';
       if (!isObj(p.metadata)) return 'metadata is required';
       const m = p.metadata as Params;
@@ -111,42 +111,35 @@ function validateParams(action: string, p: Params): string | null {
       return null;
     }
     case 'token_mint': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.token_id, ID_RE)) return 'token_id is required';
       if (!isStr(p.address, ID_RE)) return 'address is required';
       if (!isAmountField(p.amount)) return 'amount is invalid';
       return null;
     }
     case 'token_unmint': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.token_id, ID_RE)) return 'token_id is required';
       if (!isAmountField(p.amount)) return 'amount is invalid';
       return null;
     }
     case 'token_lock_supply': {
-      if (p.account_index !== 0) return 'account_index must be 0';
       if (!isStr(p.token_id, ID_RE)) return 'token_id is required';
       return null;
     }
     case 'token_freeze': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.token_id, ID_RE)) return 'token_id is required';
       if (typeof p.is_unfreezable !== 'boolean') return 'is_unfreezable must be a boolean';
       return null;
     }
     case 'token_unfreeze': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.token_id, ID_RE)) return 'token_id is required';
       return null;
     }
     case 'token_change_authority': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.token_id, ID_RE)) return 'token_id is required';
       if (!isStr(p.address, ID_RE)) return 'address is required';
       return null;
     }
     case 'token_change_metadata_uri': {
-      if (p.account !== 0) return 'account must be 0';
       if (!isStr(p.token_id, ID_RE)) return 'token_id is required';
       if (!isHexField(p.metadata_uri)) return 'metadata_uri is invalid';
       return null;
@@ -180,18 +173,20 @@ async function publishMetadata(form: FormData, metadata: Params, fungible: boole
   }
 }
 
-export const POST: APIRoute = async ({ request, clientAddress }) => {
+export const POST: APIRoute = async ({ request, clientAddress, locals }) => {
+  const account = tokenAccount(locals);
+  if (account === null) return json({ ok: false, error: 'Select a valid wallet account.' }, 409);
   if (request.headers.get('content-type')?.startsWith('multipart/form-data')) {
     return withUploadSlot(async () => {
       const form = await readFormWithinLimit(request, 50 * 1024 * 1024 + 128 * 1024);
       if (!form) return json({ ok: false, error: 'Invalid or oversized token upload (50 MB total).' }, 413);
-      return handleOperation(request, clientAddress, form);
+      return handleOperation(request, account, clientAddress, form);
     });
   }
-  return handleOperation(request, clientAddress);
+  return handleOperation(request, account, clientAddress);
 };
 
-async function handleOperation(request: Request, clientAddress?: string, form?: FormData) {
+async function handleOperation(request: Request, account: number, clientAddress?: string, form?: FormData) {
   let action = '';
   let params: Params = {};
   let body: Record<string, unknown> = {};
@@ -219,6 +214,12 @@ async function handleOperation(request: Request, clientAddress?: string, form?: 
 
   // Validate BEFORE burning the code: a knowable 400 must not cost the user
   // their authenticator code (same ordering as the bridge intent endpoint).
+  const lock = action === 'token_lock_supply';
+  if (params[lock ? 'account_index' : 'account'] !== account || (lock ? 'account' : 'account_index') in params ||
+      'account' in body || 'account_index' in body || form?.has('account') || form?.has('account_index') ||
+      (form && form.getAll('operation').length !== 1)) {
+    return json({ ok: false, error: 'Token operation must specify only the selected account.' }, 400);
+  }
   const invalid = validateParams(action, params);
   if (invalid) {
     return json({ ok: false, error: invalid }, 400);
@@ -247,9 +248,11 @@ async function handleOperation(request: Request, clientAddress?: string, form?: 
     // Provider calls can take minutes. The local lease cannot exclude a
     // separate daemon client opening a different wallet during publication.
     try {
-      await verifySelectedWallet(request.headers.get('X-Nexus-Wallet'), walletInfo);
+      const verified = await verifySelectedWallet(request.headers.get('X-Nexus-Wallet'), walletInfo);
+      const context = accountContext(verified, walletNetwork(), new URLSearchParams());
+      if (requestAccount(context, request.headers) !== account) throw new Error('Account unavailable');
     } catch {
-      return json({ ok: false, code_consumed: true, error: 'Wallet identity could not be confirmed. Files may be public, but no mint was submitted.' }, 409);
+      return json({ ok: false, code_consumed: true, error: 'Wallet or account could not be confirmed. Files may be public, but no mint was submitted.' }, 409);
     }
   }
   try {

@@ -23,13 +23,24 @@ import { rpcCall, WalletRpcError } from '@/lib/wallet-rpc';
 import { requireStepUp } from '@/lib/step-up';
 
 beforeEach(() => {
-  probe.mockReset().mockResolvedValue({ wallet_id: 'A' });
+  probe.mockReset().mockResolvedValue({ wallet_id: 'A', account_names: [null, 'Ops', null] });
   vi.mocked(requireStepUp).mockClear();
   vi.mocked(rpcCall).mockClear();
   vi.mocked(requireStepUp).mockReturnValue({ ok: true });
 });
 
 const TOTP = { totp_code: '654321' };
+
+function uploadContext(form: FormData, targetAccount = 2) {
+  const headers = {
+    'X-Nexus-Wallet': 'A', 'X-Nexus-Network': (process.env.NETWORK || 'mainnet').toLowerCase(),
+    'X-Nexus-Account': String(targetAccount),
+  };
+  return {
+    locals: { targetAccount },
+    request: new Request('http://localhost/api/token-manage', { method: 'POST', body: form, headers }),
+  } as never;
+}
 
 it.each(['easy', 'expert'])('authorizes %s fungible-token publication before pinning files', async mode => {
   const { POST } = await import('./token-manage');
@@ -41,7 +52,7 @@ it.each(['easy', 'expert'])('authorizes %s fungible-token publication before pin
     form.set('publish', 'yes');
     if (mode === 'easy') form.set('token_name', 'fixture');
     form.set(mode === 'easy' ? 'logo' : 'metadata_uri', new File(['test'], 'fixture.bin'));
-    return POST({ request: new Request('http://localhost/api/token-manage', { method: 'POST', body: form, headers: { 'X-Nexus-Wallet': 'A' } }) } as Parameters<typeof POST>[0]);
+    return POST(uploadContext(form));
   };
   try {
     vi.mocked(requireStepUp).mockReturnValueOnce({ ok: false, status: 401, error: 'Invalid code' });
@@ -57,10 +68,10 @@ it.each(['easy', 'expert'])('authorizes %s fungible-token publication before pin
   } finally { publish.mockRestore(); }
 });
 
-it.each(['changed wallet', 'wrong digest'])('stops minting on %s during publication', async scenario => {
+it.each(['changed wallet', 'missing account', 'wrong digest'])('stops minting on %s during publication', async scenario => {
   const { POST } = await import('./token-manage');
   const publish = vi.spyOn(await import('./ipfs-upload'), 'publishFile').mockImplementation(async () => {
-    probe.mockResolvedValue({ wallet_id: 'B' });
+    probe.mockResolvedValue({ wallet_id: scenario === 'changed wallet' ? 'B' : 'A', account_names: [null] });
     return Response.json({ ok: true, url: 'ipfs://fixture' });
   });
   try {
@@ -68,8 +79,7 @@ it.each(['changed wallet', 'wrong digest'])('stops minting on %s during publicat
     form.set('operation', JSON.stringify({ action: 'token_nft_issue_new', params: VALID.issue_nft, ...TOTP }));
     form.set('publish', 'yes');
     form.set('media_uri', new File([scenario === 'wrong digest' ? 'different' : 'test'], 'media.bin'));
-    const request = new Request('http://localhost/api/token-manage', { method: 'POST', body: form, headers: { 'X-Nexus-Wallet': 'A' } });
-    const response = await POST({ request } as Parameters<typeof POST>[0]);
+    const response = await POST(uploadContext(form));
     expect(rpcCall).not.toHaveBeenCalled();
     if (scenario === 'wrong digest') {
       expect(response.status).toBe(400);
@@ -91,7 +101,7 @@ it('does not publish NFT media until the mint passes step-up', async () => {
     form.set('operation', JSON.stringify({ action: 'token_nft_issue_new', params: VALID.issue_nft, ...TOTP }));
     form.set('publish', 'yes');
     form.set('media_uri', new File(['test'], 'media.bin'));
-    return POST({ request: new Request('http://localhost/api/token-manage', { method: 'POST', body: form, headers: { 'X-Nexus-Wallet': 'A' } }) } as Parameters<typeof POST>[0]);
+    return POST(uploadContext(form));
   };
   try {
     vi.mocked(requireStepUp).mockReturnValueOnce({ ok: false, status: 401, error: 'Invalid code' });
@@ -108,7 +118,7 @@ it('does not publish NFT media until the mint passes step-up', async () => {
 
 const VALID = {
   issue: {
-    account: 0,
+    account: 2,
     destination_address: 'ml1qsometestaddress0000000000000000000000000',
     metadata: {
       token_ticker: 'MYTKN',
@@ -120,7 +130,7 @@ const VALID = {
     options: {},
   },
   issue_nft: {
-    account: 0,
+    account: 2,
     destination_address: 'ml1qsometestaddress0000000000000000000000000',
     metadata: {
       media_hash: createHash('sha256').update('test').digest('hex'),
@@ -135,42 +145,43 @@ const VALID = {
     options: {},
   },
   mint: {
-    account: 0,
+    account: 2,
     token_id: 'mmltk1q0000000000000000000000000000000000000',
     address: 'ml1qsometestaddress0000000000000000000000000',
     amount: { decimal: '10.5' },
     options: {},
   },
   unmint: {
-    account: 0,
+    account: 2,
     token_id: 'mmltk1q0000000000000000000000000000000000000',
     amount: { decimal: '1' },
     options: {},
   },
-  lock: { account_index: 0, token_id: 'mmltk1q0000000000000000000000000000000000000', options: {} },
+  lock: { account_index: 2, token_id: 'mmltk1q0000000000000000000000000000000000000', options: {} },
   freeze: {
-    account: 0,
+    account: 2,
     token_id: 'mmltk1q0000000000000000000000000000000000000',
     is_unfreezable: false,
     options: {},
   },
-  unfreeze: { account: 0, token_id: 'mmltk1q0000000000000000000000000000000000000', options: {} },
+  unfreeze: { account: 2, token_id: 'mmltk1q0000000000000000000000000000000000000', options: {} },
   authority: {
-    account: 0,
+    account: 2,
     token_id: 'mmltk1q0000000000000000000000000000000000000',
     address: 'ml1qsometestaddress0000000000000000000000000',
     options: {},
   },
   metaUri: {
-    account: 0,
+    account: 2,
     token_id: 'mmltk1q0000000000000000000000000000000000000',
     metadata_uri: { hex: '2f697066732f616263' },
     options: {},
   },
 } as const;
 
-function makeCtx(body: unknown) {
+function makeCtx(body: unknown, targetAccount: unknown = 2) {
   return {
+    locals: { targetAccount },
     request: new Request('http://localhost/api/token-manage', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -179,6 +190,58 @@ function makeCtx(body: unknown) {
 }
 
 describe('POST /api/token-manage', () => {
+  it('uses the verified account for every operation, including account_index for locking', async () => {
+    const { POST } = await import('./token-manage');
+    const operations = {
+      token_issue_new: VALID.issue, token_nft_issue_new: VALID.issue_nft, token_mint: VALID.mint,
+      token_unmint: VALID.unmint, token_lock_supply: VALID.lock, token_freeze: VALID.freeze,
+      token_unfreeze: VALID.unfreeze, token_change_authority: VALID.authority, token_change_metadata_uri: VALID.metaUri,
+    };
+    vi.mocked(rpcCall).mockResolvedValue({ tx_id: 'test' });
+    for (const [action, params] of Object.entries(operations)) {
+      expect((await POST(makeCtx({ action, params, ...TOTP }))).status).toBe(200);
+      expect(rpcCall).toHaveBeenLastCalledWith(action, params);
+    }
+    const params = { ...VALID.mint, account: 0 };
+    expect((await POST(makeCtx({ action: 'token_mint', params, ...TOTP }, 0))).status).toBe(200);
+  });
+
+  it('rejects missing, malformed, mixed and mismatched accounts before step-up', async () => {
+    const { POST } = await import('./token-manage');
+    for (const account of [undefined, '2', 'all', null, 0, -1, 1.5, [2]]) {
+      const res = await POST(makeCtx({ action: 'token_mint', params: { ...VALID.mint, account }, ...TOTP }));
+      expect(res.status).toBe(400);
+    }
+    for (const body of [
+      { action: 'token_mint', params: { ...VALID.mint, account_index: 0 } },
+      { action: 'token_lock_supply', params: { ...VALID.lock, account: 2 } },
+      { action: 'token_lock_supply', params: { ...VALID.lock, account_index: '2' } },
+      { action: 'token_mint', params: VALID.mint, account: 1 },
+    ]) expect((await POST(makeCtx({ ...body, ...TOTP }))).status).toBe(400);
+    for (const target of [null, 'all', -1, 1.5]) {
+      expect((await POST(makeCtx({ action: 'token_mint', params: VALID.mint, ...TOTP }, target))).status).toBe(409);
+    }
+    expect(requireStepUp).not.toHaveBeenCalled();
+    expect(rpcCall).not.toHaveBeenCalled();
+  });
+
+  it('does not step up or publish mismatched, mixed or unapproved uploads', async () => {
+    const { POST } = await import('./token-manage');
+    const publish = vi.spyOn(await import('./ipfs-upload'), 'publishFile').mockRejectedValue(new Error('unexpected pin'));
+    try {
+      for (const params of [VALID.issue, { ...VALID.issue, account: 0 }, { ...VALID.issue, account_index: 1 }]) {
+        const form = new FormData();
+        form.set('operation', JSON.stringify({ action: 'token_issue_new', params, ...TOTP }));
+        if (params !== VALID.issue) form.set('publish', 'yes');
+        form.set('token_name', 'fixture');
+        expect((await POST(uploadContext(form))).status).toBe(400);
+      }
+      expect(publish).not.toHaveBeenCalled();
+      expect(requireStepUp).not.toHaveBeenCalled();
+      expect(rpcCall).not.toHaveBeenCalled();
+    } finally { publish.mockRestore(); }
+  });
+
   it('returns 400 for an unknown action', async () => {
     const { POST } = await import('@/pages/api/token-manage');
     const res = await POST(makeCtx({ action: 'token_mint_all', params: {}, ...TOTP }));

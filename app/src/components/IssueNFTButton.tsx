@@ -2,10 +2,11 @@ import { useState } from 'react';
 import IssueNFTModal from './IssueNFTModal';
 
 interface Props {
+  account: number;
   ipfsEnabled: boolean;
 }
 
-export default function IssueNFTButton({ ipfsEnabled }: Props) {
+export default function IssueNFTButton({ account, ipfsEnabled }: Props) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -19,6 +20,7 @@ export default function IssueNFTButton({ ipfsEnabled }: Props) {
 
       {open && (
         <IssueNFTModal
+          account={account}
           ipfsEnabled={ipfsEnabled}
           onClose={() => setOpen(false)}
           onIssued={() => window.location.reload()}

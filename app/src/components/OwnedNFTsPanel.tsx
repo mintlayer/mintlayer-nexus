@@ -14,6 +14,7 @@ interface NFTEntry {
 }
 
 interface Props {
+  account: number;
   network: string;
 }
 
@@ -40,7 +41,7 @@ function NFTImageCell({ uri, name }: { uri: string | null; name: string }) {
 
 // ── Main component ────────────────────────────────────────────────────────────
 
-export default function OwnedNFTsPanel({ network }: Props) {
+export default function OwnedNFTsPanel({ account, network }: Props) {
   const [nfts, setNfts] = useState<NFTEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +59,7 @@ export default function OwnedNFTsPanel({ network }: Props) {
         coins: unknown;
         tokens: Record<string, { atoms: string; decimal: string }>;
       }>("account_balance", {
-        account: 0,
+        account,
         utxo_states: ["Confirmed"],
         with_locked: "Any",
       });
@@ -123,7 +124,7 @@ export default function OwnedNFTsPanel({ network }: Props) {
   if (nfts.length === 0) {
     return (
       <p className="text-sm text-gray-500">
-        No NFTs in your wallet. Use <strong className="text-gray-400">Mint NFT</strong> above to create one.
+        No NFTs in this account. Use <strong className="text-gray-400">Mint NFT</strong> above to create one.
       </p>
     );
   }

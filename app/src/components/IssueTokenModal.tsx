@@ -3,7 +3,7 @@ import { submitWithToast } from '@/lib/toastStore';
 import { watchTx } from '@/lib/txWatcher';
 import { CopyButton } from '@/components/CopyButton';
 import { rpc } from '@/lib/client-rpc';
-import { issuedTokensKey } from '@/lib/wallet-client';
+import { issuedTokensKey, readIssuedTokens } from '@/lib/wallet-client';
 import { tokenManage } from '@/lib/token-manage-client';
 import { toHexField } from '@/lib/token-utils';
 import { TotpField } from '@/components/ui/TotpField';
@@ -16,12 +16,13 @@ type SupplyType = 'Fixed' | 'Lockable' | 'Unlimited';
 type Mode = 'easy' | 'expert';
 
 interface Props {
+  account: number;
   ipfsEnabled: boolean;
   onClose: () => void;
   onIssued?: (tokenId: string) => void;
 }
 
-export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Props) {
+export default function IssueTokenModal({ account, ipfsEnabled, onClose, onIssued }: Props) {
   const [mode, setMode] = useState<Mode>('easy');
 
   // Easy mode fields
@@ -49,13 +50,13 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
 
   // Pre-fill authority address with first unused address on mount
   useEffect(() => {
-    rpc<{ address: string; used: boolean }[]>('address_show', { account: 0, include_change_addresses: false })
+    rpc<{ address: string; used: boolean }[]>('address_show', { account, include_change_addresses: false })
       .then(addrs => {
         const first = addrs.find(a => !a.used) ?? addrs[addrs.length - 1];
         if (first) setDestAddress(first.address);
       })
       .catch(() => setError('Could not load the authority address. Verify your wallet before minting.'));
-  }, []);
+  }, [account]);
 
   const [approved, setApproved] = useState(false);
   const easy = mode === 'easy' && ipfsEnabled;
@@ -94,7 +95,7 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
           );
         }
         const r = await tokenManage('token_issue_new', {
-          account: 0,
+          account,
           destination_address: destAddress,
           metadata: {
             token_ticker: ticker,
@@ -122,9 +123,9 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
 
       // Persist to localStorage so "My Issued Tokens" can show it even at zero balance
       try {
-        const key = issuedTokensKey();
+        const key = issuedTokensKey(account);
         if (!key) return;
-        const stored = JSON.parse(localStorage.getItem(key) ?? '[]') as Array<{ tokenId: string; ticker: string; decimals: number; issuedAt: number; txId?: string }>;
+        const stored = JSON.parse(readIssuedTokens(account)) as Array<{ tokenId: string; ticker: string; decimals: number; issuedAt: number; txId?: string }>;
         stored.unshift({ tokenId: newTokenId, ticker, decimals, issuedAt: Date.now(), txId: newTxId });
         localStorage.setItem(key, JSON.stringify(stored));
       } catch { /* ignore - non-critical */ }
@@ -350,7 +351,7 @@ export default function IssueTokenModal({ ipfsEnabled, onClose, onIssued }: Prop
         </div>
 
         <div className="px-6 pt-3 pb-1 text-sm text-amber-300 border-t border-gray-800">
-          Issuance burns <span className="font-semibold">100 ML</span> from your wallet (Mintlayer network fee, section 7.2).
+          Issuance burns <span className="font-semibold">100 ML</span> from Account {account} (Mintlayer network fee, section 7.2).
         </div>
         <div className="px-6 pt-3 shrink-0 bg-gray-900">
           {publish && <PublicationConsent checked={approved} onChange={setApproved} disabled={submitting} />}

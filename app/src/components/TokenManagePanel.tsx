@@ -31,6 +31,7 @@ type FungibleContent = {
 };
 
 interface Props {
+  account: number;
   tokenId: string;
   onClose: () => void;
   onRefresh: () => void;
@@ -56,6 +57,7 @@ function supplyLabel(total_supply: FungibleContent['total_supply']): string {
 // ── Section wrapper ────────────────────────────────────────────────────────────
 
 const OperationContext = createContext<{
+  account: number;
   current: string | null;
   select: (title: string | null) => void;
   busy: boolean;
@@ -86,7 +88,7 @@ function useAction() {
   const [state, setState] = useState<RunState>('idle');
   const [msg, setMsg] = useState('');
 
-  const { setBusy } = useContext(OperationContext)!;
+  const { account, setBusy } = useContext(OperationContext)!;
   const run = async (fn: () => Promise<string>) => {
     setBusy(true);
     setState('busy');
@@ -108,7 +110,7 @@ function useAction() {
     }
   };
 
-  return { state, msg, run };
+  return { account, state, msg, run };
 }
 
 // Shared per-section wiring for the TOTP-gated /api/token-manage endpoint:
@@ -135,17 +137,17 @@ function useTotpAction() {
 function MintSection({ tokenId, decimals, onRefresh }: { tokenId: string; decimals: number; onRefresh: () => void }) {
   const [amount, setAmount] = useState('');
   const [address, setAddress] = useState('');
-  const { state, msg, run } = useAction();
+  const { account, state, msg, run } = useAction();
   const { totp, setTotp, totpRef, fail } = useTotpAction();
 
   useEffect(() => {
-    rpc<{ address: string; used: boolean }[]>('address_show', { account: 0, include_change_addresses: false })
+    rpc<{ address: string; used: boolean }[]>('address_show', { account, include_change_addresses: false })
       .then(addrs => {
         const first = addrs.find(a => !a.used) ?? addrs[addrs.length - 1];
         if (first) setAddress(first.address);
       })
       .catch(() => {});
-  }, []);
+  }, [account]);
 
   return (
       <div className="space-y-3">
@@ -180,7 +182,7 @@ function MintSection({ tokenId, decimals, onRefresh }: { tokenId: string; decima
             if (!isValidAmount(amount, decimals)) {
               throw new Error(`Amount must be positive with at most ${decimals} decimals.`);
             }
-            const r = await tokenManage('token_mint', { account: 0, token_id: tokenId, address, amount: { decimal: amount }, options: {} }, totp);
+            const r = await tokenManage('token_mint', { account, token_id: tokenId, address, amount: { decimal: amount }, options: {} }, totp);
             if (!r.ok) throw fail(r);
             setTotp('');
             onRefresh();
@@ -198,7 +200,7 @@ function MintSection({ tokenId, decimals, onRefresh }: { tokenId: string; decima
 
 function UnmintSection({ tokenId, decimals, onRefresh }: { tokenId: string; decimals: number; onRefresh: () => void }) {
   const [amount, setAmount] = useState('');
-  const { state, msg, run } = useAction();
+  const { account, state, msg, run } = useAction();
   const { totp, setTotp, totpRef, fail } = useTotpAction();
 
   return (
@@ -221,7 +223,7 @@ function UnmintSection({ tokenId, decimals, onRefresh }: { tokenId: string; deci
             if (!isValidAmount(amount, decimals)) {
               throw new Error(`Amount must be positive with at most ${decimals} decimals.`);
             }
-            const r = await tokenManage('token_unmint', { account: 0, token_id: tokenId, amount: { decimal: amount }, options: {} }, totp);
+            const r = await tokenManage('token_unmint', { account, token_id: tokenId, amount: { decimal: amount }, options: {} }, totp);
             if (!r.ok) throw fail(r);
             setTotp('');
             onRefresh();
@@ -239,7 +241,7 @@ function UnmintSection({ tokenId, decimals, onRefresh }: { tokenId: string; deci
 
 function LockSupplySection({ tokenId, onRefresh }: { tokenId: string; onRefresh: () => void }) {
   const [confirm, setConfirm] = useState('');
-  const { state, msg, run } = useAction();
+  const { account, state, msg, run } = useAction();
   const { totp, setTotp, totpRef, fail } = useTotpAction();
   const CONFIRM_PHRASE = 'LOCK';
 
@@ -268,7 +270,7 @@ function LockSupplySection({ tokenId, onRefresh }: { tokenId: string; onRefresh:
         <button
           disabled={state === 'busy' || confirm !== CONFIRM_PHRASE || totp.length !== 6}
           onClick={() => run(async () => {
-            const r = await tokenManage('token_lock_supply', { account_index: 0, token_id: tokenId, options: {} }, totp);
+            const r = await tokenManage('token_lock_supply', { account_index: account, token_id: tokenId, options: {} }, totp);
             if (!r.ok) throw fail(r);
             setTotp('');
             onRefresh();
@@ -287,7 +289,7 @@ function LockSupplySection({ tokenId, onRefresh }: { tokenId: string; onRefresh:
 
 function FreezeSection({ tokenId, onRefresh }: { tokenId: string; onRefresh: () => void }) {
   const [isUnfreezable, setIsUnfreezable] = useState(true);
-  const { state, msg, run } = useAction();
+  const { account, state, msg, run } = useAction();
   const { totp, setTotp, totpRef, fail } = useTotpAction();
 
   return (
@@ -311,7 +313,7 @@ function FreezeSection({ tokenId, onRefresh }: { tokenId: string; onRefresh: () 
         <button
           disabled={state === 'busy' || totp.length !== 6}
           onClick={() => run(async () => {
-            const r = await tokenManage('token_freeze', { account: 0, token_id: tokenId, is_unfreezable: isUnfreezable, options: {} }, totp);
+            const r = await tokenManage('token_freeze', { account, token_id: tokenId, is_unfreezable: isUnfreezable, options: {} }, totp);
             if (!r.ok) throw fail(r);
             setTotp('');
             onRefresh();
@@ -328,7 +330,7 @@ function FreezeSection({ tokenId, onRefresh }: { tokenId: string; onRefresh: () 
 // ── Unfreeze section ───────────────────────────────────────────────────────────
 
 function UnfreezeSection({ tokenId, onRefresh }: { tokenId: string; onRefresh: () => void }) {
-  const { state, msg, run } = useAction();
+  const { account, state, msg, run } = useAction();
   const { totp, setTotp, totpRef, fail } = useTotpAction();
 
   return (
@@ -339,7 +341,7 @@ function UnfreezeSection({ tokenId, onRefresh }: { tokenId: string; onRefresh: (
       <button
         disabled={state === 'busy' || totp.length !== 6}
         onClick={() => run(async () => {
-          const r = await tokenManage('token_unfreeze', { account: 0, token_id: tokenId, options: {} }, totp);
+          const r = await tokenManage('token_unfreeze', { account, token_id: tokenId, options: {} }, totp);
           if (!r.ok) throw fail(r);
           setTotp('');
           onRefresh();
@@ -358,7 +360,7 @@ function UnfreezeSection({ tokenId, onRefresh }: { tokenId: string; onRefresh: (
 function ChangeAuthoritySection({ tokenId, currentAuthority, onRefresh }: { tokenId: string; currentAuthority: string; onRefresh: () => void }) {
   const [address, setAddress] = useState('');
   const [confirm, setConfirm] = useState('');
-  const { state, msg, run } = useAction();
+  const { account, state, msg, run } = useAction();
   const { totp, setTotp, totpRef, fail } = useTotpAction();
   const CONFIRM_PHRASE = 'TRANSFER';
 
@@ -400,7 +402,7 @@ function ChangeAuthoritySection({ tokenId, currentAuthority, onRefresh }: { toke
         <button
           disabled={state === 'busy' || !address || confirm !== CONFIRM_PHRASE || totp.length !== 6}
           onClick={() => run(async () => {
-            const r = await tokenManage('token_change_authority', { account: 0, token_id: tokenId, address, options: {} }, totp);
+            const r = await tokenManage('token_change_authority', { account, token_id: tokenId, address, options: {} }, totp);
             if (!r.ok) throw fail(r);
             setTotp('');
             onRefresh();
@@ -419,7 +421,7 @@ function ChangeAuthoritySection({ tokenId, currentAuthority, onRefresh }: { toke
 
 function ChangeMetadataUriSection({ tokenId, currentUri, onRefresh }: { tokenId: string; currentUri: string | null; onRefresh: () => void }) {
   const [uri, setUri] = useState('');
-  const { state, msg, run } = useAction();
+  const { account, state, msg, run } = useAction();
   const { totp, setTotp, totpRef, fail } = useTotpAction();
 
   return (
@@ -443,7 +445,7 @@ function ChangeMetadataUriSection({ tokenId, currentUri, onRefresh }: { tokenId:
         <button
           disabled={state === 'busy' || !uri || totp.length !== 6}
           onClick={() => run(async () => {
-            const r = await tokenManage('token_change_metadata_uri', { account: 0, token_id: tokenId, metadata_uri: toHexField(uri), options: {} }, totp);
+            const r = await tokenManage('token_change_metadata_uri', { account, token_id: tokenId, metadata_uri: toHexField(uri), options: {} }, totp);
             if (!r.ok) throw fail(r);
             setTotp('');
             onRefresh();
@@ -459,7 +461,7 @@ function ChangeMetadataUriSection({ tokenId, currentUri, onRefresh }: { tokenId:
 
 // ── Main component ─────────────────────────────────────────────────────────────
 
-export default function TokenManagePanel({ tokenId, onClose, onRefresh }: Props) {
+export default function TokenManagePanel({ account, tokenId, onClose, onRefresh }: Props) {
   const [info, setInfo] = useState<FungibleContent | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -502,7 +504,7 @@ export default function TokenManagePanel({ tokenId, onClose, onRefresh }: Props)
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800 shrink-0">
           <div>
             <h2 className="inline-flex items-center gap-1.5 text-base font-semibold text-gray-100">
-              Manage {ticker}
+              Manage {ticker} · Account {account}
               <TokenIdTooltip tokenId={tokenId} />
             </h2>
             <span className="inline-flex items-center gap-1 mt-0.5">
@@ -561,7 +563,7 @@ export default function TokenManagePanel({ tokenId, onClose, onRefresh }: Props)
                 </div>
               )}
 
-              <OperationContext.Provider value={{ current, select, busy, setBusy }}>
+              <OperationContext.Provider value={{ account, current, select, busy, setBusy }}>
               <div>
                 {canMint && <Operation title="Mint new tokens"><MintSection tokenId={tokenId} decimals={decimals} onRefresh={handleRefresh} /></Operation>}
                 {canUnmint && <Operation title="Unmint tokens"><UnmintSection tokenId={tokenId} decimals={decimals} onRefresh={handleRefresh} /></Operation>}
