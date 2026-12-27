@@ -92,6 +92,15 @@ export async function rpcCall<T = unknown>(
   params: Record<string, unknown> = {},
   opts: RpcCallOptions = {},
 ): Promise<T> {
+  // Core account indices are U31. Reject omitted wrapper arguments before
+  // JSON serialization can silently discard an undefined account field.
+  for (const key of ['account', 'account_index']) {
+    if (!Object.prototype.hasOwnProperty.call(params, key)) continue;
+    const index = params[key];
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= 2 ** 31) {
+      throw new RangeError('An explicit wallet account is required.');
+    }
+  }
   const id = ++_reqId;
   const auth = Buffer.from(`${WALLET_RPC_USERNAME}:${WALLET_RPC_PASSWORD}`).toString('base64');
   const url = getWalletRpcHttpUrl();
@@ -307,7 +316,7 @@ export async function nodeVersion(): Promise<string> {
 
 // ── Account ───────────────────────────────────────────────────────────────────
 
-export async function getBalance(account = 0, withLocked: 'Unlocked' | 'Locked' | 'Any' = 'Unlocked'): Promise<WalletBalance> {
+export async function getBalance(account: number, withLocked: 'Unlocked' | 'Locked' | 'Any' = 'Unlocked'): Promise<WalletBalance> {
   return rpcCall<WalletBalance>('account_balance', {
     account,
     utxo_states: ['Confirmed'],
@@ -317,12 +326,12 @@ export async function getBalance(account = 0, withLocked: 'Unlocked' | 'Locked' 
 
 // ── Addresses ─────────────────────────────────────────────────────────────────
 
-export async function newAddress(account = 0): Promise<{ address: string; index: string }> {
+export async function newAddress(account: number): Promise<{ address: string; index: string }> {
   return rpcCall('address_new', { account });
 }
 
 export async function showAddresses(
-  account = 0,
+  account: number,
   includeChangeAddresses = false,
 ): Promise<AddressEntry[]> {
   return rpcCall<AddressEntry[]>('address_show', {
@@ -336,7 +345,7 @@ export async function showAddresses(
 export async function sendToAddress(
   address: string,
   amount: string,
-  account = 0,
+  account: number,
 ): Promise<{ tx_id: string }> {
   return rpcCall('address_send', {
     account,
@@ -356,7 +365,7 @@ export interface SweepResult {
 export async function sweepSpendable(
   destinationAddress: string,
   fromAddresses: string[],
-  account = 0,
+  account: number,
 ): Promise<SweepResult> {
   if (fromAddresses.length === 0) throw new Error('Select at least one source address.');
   return rpcCall('address_sweep_spendable', {
@@ -402,19 +411,19 @@ export interface TxResult {
   fees: { coins: { atoms: string; decimal: string } };
 }
 
-export async function getStakingStatus(account = 0): Promise<StakingStatus> {
+export async function getStakingStatus(account: number): Promise<StakingStatus> {
   return rpcCall<StakingStatus>('staking_status', { account });
 }
 
-export async function startStaking(account = 0): Promise<void> {
+export async function startStaking(account: number): Promise<void> {
   return rpcCall('staking_start', { account });
 }
 
-export async function stopStaking(account = 0): Promise<void> {
+export async function stopStaking(account: number): Promise<void> {
   return rpcCall('staking_stop', { account });
 }
 
-export async function listPools(account = 0): Promise<PoolInfo[]> {
+export async function listPools(account: number): Promise<PoolInfo[]> {
   return rpcCall<PoolInfo[]>('staking_list_pools', { account });
 }
 
@@ -429,7 +438,7 @@ export interface CreatedBlocksPage {
   restarted?: boolean;
 }
 
-export async function listCreatedBlocksPage(account = 0, limit = 50, cursor?: BlockCursor): Promise<CreatedBlocksPage> {
+export async function listCreatedBlocksPage(account: number, limit = 50, cursor?: BlockCursor): Promise<CreatedBlocksPage> {
   const read = (after?: BlockCursor) => rpcCall<CreatedBlocksPage>(
     'staking_list_created_block_ids_paginated', { account, limit, cursor: after },
   );
@@ -442,7 +451,7 @@ export async function listCreatedBlocksPage(account = 0, limit = 50, cursor?: Bl
   }
 }
 
-export async function listDelegations(account = 0): Promise<DelegationInfo[]> {
+export async function listDelegations(account: number): Promise<DelegationInfo[]> {
   return rpcCall<DelegationInfo[]>('delegation_list_ids', { account });
 }
 
@@ -508,12 +517,12 @@ export async function getTokensInfo(tokenIds: string[]): Promise<(TokenInfo | nu
   return rpcCall<(TokenInfo | null)[]>('node_get_tokens_info', { token_ids: tokenIds });
 }
 
-export async function listOwnOrders(account = 0): Promise<OrderInfo[]> {
+export async function listOwnOrders(account: number): Promise<OrderInfo[]> {
   return rpcCall<OrderInfo[]>('order_list_own', { account });
 }
 
 export async function listAllActiveOrders(
-  account = 0,
+  account: number,
   askCurrency: { type: 'Coin' } | { type: 'Token'; content: string } | null = null,
   giveCurrency: { type: 'Coin' } | { type: 'Token'; content: string } | null = null,
 ): Promise<OrderInfo[]> {
@@ -658,7 +667,7 @@ export interface TransactionInfo {
 }
 
 export async function listTransactions(
-  account = 0,
+  account: number,
   limit = 50,
 ): Promise<TransactionInfo[]> {
   return rpcCall<TransactionInfo[]>('transaction_list_by_address', {
@@ -668,14 +677,14 @@ export async function listTransactions(
   });
 }
 
-export async function listPendingTransactions(account = 0): Promise<string[]> {
+export async function listPendingTransactions(account: number): Promise<string[]> {
   return rpcCall<string[]>('transaction_list_pending', { account });
 }
 
 /** Returns the hex-encoded signed transaction bytes for a given transaction ID. */
 export async function getTransactionSignedRaw(
   txId: string,
-  account = 0,
+  account: number,
 ): Promise<string | null> {
   return rpcCall<string | null>('transaction_get_signed_raw', {
     account,
@@ -712,6 +721,6 @@ export interface UtxoEntry {
   output: UtxoOutput;
 }
 
-export async function listUtxos(account = 0): Promise<UtxoEntry[]> {
+export async function listUtxos(account: number): Promise<UtxoEntry[]> {
   return rpcCall<UtxoEntry[]>('account_utxos', { account });
 }

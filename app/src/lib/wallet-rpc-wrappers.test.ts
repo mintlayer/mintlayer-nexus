@@ -64,6 +64,31 @@ describe('address wrappers', () => {
 
 // ── Staking ───────────────────────────────────────────────────────────────────
 
+describe('account-scoped wallet RPCs', () => {
+  it('never infers account zero from a missing argument, even for untyped callers', async () => {
+    const api = await import('@/lib/wallet-rpc');
+    const calls = [
+      'getBalance', 'newAddress', 'showAddresses', 'getStakingStatus', 'startStaking', 'stopStaking',
+      'listPools', 'listDecommissionablePools', 'listCreatedBlocksPage', 'listDelegations', 'listOwnOrders',
+      'listAllActiveOrders', 'listTransactions', 'listPendingTransactions', 'listUtxos',
+    ] as const;
+    for (const method of calls) {
+      await expect(Reflect.apply(api[method] as Function, undefined, [])).rejects.toThrow(/account/i);
+    }
+    await expect(Reflect.apply(api.sendToAddress, undefined, ['addr', '1'])).rejects.toThrow(/account/i);
+    await expect(Reflect.apply(api.sweepSpendable, undefined, ['dest', ['src']])).rejects.toThrow(/account/i);
+    await expect(Reflect.apply(api.getTransactionSignedRaw, undefined, ['tx'])).rejects.toThrow(/account/i);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([-1, 1.5, 2 ** 31, NaN])('rejects invalid account %s at the transport boundary', async account => {
+    const { startStaking, rpcCall } = await import('@/lib/wallet-rpc');
+    await expect(startStaking(account)).rejects.toThrow(/account/i);
+    await expect(rpcCall('token_lock_supply', { account_index: account })).rejects.toThrow(/account/i);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
 describe('staking wrappers', () => {
   it('getStakingStatus calls "staking_status"', async () => {
     const { getStakingStatus } = await import('@/lib/wallet-rpc');
