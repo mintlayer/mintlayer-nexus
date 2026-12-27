@@ -54,7 +54,7 @@ function makeReq(body: unknown, ip = '1.2.3.4'): Request {
   });
 }
 
-it.each(['address_show', 'address_new', 'account_balance', 'order_list_own', 'account_utxos', 'transaction_list_pending', 'staking_start', 'staking_stop', 'wallet_lock_private_keys'])('rejects stale %s requests before dispatch', async method => {
+it.each(['address_show', 'address_new', 'account_balance', 'order_list_own', 'account_utxos', 'transaction_list_pending', 'staking_start', 'staking_stop'])('rejects stale %s requests before dispatch', async method => {
   const request = makeReq({ method });
   request.headers.set('X-Nexus-Wallet', 'previous');
   const res = await POST(makeApiContext({ request }));
@@ -207,6 +207,7 @@ describe('allowlist enforcement - blocked methods', () => {
     'wallet_open',             // server-side only - must not be callable via proxy
     'wallet_create',           // server-side only - must not be callable via proxy
     'wallet_show_seed_phrase', // sensitive - server-side only
+    'wallet_lock_private_keys', // wallet-wide staking guard lives on the management page
     'wallet_unlock_private_keys', // sensitive - server-side only
     'address_send',            // money movement - TOTP step-up via /api/send only
     'token_send',              // money movement - TOTP step-up via /api/send only

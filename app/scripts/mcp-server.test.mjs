@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { METHOD_TIERS } from './mcp-permissions.mjs';
 
 // Capture the real server at registration to exercise SDK defaults and validation without stdio.
 const registration = vi.spyOn(McpServer.prototype, 'registerTool');
@@ -32,8 +33,12 @@ function prefsDb(name, prefs) {
   return path;
 }
 
-const okFetch = (result) =>
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ result }) })));
+const directory = { wallet_id: 'synthetic', account_names: [null, 'Ops', null] };
+const okFetch = (result, info = directory) =>
+  vi.stubGlobal('fetch', vi.fn(async (_, opts) => ({
+    ok: true,
+    json: async () => ({ result: JSON.parse(opts.body).method === 'wallet_info' ? info : result }),
+  })));
 
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'mcp-test-'));
@@ -78,11 +83,13 @@ describe('shared ML spending cap', () => {
     const over = '999999.00000000002';
     expect((await toolHandlers.send_coins({ account: 0, address: 'test', amount: over })).isError).toBe(true);
     for (const amount of [{ decimal: over }, { atoms: '99999900000000002' }, {}, { atoms: '1', decimal: over }]) {
-      expect((await toolHandlers.wallet_rpc({ method: 'address_send', params: { amount } })).isError).toBe(true);
+      expect((await toolHandlers.wallet_rpc({ method: 'address_send', params: { account: 1, amount } })).isError).toBe(true);
     }
+    expect((await toolHandlers.wallet_rpc({ method: 'token_lock_supply', params: { account_index: 1 } })).isError).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
-    await toolHandlers.wallet_rpc({ method: 'address_send', params: { amount: { decimal: '999999.00000000001' } } });
-    expect(fetch).toHaveBeenCalledTimes(1);
+    const params = { account: 1, amount: { decimal: '999999.00000000001' } };
+    expect((await toolHandlers.wallet_rpc({ method: 'address_send', params })).isError).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -176,7 +183,8 @@ describe('registered MCP account boundaries', () => {
     okFetch({});
   });
 
-  it.each([[{}, 0], [{ account: 1 }, 1]])('keeps %j on one account across composite reads and writes', async (args, account) => {
+  it.each([0, 1, 2])('keeps explicit account %i across composite reads and rechecks before each write', async account => {
+    const args = { account };
     await call('list_transactions', args);
     await call('get_staking_overview', args);
     await call('list_orders', args);
@@ -193,30 +201,92 @@ describe('registered MCP account boundaries', () => {
       ['staking_list_created_block_ids_paginated', { account, limit: 50 }],
       ['order_list_own', { account }],
       ['order_list_all_active', { account, ask_currency: null, give_currency: null }],
-      ['address_new', { account }],
-      ['staking_start', { account }],
-      ['address_send', { account, address: 'recipient', amount: { decimal: '1' }, selected_utxos: [], options: {} }],
+      ['wallet_info', {}], ['address_new', { account }],
+      ['wallet_info', {}], ['staking_start', { account }],
+      ['wallet_info', {}], ['address_send', { account, address: 'recipient', amount: { decimal: '1' }, selected_utxos: [], options: {} }],
     ]);
   });
 
-  it('rejects invalid named account inputs and ungranted lifecycle methods before RPC', async () => {
-    for (const account of [-1, 0.5, '1', 'all']) expect((await call('new_address', { account })).isError).toBe(true);
-    for (const method of ['account_create', 'account_rename']) {
-      expect((await call('wallet_rpc', { method, params: { account: 1 } })).isError).toBe(true);
+  it.each([
+    ['get_balance', {}], ['list_addresses', {}], ['list_transactions', {}], ['list_utxos', {}],
+    ['get_staking_overview', {}], ['list_orders', {}], ['new_address', {}],
+    ['set_staking', { enabled: false }], ['send_coins', { address: 'recipient', amount: '1' }],
+  ])('rejects an omitted account for %s before RPC', async (name, args) => {
+    expect((await call(name, args)).isError).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('requires an explicit U31 for named and raw scoped calls', async () => {
+    for (const account of [-1, 0.5, '1', 'all', null, 2 ** 31]) {
+      expect((await call('new_address', { account })).isError).toBe(true);
+      expect((await call('wallet_rpc', { method: 'account_balance', params: { account } })).isError).toBe(true);
+      expect((await call('wallet_rpc', { method: 'staking_stop', params: { account } })).isError).toBe(true);
+      expect((await call('wallet_rpc', { method: 'token_lock_supply', params: { account_index: account } })).isError).toBe(true);
+    }
+    for (const method of ['account_balance', ...Object.keys(METHOD_TIERS).filter(m => METHOD_TIERS[m] !== 'read')]) {
+      expect((await call('wallet_rpc', { method })).isError, method).toBe(true);
+    }
+    for (const method of ['address_send', 'token_lock_supply']) {
+      const wrong = method === 'address_send' ? { account_index: 1 } : { account: 1 };
+      for (const params of [wrong, { account: 1, account_index: 2 }]) {
+        expect((await call('wallet_rpc', { method, params })).isError).toBe(true);
+      }
     }
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('keeps status staking fixed at 0 and raw RPC parameters untouched', async () => {
-    await call('get_status', {});
-    await call('wallet_rpc', { method: 'account_balance' });
-    await call('wallet_rpc', { method: 'account_balance', params: { account: 1 } });
-    await call('wallet_rpc', { method: 'token_lock_supply', params: { account_index: 1 } });
+  it('checks grants before any directory probe and denies wallet-wide lock even with all grants', async () => {
+    for (const method of ['account_create', 'account_rename', 'wallet_lock_private_keys']) {
+      expect((await call('wallet_rpc', { method, params: { account: 1 } })).isError).toBe(true);
+    }
+    prefsDb('disabled', { 'mcp.enabled': false, 'mcp.allow_actions': true, 'mcp.allow_spend': true });
+    expect((await call('set_staking', { account: 1, enabled: true })).isError).toBe(true);
+    prefsDb('spend-only', { 'mcp.enabled': true, 'mcp.allow_spend': true });
+    expect((await call('new_address', { account: 1 })).isError).toBe(true);
+    expect((await call('wallet_rpc', { method: 'staking_stop', params: { account: 1 } })).isError).toBe(true);
+    prefsDb('actions-only', { 'mcp.enabled': true, 'mcp.allow_actions': true });
+    expect((await call('send_coins', { account: 1, address: 'recipient', amount: '1' })).isError).toBe(true);
+    expect((await call('wallet_rpc', { method: 'address_send', params: { account: 1 } })).isError).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps status wallet-wide and passes explicit raw account fields through unchanged', async () => {
+    const status = await call('get_status', {});
+    expect(JSON.parse(status.content[0].text)).toEqual({ node_height: {}, chainstate: {}, wallet: directory, wallet_best_block: {} });
+    await call('wallet_rpc', { method: 'wallet_info' });
+    await call('wallet_rpc', { method: 'account_balance', params: { account: 2 ** 31 - 1 } });
+    await call('wallet_rpc', { method: 'transaction_abandon', params: { account: 1, transaction_id: 'id' } });
+    await call('wallet_rpc', { method: 'token_lock_supply', params: { account_index: 2 } });
     expect(calls()).toEqual([
       ['node_best_block_height', {}], ['node_chainstate_info', {}], ['wallet_info', {}], ['wallet_best_block', {}],
-      ['staking_status', { account: 0 }], ['account_balance', {}], ['account_balance', { account: 1 }],
-      ['token_lock_supply', { account_index: 1 }],
+      ['wallet_info', {}], ['account_balance', { account: 2 ** 31 - 1 }],
+      ['wallet_info', {}], ['transaction_abandon', { account: 1, transaction_id: 'id' }],
+      ['wallet_info', {}], ['token_lock_supply', { account_index: 2 }],
     ]);
+  });
+
+  it('refuses missing, malformed or incomplete directories and absent accounts before writing', async () => {
+    for (const info of [null, {}, { wallet_id: 'w' }, { account_names: [null, null] },
+      { ...directory, wallet_id: '' }, { ...directory, account_names: [] }, { ...directory, account_names: 'bad' },
+      { ...directory, account_names: [null, null, 42] }, { ...directory, account_names: Array(2) },
+      { ...directory, account_names: [null] }]) {
+      okFetch({}, info);
+      for (const [name, args] of [
+        ['new_address', { account: 1 }], ['set_staking', { account: 1, enabled: false }],
+        ['send_coins', { account: 1, address: 'recipient', amount: '1' }],
+        ['wallet_rpc', { method: 'token_lock_supply', params: { account_index: 1 } }],
+        ['wallet_rpc', { method: 'address_send', params: { account: 1 } }],
+      ]) {
+        expect((await call(name, args)).isError, name).toBe(true);
+      }
+      expect(calls()).toEqual(Array(5).fill(['wallet_info', {}]));
+    }
+  });
+
+  it('never writes when the active wallet probe fails', async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('offline'));
+    expect((await call('new_address', { account: 0 })).isError).toBe(true);
+    expect(calls()).toEqual([['wallet_info', {}]]);
   });
 });
 
@@ -237,7 +307,7 @@ describe('tool handlers - end to end under full permissions', () => {
       ['set_staking', { account: 0, enabled: true }],
       ['set_staking', { account: 0, enabled: false }],
       ['send_coins', { account: 0, address: 'mtc1qexample', amount: '1.5' }],
-      ['wallet_rpc', { method: 'account_balance', params: {} }],
+      ['wallet_rpc', { method: 'account_balance', params: { account: 0 } }],
     ];
     for (const [name, args] of calls) {
       const r = await toolHandlers[name](args);

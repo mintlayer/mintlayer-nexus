@@ -81,12 +81,16 @@ function buildTimelock(type, value) {
 async function handleApi(path, request, context) {
   let body = {};
   try { body = await request.json(); } catch { /* no body */ }
+  if (/\/(sign|tx-get|utxos|compose|compose-locked|sign-tx)$/.test(path) &&
+      (!Number.isSafeInteger(body?.account) || body.account < 0 || body.account >= 2 ** 31)) {
+    return Response.json({ ok: false, error: 'Choose an account.' }, { status: 400 });
+  }
 
   try {
     // ── Sign message ──────────────────────────────────────────────────────────
     if (path.endsWith('/sign')) {
       const sig = await context.walletRpc('challenge_sign_plain', {
-        account:   body.account ?? 0,
+        account:   body.account,
         challenge: body.message,
         address:   body.address,
       });
@@ -114,7 +118,7 @@ async function handleApi(path, request, context) {
     // ── Get transaction by ID ─────────────────────────────────────────────────
     if (path.endsWith('/tx-get')) {
       const result = await context.walletRpc('transaction_get', {
-        account:        body.account ?? 0,
+        account:        body.account,
         transaction_id: body.transaction_id,
       });
       return Response.json({ ok: true, transaction: result });
@@ -122,7 +126,7 @@ async function handleApi(path, request, context) {
 
     // ── Get spendable UTXOs ───────────────────────────────────────────────────
     if (path.endsWith('/utxos')) {
-      const utxos = await context.walletRpc('account_utxos', { account: body.account ?? 0 });
+      const utxos = await context.walletRpc('account_utxos', { account: body.account });
       const coin = utxos
         .filter(u => u.output.type === 'Transfer' && u.output.content.value.type === 'Coin')
         .map(u => ({
@@ -180,7 +184,7 @@ async function handleApi(path, request, context) {
 
     // ── Compose multisend (Transfer outputs) ──────────────────────────────────
     if (path.endsWith('/compose')) {
-      const { account = 0, recipients } = body;
+      const { account, recipients } = body;
       const totalAtoms = recipients.reduce((s, r) => s + BigInt(r.atoms), 0n);
       const recipientOutputs = recipients.map(r => ({
         Transfer: [{ Coin: { atoms: r.atoms } }, r.address],
@@ -191,7 +195,7 @@ async function handleApi(path, request, context) {
 
     // ── Compose locked multisend (LockThenTransfer outputs) ───────────────────
     if (path.endsWith('/compose-locked')) {
-      const { account = 0, recipients, lock_type, lock_value } = body;
+      const { account, recipients, lock_type, lock_value } = body;
       const timelock = buildTimelock(lock_type, lock_value);
       const totalAtoms = recipients.reduce((s, r) => s + BigInt(r.atoms), 0n);
       const recipientOutputs = recipients.map(r => ({
@@ -204,7 +208,7 @@ async function handleApi(path, request, context) {
     // ── Sign composed transaction ─────────────────────────────────────────────
     if (path.endsWith('/sign-tx')) {
       const result = await context.walletRpc('account_sign_raw_transaction', {
-        account: body.account ?? 0,
+        account: body.account,
         raw_tx:  body.hex,
         options: { in_top_x_mb: null },
       });

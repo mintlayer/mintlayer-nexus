@@ -79,8 +79,37 @@ function enforceSpendLimit(method, params) {
   if (atoms > limit) throw new Error(`Amount exceeds the per-transaction cap of ${cap} ML.`);
 }
 
+const account = z.number().int().min(0).max(2 ** 31 - 1).describe('Explicit wallet account index (U31)');
+const unscopedReads = new Set([
+  'node_best_block_height', 'node_chainstate_info', 'node_get_tokens_info', 'wallet_info', 'wallet_best_block',
+]);
+const walletDirectory = z.object({
+  wallet_id: z.string().trim().min(1),
+  account_names: z.array(z.string().nullable()).min(1),
+});
+
+function explicitAccount(method, params) {
+  const key = method === 'token_lock_supply' ? 'account_index' : 'account';
+  const alias = key === 'account' ? 'account_index' : 'account';
+  if (!Object.hasOwn(params, key) || Object.hasOwn(params, alias) || !account.safeParse(params[key]).success) {
+    throw new Error(`Provide an explicit U31 account index in "${key}" only.`);
+  }
+  return params[key];
+}
+
 export async function rpcCall(method, params = {}) {
   enforceSpendLimit(method, params);
+  // Named tools and wallet_rpc share this boundary. Never cache the active directory:
+  // wallet_info positions are account indices, including unnamed (null) entries.
+  if (Object.hasOwn(METHOD_TIERS, method) && !unscopedReads.has(method)) {
+    const index = explicitAccount(method, params);
+    if (METHOD_TIERS[method] !== 'read') {
+      const info = walletDirectory.safeParse(await rpcCall('wallet_info'));
+      if (!info.success || index >= info.data.account_names.length) {
+        throw new Error('Account unavailable in the active wallet. Check wallet_info before writing.');
+      }
+    }
+  }
   const auth = Buffer.from(`${WALLET_RPC_USERNAME}:${WALLET_RPC_PASSWORD}`).toString('base64');
   const res = await fetch(WALLET_RPC_URL, {
     method: 'POST',
@@ -102,7 +131,8 @@ function deny(text) {
 /** Check every RPC method the tool will use, then run it. */
 export async function guarded(methods, fn) {
   const perms = readPerms();
-  for (const method of methods) {
+  const needsDirectory = methods.some(method => METHOD_TIERS[method] !== 'read');
+  for (const method of needsDirectory ? [...methods, 'wallet_info'] : methods) {
     const err = checkMethodAccess(method, perms);
     if (err) return deny(err);
   }
@@ -123,8 +153,6 @@ export async function tolerant(method, params) {
   }
 }
 
-const account = z.number().int().min(0).default(0).describe('Account index (default 0)');
-
 const server = new McpServer({ name: 'mintlayer-wallet', version: '1.0.0' });
 
 // Capture each tool's handler so it's unit-testable without a live stdio transport.
@@ -140,20 +168,19 @@ registerTool(
   'get_status',
   {
     description:
-      'Overview of node and wallet: node height, chainstate/sync info, wallet info, wallet sync height, staking status.',
+      'Node height, chainstate/sync info, wallet info and wallet sync height. For per-account staking, use get_staking_overview.',
   },
   () =>
     guarded(
-      ['node_best_block_height', 'node_chainstate_info', 'wallet_info', 'wallet_best_block', 'staking_status'],
+      ['node_best_block_height', 'node_chainstate_info', 'wallet_info', 'wallet_best_block'],
       async () => {
-        const [nodeHeight, chainstate, wallet, walletBlock, staking] = await Promise.all([
+        const [nodeHeight, chainstate, wallet, walletBlock] = await Promise.all([
           tolerant('node_best_block_height', {}),
           tolerant('node_chainstate_info', {}),
           tolerant('wallet_info', {}),
           tolerant('wallet_best_block', {}),
-          tolerant('staking_status', { account: 0 }),
         ]);
-        return { node_height: nodeHeight, chainstate, wallet, wallet_best_block: walletBlock, staking_status: staking };
+        return { node_height: nodeHeight, chainstate, wallet, wallet_best_block: walletBlock };
       },
     ),
 );
@@ -291,6 +318,7 @@ registerTool(
   {
     description:
       'Call any permitted wallet JSON-RPC method directly (see wallet-rpc-daemon docs/RPC.md for params). ' +
+      'Account-scoped methods require a U31 index in params.account (params.account_index for token_lock_supply). ' +
       `Available methods and their permission tier: ${Object.entries(METHOD_TIERS)
         .map(([m, t]) => `${m} (${t})`)
         .join(', ')}.`,

@@ -328,13 +328,27 @@ describe('makePluginContext', () => {
     await ctx.walletRpc('account_balance');
     await ctx.walletRpc('account_balance', { account: 1 });
     await ctx.walletRpc('address_new', { account: 0 });
-    for (const method of ['address_send', 'account_create', 'account_rename']) {
+    for (const method of ['address_send', 'account_create', 'account_rename', 'wallet_lock_private_keys']) {
       expect(ctx.supportsWalletRpc(method)).toBe(false);
       await expect(ctx.walletRpc(method, { account: 1 })).rejects.toThrow(/not permitted/);
     }
     expect(vi.mocked(rpcCall).mock.calls).toEqual([
       ['account_balance', {}], ['account_balance', { account: 1 }], ['address_new', { account: 0 }],
     ]);
+  });
+
+  it('requires an explicit visible plugin account for wallet mutations', async () => {
+    mockGetPref.mockImplementation(key => key === 'wallet.selection' ? { file: 'mintlayer.wallet', id: 'A' } : null);
+    vi.mocked(walletInfo).mockResolvedValue({ wallet_id: 'A', account_names: [null, null] });
+    const ctx = makePluginContext('tools', new Request('http://localhost/plugins/tools', {
+      headers: { 'X-Nexus-Wallet': 'A', 'X-Nexus-Network': (process.env.NETWORK || 'mainnet').toLowerCase() },
+    }));
+    for (const method of ['address_new', 'staking_start', 'staking_stop']) {
+      for (const account of [undefined, '1', -1, 2]) await expect(ctx.walletRpc(method, { account })).rejects.toThrow(/account/i);
+    }
+    expect(rpcCall).not.toHaveBeenCalled();
+    await ctx.walletRpc('address_new', { account: 1 });
+    expect(rpcCall).toHaveBeenCalledExactlyOnceWith('address_new', { account: 1 });
   });
 
   it('bundled Tools exposes only supported actions and never allocates change for disabled composition', async () => {
@@ -351,8 +365,9 @@ describe('makePluginContext', () => {
     expect(page.html).not.toContain('doCompose');
     expect((await run('api/compose')).status).toBe(403);
     expect(rpcCall).not.toHaveBeenCalled();
+    expect((await run('api/utxos')).status).toBe(400);
     vi.mocked(rpcCall).mockResolvedValueOnce([]);
-    expect(await (await run('api/utxos')).json()).toEqual({ ok: true, utxos: [] });
+    expect(await (await run('api/utxos', { account: 0 })).json()).toEqual({ ok: true, utxos: [] });
     vi.mocked(rpcCall).mockResolvedValueOnce([]);
     expect(await (await run('api/utxos', { account: 1 })).json()).toEqual({ ok: true, utxos: [] });
     expect(vi.mocked(rpcCall).mock.calls).toEqual([['account_utxos', { account: 0 }], ['account_utxos', { account: 1 }]]);

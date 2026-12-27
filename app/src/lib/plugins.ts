@@ -22,7 +22,8 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { getPref, setPref, deletePref } from './prefs-db';
 import { rpcCall, walletInfo } from './wallet-rpc';
-import { selectedWallet, verifySelectedWallet, withWalletLifecycle } from './wallet-selection';
+import { selectedWallet, verifySelectedWallet, walletNetwork, withWalletLifecycle } from './wallet-selection';
+import { accountContext, accountTarget } from './accounts';
 import { ALLOWED_RPC_METHODS, BOUND_WALLET_METHODS } from './rpc-allowlist';
 import { indexerBaseUrl } from './indexer';
 import { extractTgzArchive } from './tar-extract';
@@ -295,7 +296,13 @@ export function makePluginContext(pluginId: string, request: Request): PluginCon
         return withWalletLifecycle(async () => {
           const expected = request.headers.get('X-Nexus-Wallet');
           if (!expected || expected !== selectedWallet().id) throw new Error('Refresh and verify your wallet.');
-          await verifySelectedWallet(expected, walletInfo);
+          const verified = await verifySelectedWallet(expected, walletInfo);
+          if (method === 'address_new' || method === 'staking_start' || method === 'staking_stop') {
+            const context = accountContext(verified, walletNetwork(), new URLSearchParams());
+            const target = accountTarget(context, { walletId: expected, network: request.headers.get('X-Nexus-Network'),
+              account: typeof params.account === 'number' ? String(params.account) : null });
+            if (target === null) throw new Error('Verify the wallet account and network.');
+          }
           return rpcCall(method, params);
         });
       }

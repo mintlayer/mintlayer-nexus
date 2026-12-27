@@ -39,7 +39,7 @@ describe('checkMethodAccess', () => {
   });
 
   it('never exposes sensitive methods in the tier map', () => {
-    for (const m of ['wallet_show_seed_phrase', 'wallet_unlock_private_keys', 'wallet_open', 'wallet_create', 'wallet_recover']) {
+    for (const m of ['wallet_show_seed_phrase', 'wallet_unlock_private_keys', 'wallet_lock_private_keys', 'wallet_open', 'wallet_create', 'wallet_recover']) {
       expect(METHOD_TIERS[m]).toBeUndefined();
     }
   });
