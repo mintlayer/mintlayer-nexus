@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createAccountSnapshots, mapAccounts } from './account-snapshots';
 import type { AccountContext, WalletAccount } from './accounts';
 import { trimTrailingZeros } from './decimal';
@@ -39,12 +40,12 @@ function validPools(pools: PoolInfo[]) {
 }
 
 /** Separate the right to produce blocks from the right to return the stake. */
-export async function readStaking(context: AccountContext) {
+export async function readStaking(context: AccountContext, { deferStatus = false } = {}) {
   const epoch = walletEpoch();
   const { results } = await mapAccounts(context, 4, async ({ index: account }) => {
     const key = { context, epoch, account };
     const [status, operated, owned, delegations] = await Promise.all([
-      getStakingStatus(account).catch(() => null),
+      deferStatus ? null : getStakingStatus(account).catch(() => null),
       cache.read({ ...key, section: 'operated' }, () => listPools(account).then(validPools)).catch(() => null),
       cache.read({ ...key, section: 'owned' }, () => listDecommissionablePools(account).then(validPools)).catch(() => null),
       cache.read({ ...key, section: 'delegations' }, async () => {
@@ -82,6 +83,9 @@ export async function readStaking(context: AccountContext) {
   const managed = missingPools ? null : operated.reduce((s, p) => s + BigInt(p.pool.balance.atoms), 0n).toString();
   const staker = missingOwners ? null : [...pools.values()].reduce((s, p) => s + (p.owner ? BigInt(p.pool.pledge.atoms) : 0n), 0n).toString();
   const delegated = missingDelegations ? null : [...delegations.values()].reduce((s, d) => s + BigInt(d.delegation.balance.atoms), 0n).toString();
+  const poolRows = [...pools.values()].sort((a, b) => a.pool.pool_id.localeCompare(b.pool.pool_id));
+  const positions = [...delegations.values()].sort((a, b) => a.delegation.delegation_id.localeCompare(b.delegation.delegation_id));
+  const revision = createHash('sha256').update(JSON.stringify([context, poolRows, positions, missingPools, missingOwners, missingDelegations])).digest('hex');
   return { rows, managed, staker, delegated, missingPools, missingOwners, missingDelegations,
-    pools: [...pools.values()], delegations: [...delegations.values()] };
+    pools: poolRows, delegations: positions, revision };
 }

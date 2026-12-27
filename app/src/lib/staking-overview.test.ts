@@ -48,6 +48,14 @@ describe('staking overviews', () => {
     expect(listPools).toHaveBeenCalledTimes(4);
     expect(getStakingStatus).toHaveBeenCalledTimes(6);
   });
+  it('can defer status without inferring disabled or putting extra RPCs on a warm page', async () => {
+    const result = await readStaking(ctx, { deferStatus: true });
+    expect(result.rows.every(row => row.status === null)).toBe(true);
+    expect(getStakingStatus).not.toHaveBeenCalled();
+    vi.clearAllMocks();
+    await readStaking(ctx, { deferStatus: true });
+    for (const read of [listPools, listDelegations, listDecommissionablePools, getStakingStatus]) expect(read).not.toHaveBeenCalled();
+  });
   it('uses the mainnet threshold exactly, distinguishes excess from capacity, and omits unsupported networks', () => {
     expect(saturation('59999080000000000', 'mainnet')).toMatchObject({ percent: '100', excess: false, difference: '0' });
     expect(saturation('59999080000000001', 'mainnet')).toMatchObject({ excess: true, difference: '1' });

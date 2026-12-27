@@ -92,6 +92,16 @@ it('discovers staking changes on first open and distinguishes duplicate account 
   expect(screen.getByText('Stop staking for Ops (Account 1)?')).toBeVisible();
 });
 
+it('verifies deferred status before showing an individual action', async () => {
+  const status = deferredStatus();
+  const calls = trackCalls(() => status.promise);
+  render(<StakingControl context={{ ...context, scope: 1 }} rows={[row(1, null)]} />);
+  await waitFor(() => expect(calls).toEqual([['staking_status', 1]]));
+  expect(screen.queryByRole('button', { name: 'Start staking' })).toBeNull();
+  status.resolve(ok('Staking'));
+  expect(await screen.findByRole('button', { name: 'Stop staking' })).toBeEnabled();
+});
+
 it('cancels a direct Stop in place without making a request', async () => {
   const calls = trackCalls(() => ok(null));
   render(<StakingControl context={{ ...context, scope: 2 }} rows={[row(2, 'Staking')]} />);

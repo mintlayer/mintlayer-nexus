@@ -79,13 +79,14 @@ function Controls({ all, rows }: { all: boolean; rows: Row[] }) {
 
   useEffect(() => {
     if (all && manager !== 'open') return;
+    if (!all && rows.some(row => row.status === null)) refresh();
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
     return () => {
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [all, manager, refresh]);
+  }, [all, manager, refresh, rows]);
 
   const visible = controls.filter(row => !all || row.eligible !== false || row.status !== 'NotStaking' || row.error);
   const actions = visible.map(row => <AccountControl key={`${row.account.index}:${row.status}`} row={row} all={all}
@@ -115,7 +116,7 @@ function AccountControl({ row, all, onAction }: { row: Control; all: boolean; on
         <span role="status">{pending ? 'Checking status…' : status === null ? 'Status unavailable' : active ? 'Staking' : 'Not staking'}</span>
       </div>
       {status === null ? (
-        <button type="button" className={neutral} {...disabled} onClick={() => onAction()}>Retry status</button>
+        <button type="button" className={neutral} {...disabled} onClick={() => onAction()}>{pending ? 'Checking' : 'Retry status'}</button>
       ) : active && confirming ? (
         <div className="flex flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
           <span>Stop staking for {label}?</span>

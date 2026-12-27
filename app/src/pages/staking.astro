@@ -11,7 +11,7 @@ import { readStakingHistory } from '@/lib/staking-history';
 
 const context = Astro.locals.accounts;
 if (!context) return new Response('Account list unavailable.', { status: 409 });
-const overview = await readStaking(context);
+const overview = await readStaking(context, { deferStatus: true });
 const { rows, pools, delegations, missingPools, missingOwners, missingDelegations } = overview;
 const ml = (atoms: string | null) => atoms === null ? 'Unavailable' : `${formatML(atoms)} ML`;
 const stats = [
@@ -35,6 +35,9 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
   {(missingPools || missingOwners || missingDelegations) && <p role="alert" class="mb-4 text-sm text-amber-300">
     Some staking data is unavailable. Incomplete totals are hidden. <a href={scoped('/staking')} class="underline">Refresh staking</a>
   </p>}
+  <p id="staking-update" data-revision={overview.revision} hidden role="status" class="mb-3 text-sm text-gray-300">
+    <span></span> <a class="underline text-mint-400" href={scoped('/staking')}>Refresh staking</a>
+  </p>
   <dl class="grid grid-cols-2 lg:grid-cols-4 gap-5 border-y border-gray-800 py-5 tabular-nums">
     {stats.map(([label, value]) => <div class="min-w-0">
       <dt class="text-sm text-gray-400">{label}</dt><dd class="mt-1 text-lg font-semibold break-words">{value}</dd>
@@ -85,6 +88,24 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
 </Layout>
 <script>
   import type { HistoryPage } from '@/lib/staking-history';
+  import { watchStaking } from '@/lib/staking-refresh';
+  import { walletHeaders } from '@/lib/wallet-client';
+  const banner = document.getElementById('staking-update')!;
+  const watcher = watchStaking(banner.dataset.revision!, () => !document.hidden && !document.querySelector('dialog[open], [role="dialog"]:not(.hidden)'), async () => {
+    const query = new URLSearchParams({ account: document.body.dataset.account! });
+    const response = await fetch(`/api/staking-snapshot?${query}`, { headers: walletHeaders(), cache: 'no-store', signal: AbortSignal.timeout(12_000) });
+    if (!response.ok) throw new Error('Unavailable');
+    return (await response.json()).revision;
+  }, state => {
+    banner.hidden = state === 'current';
+    banner.querySelector('span')!.textContent = state === 'changed' ? 'New staking data is available.' : 'Could not refresh staking data.';
+  });
+  document.addEventListener('visibilitychange', watcher.check);
+  window.addEventListener('pagehide', event => {
+    if (event.persisted) return;
+    watcher.stop();
+    document.removeEventListener('visibilitychange', watcher.check);
+  });
   import type { AccountContext } from '@/lib/accounts';
   window.addEventListener('nexus:staking-history', event => {
     const { context, page } = (event as CustomEvent<{ context: AccountContext; page: HistoryPage }>).detail;

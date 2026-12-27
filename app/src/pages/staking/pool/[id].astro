@@ -15,7 +15,7 @@ import { formatML, readStaking, saturation } from '@/lib/staking-overview';
 const id = Astro.params.id;
 const context = Astro.locals.accounts;
 if (!context || !id || !/^[a-zA-Z0-9]{10,120}$/.test(id)) return new Response('Invalid pool or wallet.', { status: 400 });
-const summary = await readStaking(context);
+const summary = await readStaking(context, { deferStatus: true });
 const row = summary.pools.find(item => item.pool.pool_id === id);
 if (!row) return new Response('Pool unavailable in this account. Return to Staking and refresh.', { status: summary.missingOwners || summary.missingPools ? 503 : 404 });
 const { pool, operator, owner } = row;
