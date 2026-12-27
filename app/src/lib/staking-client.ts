@@ -3,13 +3,13 @@ import { stakeTrade, type StakeAction } from './stake-trade-client';
 import { submitWithToast } from './toastStore';
 import { watchTx } from './txWatcher';
 
-export async function freshAddress(): Promise<string> {
+export async function freshAddress(account: number): Promise<string> {
   const addresses = await rpc<Array<{ address: string; used: boolean; purpose: string }>>(
-    'address_show', { account: 0, include_change_addresses: false },
+    'address_show', { account, include_change_addresses: false },
   );
   const unused = addresses.find(a => a.purpose === 'Receive' && !a.used);
   if (unused) return unused.address;
-  const result = await rpc<{ address: string }>('address_new', { account: 0 });
+  const result = await rpc<{ address: string }>('address_new', { account });
   return result.address;
 }
 

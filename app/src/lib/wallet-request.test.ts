@@ -17,6 +17,7 @@ describe('rendered wallet identity', () => {
     expect(walletReturnPath(new URL('http://localhost/management/transactions?account=2&wallet=A&junk=1'))).toBe('/management/transactions?wallet=A&account=2');
     expect(walletReturnPath(new URL('http://localhost/staking?account=all&after=old'))).toBe('/staking?account=all');
     expect(walletReturnPath(new URL('http://localhost/?account=1'))).toBe('/?account=1');
+    expect(walletReturnPath(new URL('http://localhost/staking/blocks?account=2&wallet=A&day=2026-11-20'))).toBe('/staking/blocks?wallet=A&account=2&day=2026-11-20');
     expect(walletReturnPath(new URL('http://localhost/?account=1'), '/setup')).toBe('/setup');
   });
 

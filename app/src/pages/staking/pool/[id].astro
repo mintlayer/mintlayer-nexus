@@ -1,0 +1,86 @@
+---
+import Layout from '@/layouts/Layout.astro';
+import BlockProduction from '@/components/BlockProduction';
+import { readStakingHistory } from '@/lib/staking-history';
+import ActionDialog from '@/components/ActionDialog.astro';
+import { CopyButton } from '@/components/CopyButton';
+import DelegationPanel from '@/components/DelegationPanel';
+import { DecommissionButton } from '@/components/PoolActions';
+import { accountPath } from '@/lib/accounts';
+import { accountTitle } from '@/components/StakingAccount';
+import { readFormWithinLimit } from '@/lib/api-utils';
+import { poolAlias, savePoolAlias } from '@/lib/pool-alias';
+import { formatML, readStaking, saturation } from '@/lib/staking-overview';
+
+const id = Astro.params.id;
+const context = Astro.locals.accounts;
+if (!context || !id || !/^[a-zA-Z0-9]{10,120}$/.test(id)) return new Response('Invalid pool or wallet.', { status: 400 });
+const summary = await readStaking(context);
+const row = summary.pools.find(item => item.pool.pool_id === id);
+if (!row) return new Response('Pool unavailable in this account. Return to Staking and refresh.', { status: summary.missingOwners || summary.missingPools ? 503 : 404 });
+const { pool, operator, owner } = row;
+const path = accountPath(`/staking/pool/${id}?wallet=${encodeURIComponent(context.walletId)}`, context.scope);
+let history = null;
+try { history = readStakingHistory(context, { days: 30, poolId: id, limit: 1 }); } catch { /* Retry on chart refresh. */ }
+if (Astro.request.method === 'POST') {
+  const form = await readFormWithinLimit(Astro.request, 2048);
+  if (!form || form.get('wallet_id') !== context.walletId || form.get('network') !== context.network || form.get('pool') !== id) {
+    return new Response('Wallet or pool changed. Refresh before renaming.', { status: 409 });
+  }
+  const name = form.get('name');
+  if (typeof name !== 'string') return new Response('Enter a name or clear the field.', { status: 400 });
+  try { savePoolAlias(context, id, name); } catch { return new Response('Could not save the pool name.', { status: 400 }); }
+  return Astro.redirect(path, 303);
+}
+const alias = poolAlias(context, id);
+const total = BigInt(pool.balance.atoms);
+const staker = BigInt(pool.pledge.atoms);
+const share = total ? Number(staker * 10_000n / total) / 100 : 0;
+const cap = saturation(pool.balance.atoms, context.network);
+const explorer = (process.env.ML_EXPLORER_URL ?? (context.network === 'mainnet' ? 'https://explorer.mintlayer.org' : context.network === 'testnet' ? 'https://lovelace.explorer.mintlayer.org' : '')).replace(/\/+$/, '');
+const created = pool.block_timestamp?.timestamp;
+const fields = [
+  ['Operator', operator ? accountTitle(operator) : 'Not in this view'],
+  ['Decommission authority', owner ? accountTitle(owner) : summary.missingOwners ? 'Unavailable' : 'Not in this view'],
+  ['Margin', pool.margin_ratio_per_thousand], ['Cost per block', `${pool.cost_per_block.decimal} ML`],
+  ['Creation height', pool.height?.toLocaleString() ?? 'Unavailable'],
+  ['Created', Number.isSafeInteger(created) ? `${new Date(created * 1000).toISOString().slice(0, 10)} UTC` : 'Unavailable'],
+];
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+---
+<Layout title={alias || 'Pool details'} activeNav="staking">
+  <a href={accountPath('/staking', context.scope)} class="inline-block py-2 text-sm text-mint-400 hover:underline">Back to staking</a>
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-2xl font-semibold break-all">{alias || 'Pool details'}</h1>
+    <ActionDialog title="Name this pool" label="Edit name" description="Saved locally for this wallet. Leave blank to remove the name.">
+      <form method="post" action={path} class="space-y-4">
+        <input type="hidden" name="network" value={context.network} />
+        <input type="hidden" name="wallet_id" value={context.walletId} />
+        <input type="hidden" name="pool" value={id} />
+        <label class="block text-sm">Pool name<input name="name" maxlength="64" value={alias} class="mt-2 block w-full rounded-lg bg-gray-800 min-h-11 px-3" /></label>
+        <button class="rounded-lg min-h-11 bg-mint-700 px-4 font-medium" type="submit">Save name</button>
+      </form>
+    </ActionDialog>
+  </div>
+  <div class="flex items-center gap-2 my-3 text-sm break-all"><span class="font-mono text-gray-300">{id}</span><CopyButton value={id} title="Copy pool ID" client:load /></div>
+  {explorer && <a href={`${explorer}/pool/${id}`} target="_blank" rel="noopener noreferrer" class="text-sm text-mint-400 hover:underline">View in explorer</a>}
+  <section class="my-6 border-y border-gray-800 py-5 space-y-4 text-sm tabular-nums" aria-label="Pool composition">
+    <div class="flex flex-wrap justify-between gap-3"><strong class="text-lg">{formatML(pool.balance.atoms)} ML</strong>{cap && <span class:list={[cap.excess && 'text-amber-300']}>{cap.percent}% saturation</span>}</div>
+    <div class="h-2 rounded-sm overflow-hidden bg-slate-600" aria-hidden="true"><div class="h-full bg-mint-500" style={`width:${share}%`}></div></div>
+    <dl class="grid gap-4 sm:grid-cols-3">
+      <div><dt class="text-gray-400">Staker balance</dt><dd>{formatML(pool.pledge.atoms)} ML</dd></div>
+      <div><dt class="text-gray-400">Delegated</dt><dd>{formatML(String(total-staker))} ML</dd></div>
+      {cap && <div><dt class="text-gray-400">{cap.excess ? 'Above saturation' : 'Until saturation'}</dt><dd>{formatML(cap.difference)} ML</dd></div>}
+    </dl>
+  </section>
+  {operator ? <BlockProduction context={context} poolId={id} initial={history} client:load />
+    : <p class="text-sm text-gray-400">Select the operator account to see block production.</p>}
+  <dl class="mt-6 divide-y divide-gray-800 text-sm">{fields.map(([label, value]) => <div class="flex flex-wrap items-center justify-between gap-2 py-3"><dt class="text-gray-400">{label}</dt><dd class="break-all">{value}</dd></div>)}</dl>
+  {summary.missingDelegations && <p role="alert">Some delegations are unavailable.</p>}
+  <DelegationPanel context={context} poolId={id} initialDelegations={summary.delegations.filter(item => item.delegation.pool_id === id)} client:load />
+  <details class="mt-6 border-t border-gray-800 py-4 text-sm">
+    <summary class="py-2 cursor-pointer">Technical details</summary>
+    {Object.entries({ 'VRF public key': pool.vrf_public_key, 'Staker destination': pool.staker, 'Decommission destination': pool.decommission_key }).map(([label,value]) => <p class="py-2 text-gray-400">{label}<span class="block font-mono text-gray-200 break-all">{value}</span></p>)}
+  </details>
+  {owner && <DecommissionButton poolId={id} account={owner} client:load />}
+</Layout>
