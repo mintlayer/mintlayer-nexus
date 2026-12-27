@@ -5,13 +5,21 @@ import { getPref, setPref, deletePref, withPrefsTransaction } from './prefs-db';
 // identity change: callers must refresh and explicitly retry instead.
 let busy = false;
 let readers = 0;
+let epoch = 0;
+
+/** Display snapshots never survive an exclusive operation or a wallet event. */
+export function walletEpoch() { return epoch; }
+export function invalidateWalletSnapshots() { epoch++; }
 
 export class WalletBusy extends Error {}
 
 export async function withWalletLifecycle<T>(operation: () => Promise<T>): Promise<T> {
   if (busy || readers) throw new WalletBusy('Another wallet operation is in progress. Wait for it to finish.');
   busy = true;
-  try { return await operation(); } finally { busy = false; }
+  try { return await operation(); } finally {
+    invalidateWalletSnapshots();
+    busy = false;
+  }
 }
 
 // Read-only address and token scans can run together, but a switch cannot
@@ -240,9 +248,11 @@ export async function confirmOpenedWallet(id: string | null, info: Probe['wallet
   saveWalletSelection('existing', { file: defaultWalletFilename(), id: wallet_id });
 }
 
-export async function verifySelectedWallet(id: string | null, info: Probe['walletInfo']) {
+export async function verifySelectedWallet<T extends { wallet_id: string }>(id: string | null, info: () => Promise<T>) {
   if (!id) throw new SelectionRequired('Wallet file identity unknown. Close the wallet in Settings and reopen it in Nexus.');
-  if ((await info()).wallet_id !== id) {
+  const verified = await info();
+  if (verified.wallet_id !== id) {
     throw new Error('The active wallet does not match the saved selection. Check the wallet before continuing.');
   }
+  return verified;
 }

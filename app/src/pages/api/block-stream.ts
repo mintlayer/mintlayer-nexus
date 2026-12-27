@@ -11,6 +11,7 @@ import WebSocket from 'ws';
 import { getRequestSessionId } from '@/lib/auth';
 import { getPref } from '@/lib/prefs-db';
 import { getWalletRpcWsUrl } from '@/lib/wallet-rpc';
+import { invalidateWalletSnapshots } from '@/lib/wallet-selection';
 
 export const GET: APIRoute = async ({ request }) => {
   const isAuthorized = () => {
@@ -104,7 +105,8 @@ export const GET: APIRoute = async ({ request }) => {
         // { method: "subscribe_wallet_events", params: { subscription: "...", result: <Event> } }
         const params = msg.params as Record<string, unknown> | undefined;
         const result = params?.result as Record<string, unknown> | undefined;
-        if (!result) return;
+        if (!result || typeof result !== 'object') return;
+        if ('NewBlock' in result || 'TxUpdated' in result || 'TxDropped' in result) invalidateWalletSnapshots();
 
         if ('NewBlock' in result) {
           send({ type: 'NewBlock' });
