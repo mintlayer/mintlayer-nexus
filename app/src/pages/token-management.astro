@@ -1,6 +1,9 @@
 ---
 import Layout from '@/layouts/Layout.astro';
 import TokenSearch from '@/components/TokenSearch';
+import AccountHoldings from '@/components/AccountHoldings';
+import { loadHoldings } from '@/components/loadHoldings';
+import IssuedAssets from '@/components/IssuedAssets';
 import IssuedTokensPanel from '@/components/IssuedTokensPanel';
 import OwnedNFTsPanel from '@/components/OwnedNFTsPanel';
 import IssueTokenButton from '@/components/IssueTokenButton';
@@ -15,6 +18,7 @@ Astro.response.headers.set('Cache-Control', 'no-store');
 const context = Astro.locals.accounts;
 if (!context) return new Response('Account list unavailable. Refresh the wallet.', { status: 409 });
 const { network, scope } = context;
+const holdings = scope === 'all' ? await loadHoldings(context) : null;
 
 const ipfsEnabled = (() => {
   const p = getStringPref('ipfs.provider');
@@ -39,16 +43,18 @@ const ipfsEnabled = (() => {
   </div>
 
   {scope === 'all' ? (
-    <section class="mb-6 rounded-xl border border-gray-800 bg-gray-900 p-4">
-      <h2 class="text-sm font-semibold text-gray-200">Choose an account to view, issue or manage tokens and NFTs.</h2>
-      <div class="mt-3 flex flex-wrap gap-3">
+    <>
+      <AccountHoldings holdings={holdings} />
+      <nav aria-label="Token management accounts" class="mb-6 flex flex-wrap items-center gap-3 text-sm text-gray-300">
+        <span>Choose an account to issue or manage tokens and NFTs:</span>
         {context.accounts.map(account => (
-          <a class="break-all text-sm text-mint-400 hover:underline" href={accountPath('/token-management', account.index)}>
+          <a class="break-all text-mint-400 underline" href={accountPath(Astro.url.pathname + Astro.url.search, account.index)}>
             <bdi>{accountLabel(account)}</bdi>{account.name?.trim() && ` (Account ${account.index})`}
           </a>
         ))}
-      </div>
-    </section>
+      </nav>
+      <IssuedAssets client:load accounts={context.accounts} />
+    </>
   ) : (
     <div class="flex border-b border-gray-800 mb-6">
       <button id="tab-tokens" data-tab="tokens"

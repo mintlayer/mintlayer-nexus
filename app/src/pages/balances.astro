@@ -3,8 +3,9 @@ import Layout from '@/layouts/Layout.astro';
 import ReceiveModal from '@/components/ReceiveModal';
 import { selectedWallet, walletNetwork, withWalletRead, verifySelectedWallet } from '@/lib/wallet-selection';
 import { accountContext, accountLabel, accountPath } from '@/lib/accounts';
-import { readBalances, tokenMetadata } from '@/lib/portfolio';
-import { walletInfo, getTokensInfo, isWalletNotOpenError, type TokenInfo } from '@/lib/wallet-rpc';
+import { readBalances } from '@/lib/portfolio';
+import { readHoldingMetadata } from '@/components/loadHoldings';
+import { walletInfo, isWalletNotOpenError, type TokenInfo } from '@/lib/wallet-rpc';
 import { hexToText } from '@/lib/token-utils';
 import { safeImageUri } from '@/lib/safe-uri';
 import IndexerOfflineBanner from '@/components/IndexerOfflineBanner.astro';
@@ -44,13 +45,7 @@ try {
     ...Object.keys(tokenBalances),
     ...Object.keys(tokenLocked),
   ]));
-  if (tokenIds.length > 0) {
-    for (let start = 0; start < tokenIds.length; start += 50) {
-      const ids = tokenIds.slice(start, start + 50);
-      const results = await getTokensInfo(ids);
-      for (const [id, info] of tokenMetadata(ids, results)) tokenInfos.set(id, info);
-    }
-  }
+  tokenInfos = await readHoldingMetadata(tokenIds);
 } catch (err) {
   if (isWalletNotOpenError(err)) {
     return new Response(null, { status: 302, headers: { Location: '/' } });
