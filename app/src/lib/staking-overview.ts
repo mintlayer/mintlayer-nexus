@@ -8,10 +8,7 @@ import {
   type DelegationInfo, type PoolInfo, type StakingStatus,
 } from './wallet-rpc';
 
-export function formatML(atoms: string) {
-  const digits = BigInt(atoms).toString().padStart(12, '0');
-  return trimTrailingZeros(`${digits.slice(0, -11).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${digits.slice(-11)}`);
-}
+export { formatML } from './decimal';
 
 // Core 1.5.2: mainnet_schedule_table final supply divided by consensus K.
 const MAINNET_CAP = 599_990_800n * 100_000_000_000n / 1000n;

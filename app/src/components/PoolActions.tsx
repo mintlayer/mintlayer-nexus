@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AccountContext, WalletAccount } from '@/lib/accounts';
 import StakingAccount, { accountTitle, sourceAccount } from './StakingAccount';
 import { toastStore } from '@/lib/toastStore';
@@ -14,6 +14,34 @@ export function CreatePoolModal({ context }: { context: AccountContext }) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState('');
   const [notice, setNotice] = useState('');
+  const [source, setSource] = useState(context.scope);
+  const [address, setAddress] = useState('');
+  const [lookingUp, setLookingUp] = useState(false);
+  const [lookupError, setLookupError] = useState('');
+  const lookup = useRef(0);
+
+  function replaceAddress(value: string) {
+    lookup.current++;
+    setLookingUp(false);
+    setLookupError('');
+    setAddress(value);
+  }
+
+  async function pickAddress() {
+    if (source === 'all' || lookingUp) return;
+    const request = ++lookup.current;
+    setLookingUp(true);
+    setLookupError('');
+    try {
+      const value = await freshAddress(source);
+      if (!value?.trim()) throw new Error();
+      if (lookup.current === request) setAddress(value);
+    } catch {
+      if (lookup.current === request) setLookupError('Could not get an address. Check the selected account or enter an address manually.');
+    } finally {
+      if (lookup.current === request) setLookingUp(false);
+    }
+  }
 
   useEffect(() => {
     if (!pending) return;
@@ -71,8 +99,9 @@ export function CreatePoolModal({ context }: { context: AccountContext }) {
       </button>
       {(pending || notice) && <span role="status" className="text-xs text-amber-300">{notice || 'Pool submitted. Awaiting confirmation.'}</span>}
       {open && (
-        <AuthenticatedActionDialog title="Create Pool" onClose={() => setOpen(false)} onSubmit={create}>
-          <StakingAccount context={context} />
+        <AuthenticatedActionDialog title="Create Pool" reviewKey={address} submitBlocked={lookingUp} onSubmit={create}
+          onClose={() => { replaceAddress(''); setSource(context.scope); setOpen(false); }}>
+          <StakingAccount context={context} onSelect={account => { replaceAddress(''); setSource(account); }} />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block text-sm text-gray-300">Pledge amount (ML)
               <input name="amount" type="number" min="40000" step="any" required placeholder="40000" className={inputClass} />
@@ -86,10 +115,19 @@ export function CreatePoolModal({ context }: { context: AccountContext }) {
             <input name="margin" type="number" min="0.1" max="100" step="0.1" placeholder="5" required className={inputClass} />
             <span className="text-xs text-gray-400">Your share of rewards before distribution to delegators.</span>
           </label>
-          <label className="block text-sm text-gray-300">Decommission address
-            <input name="address" placeholder="Use a new wallet address" className={inputClass} />
-            <span className="text-xs text-amber-300">This address controls who can dismiss the pool. Only use an address you control. Leave blank to use a receive address from the selected account.</span>
-          </label>
+          <div className="text-sm text-gray-300">
+            <div className="flex flex-wrap items-center justify-between gap-x-3">
+              <label htmlFor="pool-decommission">Decommission address</label>
+              <button type="button" disabled={source === 'all' || lookingUp} onClick={pickAddress}
+                className="min-h-11 text-mint-400 hover:underline disabled:text-gray-500">
+                {lookingUp ? 'Finding address…' : 'Use first unused address'}
+              </button>
+            </div>
+            <input id="pool-decommission" name="address" value={address} onChange={e => replaceAddress(e.target.value)}
+              placeholder="Use a new wallet address" className={inputClass} />
+            {lookupError && <p role="alert" className="mt-1 text-xs text-red-300">{lookupError}</p>}
+            <p className="mt-1 text-xs text-gray-400">Only use an address you control. Its key can close the pool. The button or a blank field uses the first unused receive address from the selected account, creating one if needed.</p>
+          </div>
         </AuthenticatedActionDialog>
       )}
     </>

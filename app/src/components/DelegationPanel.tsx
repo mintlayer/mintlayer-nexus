@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CopyButton } from './CopyButton';
 import { AuthenticatedActionDialog } from './ui/AuthenticatedActionDialog';
 import StakingAccount, { accountTitle, sourceAccount } from './StakingAccount';
+import StakingAmount from './StakingAmount';
 import { freshAddress, submitStakeTrade } from '@/lib/staking-client';
 import { isValidAmount } from '@/lib/validation';
 import type { AccountContext, WalletAccount } from '@/lib/accounts';
@@ -71,7 +72,7 @@ export default function DelegationPanel({ context, poolId, initialDelegations }:
               <div className="flex items-center gap-2"><span className="font-mono" title={d.delegation_id}>{short(d.delegation_id)}</span><CopyButton value={d.delegation_id} title="Copy delegation ID" /></div>
               <span className="text-gray-400">{context.accounts.length > 1 && `${accountTitle(account)} · `}Pool {short(d.pool_id)}</span>
             </div>
-            <span className="tabular-nums break-all">{d.balance.decimal} ML</span>
+            <StakingAmount atoms={d.balance.atoms} />
             <div className="flex flex-wrap">
               {(['delegation_stake', 'delegation_withdraw', 'staking_sweep_delegation'] as const).map(action => (
                 <button key={action} type="button" aria-haspopup="dialog" onClick={() => setIntent({ action, account, delegation: d })} className={button}>{labels[action]}</button>

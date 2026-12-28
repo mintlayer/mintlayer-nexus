@@ -39,6 +39,38 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
+it('previews only the selected account’s first unused receive address and clears approval', async () => {
+  render(<CreatePoolModal context={{ ...context, scope: 'all' }} />);
+  const dialog = open('Create Pool');
+  const pick = dialog.getByRole('button', { name: 'Use first unused address' });
+  expect(pick).toBeDisabled();
+  const source = dialog.getByRole('combobox');
+  fireEvent.change(source, { target: { value: '2' } });
+  vi.mocked(rpc).mockResolvedValueOnce([
+    { purpose: 'Receive', used: true, address: 'old' }, { purpose: 'Change', used: false, address: 'change' },
+    { purpose: 'Receive', address: 'unknown' }, { purpose: 'Receive', used: false, address: 'first' },
+    { purpose: 'Receive', used: false, address: 'next' },
+  ]);
+  fillCode();
+  fireEvent.click(pick);
+  expect(await dialog.findByDisplayValue('first')).toBeTruthy();
+  expect(rpc).toHaveBeenCalledExactlyOnceWith('address_show', { account: 2, include_change_addresses: false });
+  expect(screen.getByLabelText('Authenticator code')).toHaveValue('');
+  fireEvent.change(source, { target: { value: '1' } });
+  expect(dialog.getByLabelText('Decommission address')).toHaveValue('');
+  expect(stakeTrade).not.toHaveBeenCalled();
+});
+
+it('does not overwrite a manual address with a late lookup', async () => {
+  overview();
+  const dialog = open('Create Pool');
+  fireEvent.click(dialog.getByRole('button', { name: 'Use first unused address' }));
+  const input = dialog.getByLabelText('Decommission address');
+  fireEvent.change(input, { target: { value: 'manual' } });
+  await waitFor(() => expect(dialog.getByRole('button', { name: 'Use first unused address' })).toBeEnabled());
+  expect(input).toHaveValue('manual');
+});
+
 it('keeps fields out of the overview and discards drafts on cancel or Escape', () => {
   overview();
   expect(document.querySelector('input')).toBeNull();

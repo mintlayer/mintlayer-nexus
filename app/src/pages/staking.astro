@@ -4,7 +4,9 @@ import StakingControl from '@/components/StakingControl';
 import DelegationPanel from '@/components/DelegationPanel';
 import { CreatePoolModal } from '@/components/PoolActions';
 import { accountLabel, accountPath } from '@/lib/accounts';
-import { readStaking, formatML, saturation } from '@/lib/staking-overview';
+import StakingAmount from '@/components/StakingAmount';
+import StakingPrecision from '@/components/StakingPrecision.astro';
+import { readStaking, saturation } from '@/lib/staking-overview';
 import { poolAlias } from '@/lib/pool-alias';
 import BlockProduction from '@/components/BlockProduction';
 import { readStakingHistory } from '@/lib/staking-history';
@@ -13,11 +15,11 @@ const context = Astro.locals.accounts;
 if (!context) return new Response('Account list unavailable.', { status: 409 });
 const overview = await readStaking(context, { deferStatus: true });
 const { rows, pools, delegations, missingPools, missingOwners, missingDelegations } = overview;
-const ml = (atoms: string | null) => atoms === null ? 'Unavailable' : `${formatML(atoms)} ML`;
 const stats = [
-  ['Staker balance', ml(overview.staker)], ['Managed stake', ml(overview.managed)],
-  ['Operated pools', missingPools ? 'Unavailable' : pools.filter(p => p.operator).length],
-  ['Your delegations', missingDelegations ? 'Unavailable' : `${delegations.length} (${ml(overview.delegated)})`],
+  { label: 'Your pool stake', atoms: overview.staker, hint: 'Pledges plus rewards in pools you can decommission.' },
+  { label: 'Total stake in pools you run', atoms: overview.managed, hint: 'Includes pool pledges, rewards and all delegations.' },
+  { label: 'Pools you run', count: missingPools ? 'Unavailable' : pools.filter(p => p.operator).length },
+  { label: 'Your delegations', atoms: overview.delegated, hint: missingDelegations ? '' : `${delegations.length} delegation${delegations.length === 1 ? '' : 's'}` },
 ];
 const scoped = (path: string) => accountPath(path, context.scope);
 let history = null;
@@ -30,7 +32,7 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
 <Layout title="Staking" activeNav="staking">
   <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
     <h1 class="text-2xl font-semibold">Staking</h1>
-    <StakingControl client:load context={context} rows={rows} />
+    <div class="flex flex-wrap items-center gap-x-5"><StakingPrecision /><StakingControl client:load context={context} rows={rows} /></div>
   </div>
   {(missingPools || missingOwners || missingDelegations) && <p role="alert" class="mb-4 text-sm text-amber-300">
     Some staking data is unavailable. Incomplete totals are hidden. <a href={scoped('/staking')} class="underline">Refresh staking</a>
@@ -39,8 +41,11 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
     <span></span> <a class="underline text-mint-400" href={scoped('/staking')}>Refresh staking</a>
   </p>
   <dl class="grid grid-cols-2 lg:grid-cols-4 gap-5 border-y border-gray-800 py-5 tabular-nums">
-    {stats.map(([label, value]) => <div class="min-w-0">
-      <dt class="text-sm text-gray-400">{label}</dt><dd class="mt-1 text-lg font-semibold break-words">{value}</dd>
+    {stats.map(({ label, count, atoms, hint }) => <div class="min-w-0">
+      <dt class="text-sm text-gray-400">{label}</dt>
+      <dd class="mt-1 text-lg font-semibold break-words">{atoms === undefined ? count : <StakingAmount atoms={atoms} />}
+        {hint && <span class="block mt-1 text-xs font-normal text-gray-400">{hint}</span>}
+      </dd>
     </div>)}
   </dl>
   <div id="blocks" class="mt-6 scroll-mt-16">
@@ -53,7 +58,7 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
     </div>
     {!missingPools && !missingOwners && !pools.length && <p class="text-sm text-gray-400 py-3">No confirmed pools in this account view.</p>}
     {!!pools.length && <div class="pool-row hidden md:grid text-xs text-gray-400 pb-2" aria-hidden="true">
-      <span>Pool</span><span>Operator</span><span class="text-right">Pool balance</span><span>Saturation</span><span class="text-right">Blocks (30d)</span>
+      <span>Pool</span><span>Account</span><span class="text-right">Pool balance</span><span>Saturation</span><span class="text-right">Blocks (30d)</span>
     </div>}
     <div class="divide-y divide-gray-800 border-y border-gray-800">
       {sorted.map(({ pool, operator, alias }) => {
@@ -64,8 +69,8 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
         const count = stats?.counts[30] ?? (history?.summary.counts[30] != null && !stats && operator ? 0 : null);
         return <a href={scoped(`/staking/pool/${encodeURIComponent(id)}?wallet=${encodeURIComponent(context.walletId)}`)} class="pool-row grid items-center py-4 hover:bg-gray-900 focus-visible:bg-gray-900 text-sm tabular-nums">
           <span class="min-w-0 break-words font-medium">{alias || short}{alias && <span class="block text-xs text-gray-400 font-mono">{short}</span>}</span>
-          <span class="text-gray-400 text-right md:text-left break-words">{operator ? accountLabel(operator) : missingPools ? 'Operator unavailable' : 'Decommission only'}</span>
-          <span class="md:text-right break-words">{ml(pool.balance.atoms)}</span>
+          <span class="text-gray-400 text-right md:text-left break-words">{operator ? accountLabel(operator) : missingPools ? 'Account unavailable' : 'Decommission only'}</span>
+          <span class="md:text-right break-words"><StakingAmount atoms={pool.balance.atoms} /></span>
           <span class="flex items-center gap-2 md:order-none order-last col-span-2 md:col-span-1" title="Additional delegated stake above saturation does not increase the capped balance used for block production.">
             <span class="md:hidden text-gray-400">Saturation</span>
             {cap ? <><span class="flex-1 h-1.5 rounded-sm bg-gray-800 overflow-hidden"><span class:list={['block h-full', cap.excess ? 'bg-amber-400' : 'bg-mint-500']} style={`width:${Math.min(100, Number(cap.percent))}%`}></span></span>
@@ -83,7 +88,7 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
   <details class="mt-8 border-t border-gray-800 pt-4 text-sm text-gray-400">
     <summary class="cursor-pointer py-2">Staking requirements and balances</summary>
     <p>Creating a pool requires a pledge of at least 40,000 ML. Keep the node and wallet online to produce blocks. Delegating to another pool does not require local staking.</p>
-    <p class="mt-2">Staker balance includes rewards for pools you can decommission. Managed stake includes other people’s delegations to pools you operate. These amounts overlap and should not be added together.</p>
+    <p class="mt-2">You can run a pool without controlling its pledge, or control a pledge without running the pool. If you do both, your stake is already in the pool total. Don’t add the two amounts together.</p>
   </details>
 </Layout>
 <script>

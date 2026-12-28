@@ -7,7 +7,7 @@ export async function freshAddress(account: number): Promise<string> {
   const addresses = await rpc<Array<{ address: string; used: boolean; purpose: string }>>(
     'address_show', { account, include_change_addresses: false },
   );
-  const unused = addresses.find(a => a.purpose === 'Receive' && !a.used);
+  const unused = addresses.find(a => a.purpose === 'Receive' && a.used === false && a.address?.trim());
   if (unused) return unused.address;
   const result = await rpc<{ address: string }>('address_new', { account });
   return result.address;

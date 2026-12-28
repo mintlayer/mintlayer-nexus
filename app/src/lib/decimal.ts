@@ -9,6 +9,15 @@
  * every result is the mathematically exact decimal, then format minimally.
  */
 
+export function formatML(atoms: string, compact = false) {
+  const units = BigInt(atoms);
+  const cent = 1_000_000_000n;
+  if (compact && units > 0n && units < cent) return '<0.01';
+  const rounded = compact ? (units + cent / 2n) / cent * cent : units;
+  const digits = rounded.toString().padStart(12, '0');
+  return trimTrailingZeros(`${digits.slice(0, -11).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${digits.slice(-11)}`);
+}
+
 export function addAmounts(a: string, b: string): string {
   const x = parseDecimal(a);
   const y = parseDecimal(b);

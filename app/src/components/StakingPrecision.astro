@@ -1,0 +1,8 @@
+<label class="inline-flex min-h-11 items-center gap-2 text-sm text-gray-300 cursor-pointer">
+  <input type="checkbox" id="staking-precision" class="size-4 accent-mint-500" />
+  Show exact amounts
+</label>
+<style is:global>
+  body:not(:has(#staking-precision:checked)) [data-exact],
+  body:has(#staking-precision:checked) [data-compact] { display: none; }
+</style>

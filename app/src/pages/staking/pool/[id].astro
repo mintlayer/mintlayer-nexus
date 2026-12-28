@@ -10,7 +10,9 @@ import { accountPath } from '@/lib/accounts';
 import { accountTitle } from '@/components/StakingAccount';
 import { readFormWithinLimit } from '@/lib/api-utils';
 import { poolAlias, savePoolAlias } from '@/lib/pool-alias';
-import { formatML, readStaking, saturation } from '@/lib/staking-overview';
+import StakingAmount from '@/components/StakingAmount';
+import StakingPrecision from '@/components/StakingPrecision.astro';
+import { readStaking, saturation } from '@/lib/staking-overview';
 
 const id = Astro.params.id;
 const context = Astro.locals.accounts;
@@ -40,9 +42,9 @@ const cap = saturation(pool.balance.atoms, context.network);
 const explorer = (process.env.ML_EXPLORER_URL ?? (context.network === 'mainnet' ? 'https://explorer.mintlayer.org' : context.network === 'testnet' ? 'https://lovelace.explorer.mintlayer.org' : '')).replace(/\/+$/, '');
 const created = pool.block_timestamp?.timestamp;
 const fields = [
-  ['Operator', operator ? accountTitle(operator) : 'Not in this view'],
+  ['Account', operator ? accountTitle(operator) : 'Not in this view'],
   ['Decommission authority', owner ? accountTitle(owner) : summary.missingOwners ? 'Unavailable' : 'Not in this view'],
-  ['Margin', pool.margin_ratio_per_thousand], ['Cost per block', `${pool.cost_per_block.decimal} ML`],
+  ['Margin', pool.margin_ratio_per_thousand], ['Cost per block', pool.cost_per_block],
   ['Creation height', pool.height?.toLocaleString() ?? 'Unavailable'],
   ['Created', Number.isSafeInteger(created) ? `${new Date(created * 1000).toISOString().slice(0, 10)} UTC` : 'Unavailable'],
 ];
@@ -65,17 +67,17 @@ Astro.response.headers.set('Cache-Control', 'private, no-store');
   <div class="flex items-center gap-2 my-3 text-sm break-all"><span class="font-mono text-gray-300">{id}</span><CopyButton value={id} title="Copy pool ID" client:load /></div>
   {explorer && <a href={`${explorer}/pool/${id}`} target="_blank" rel="noopener noreferrer" class="text-sm text-mint-400 hover:underline">View in explorer</a>}
   <section class="my-6 border-y border-gray-800 py-5 space-y-4 text-sm tabular-nums" aria-label="Pool composition">
-    <div class="flex flex-wrap justify-between gap-3"><strong class="text-lg">{formatML(pool.balance.atoms)} ML</strong>{cap && <span class:list={[cap.excess && 'text-amber-300']}>{cap.percent}% saturation</span>}</div>
+    <div class="flex flex-wrap justify-between gap-3"><strong class="text-lg"><StakingAmount atoms={pool.balance.atoms} /></strong><StakingPrecision />{cap && <span class:list={[cap.excess && 'text-amber-300']}>{cap.percent}% saturation</span>}</div>
     <div class="h-2 rounded-sm overflow-hidden bg-slate-600" aria-hidden="true"><div class="h-full bg-mint-500" style={`width:${share}%`}></div></div>
     <dl class="grid gap-4 sm:grid-cols-3">
-      <div><dt class="text-gray-400">Staker balance</dt><dd>{formatML(pool.pledge.atoms)} ML</dd></div>
-      <div><dt class="text-gray-400">Delegated</dt><dd>{formatML(String(total-staker))} ML</dd></div>
-      {cap && <div><dt class="text-gray-400">{cap.excess ? 'Above saturation' : 'Until saturation'}</dt><dd>{formatML(cap.difference)} ML</dd></div>}
+      <div><dt class="text-gray-400">Pledge plus rewards</dt><dd><StakingAmount atoms={pool.pledge.atoms} /></dd></div>
+      <div><dt class="text-gray-400">Delegated</dt><dd><StakingAmount atoms={String(total-staker)} /></dd></div>
+      {cap && <div><dt class="text-gray-400">{cap.excess ? 'Above saturation' : 'Until saturation'}</dt><dd><StakingAmount atoms={cap.difference} /></dd></div>}
     </dl>
   </section>
   {operator ? <BlockProduction context={context} poolId={id} initial={history} client:load />
-    : <p class="text-sm text-gray-400">Select the operator account to see block production.</p>}
-  <dl class="mt-6 divide-y divide-gray-800 text-sm">{fields.map(([label, value]) => <div class="flex flex-wrap items-center justify-between gap-2 py-3"><dt class="text-gray-400">{label}</dt><dd class="break-all">{value}</dd></div>)}</dl>
+    : <p class="text-sm text-gray-400">Select the account running this pool to see block production.</p>}
+  <dl class="mt-6 divide-y divide-gray-800 text-sm">{fields.map(([label, value]) => <div class="flex flex-wrap items-center justify-between gap-2 py-3"><dt class="text-gray-400">{label}</dt><dd class="break-all">{typeof value === 'object' ? <StakingAmount atoms={value.atoms} /> : value}</dd></div>)}</dl>
   {summary.missingDelegations && <p role="alert">Some delegations are unavailable.</p>}
   <DelegationPanel context={context} poolId={id} initialDelegations={summary.delegations.filter(item => item.delegation.pool_id === id)} client:load />
   <details class="mt-6 border-t border-gray-800 py-4 text-sm">
