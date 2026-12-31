@@ -26,15 +26,25 @@ function useLocalHeights(props: Props) {
   useEffect(() => {
     let active = true;
     let reading = false;
+    let queued = false;
     const update = async () => {
-      if (reading || document.hidden) return;
+      if (!active || document.hidden) return;
+      if (reading) {
+        // A new block can arrive after the node or wallet has already replied.
+        // Catch up once the pair settles, without starting overlapping reads.
+        queued = true;
+        return;
+      }
       reading = true;
+      queued = false;
       const [node, wallet] = await Promise.all([
         rpc<NodeState>('node_chainstate_info').catch(() => null),
         rpc<{ height: number; id: string }>('wallet_best_block').catch(() => null),
       ]);
       reading = false;
-      if (active) setLocal({ node: node ?? null, wallet: wallet?.height ?? null, blockId: wallet?.id });
+      if (!active) return;
+      setLocal({ node: node ?? null, wallet: wallet?.height ?? null, blockId: wallet?.id });
+      if (queued) void update();
     };
     const stream = new EventSource('/api/block-stream');
     stream.onmessage = event => {
