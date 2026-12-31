@@ -154,6 +154,39 @@ it('never averages progress for multiple chains', async () => {
   expect(screen.getByRole('progressbar', { name: 'Wallet' })).toHaveAttribute('value', '40');
 });
 
+it('coalesces blocks received during a height read into one follow-up refresh', async () => {
+  render(<SyncStatus {...ready} />);
+  fireEvent.click(await screen.findByRole('button', { name: /All services in sync/ }));
+  let finishNode!: (value: Response) => void;
+  const pending = new Promise<Response>(resolve => { finishNode = resolve; });
+  request.mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(Response.json({ ok: true, result: { height: 1000 } }));
+  const newBlock = () => stream.onmessage?.({data: '{"type":"NewBlock"}'});
+  const heightReads = () => request.mock.calls.filter(([url]) => url === '/api/rpc').length;
+
+  act(() => { newBlock(); newBlock(); newBlock(); });
+  expect(heightReads()).toBe(2);
+  await act(async () => finishNode(Response.json({
+    ok: true, result: { best_block_height: 1000, is_initial_block_download: false },
+  })));
+  expect(heightReads()).toBe(4);
+  expect(screen.getAllByText('1,001')).toHaveLength(2);
+});
+
+it('drops queued height reads when unmounted', async () => {
+  const view = render(<SyncStatus {...ready} />);
+  await screen.findByRole('button', { name: /All services in sync/ });
+  let finishNode!: (value: Response) => void;
+  request.mockReturnValueOnce(new Promise<Response>(resolve => { finishNode = resolve; }));
+  act(() => {
+    stream.onmessage?.({data: '{"type":"NewBlock"}'});
+    stream.onmessage?.({data: '{"type":"NewBlock"}'});
+  });
+  view.unmount();
+  await act(async () => finishNode(Response.json({ ok: false })));
+  expect(request.mock.calls.filter(([url]) => url === '/api/rpc')).toHaveLength(2);
+});
+
 it('refreshes on new blocks, ignores malformed events and closes the stream', async () => {
   const view = render(<SyncStatus {...ready} />);
   expect(stream.url).toBe('/api/block-stream');
