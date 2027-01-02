@@ -7,6 +7,7 @@ import AccountHoldings from '@/components/AccountHoldings';
 import { loadHoldings, readHoldingMetadata } from '@/components/loadHoldings';
 import IndexerOfflineBanner from '@/components/IndexerOfflineBanner.astro';
 import { accountPath } from '@/lib/accounts';
+import { discoverIndexedOrders } from '@/lib/indexed-order-discovery';
 import { loadOwnOrders, tradingAccountLabel, type OwnedOrder } from '@/components/tradingOrders';
 
 Astro.response.headers.set('Cache-Control', 'no-store');
@@ -15,6 +16,7 @@ if (!context) return new Response('Account list unavailable. Refresh the wallet.
 const { scope } = context;
 const holdings = scope === 'all' ? await loadHoldings(context) : null;
 let ownOrders: OwnedOrder[] = [];
+let ownOrdersLoaded = false;
 let loadError: string | null = null;
 const balanceTokens: { tokenId: string; ticker: string; decimals: number }[] = [];
 const ownedNFTs: { tokenId: string; name: string; ticker: string; iconUri: string | null }[] = [];
@@ -25,6 +27,7 @@ try {
     typeof scope === 'number' ? getBalance(scope) : null,
   ]);
   ownOrders = orders;
+  ownOrdersLoaded = true;
 
   const tokenIds = balance ? Object.keys(balance.tokens).filter(
     id => BigInt(balance.tokens[id].atoms) > 0n
@@ -59,6 +62,10 @@ try {
 const initialTokenId = Astro.url.searchParams.get('token') ?? null;
 const initialNFTId   = Astro.url.searchParams.get('nft')   ?? null;
 const initialTab     = initialNFTId ? 'nft' : 'trading';
+const canDiscover = process.env.INDEXER_ENABLED === 'true' && ownOrdersLoaded && typeof scope === 'number';
+const discovery = canDiscover && initialTab === 'trading' && Astro.url.searchParams.get('recover-orders') === '1'
+  ? await discoverIndexedOrders(scope, context.walletId, context.network, ownOrders.map(order => order.order_id))
+  : null;
 ---
 
 <Layout title="Trading" activeNav="trading">
@@ -115,6 +122,37 @@ const initialTab     = initialNFTId ? 'nft' : 'trading';
   <!-- ── Token Trading panel ────────────────────────────────────────────────── -->
   <div id="panel-trading" style={initialTab === 'nft' ? 'display:none' : ''}>
     <OrderBook client:load context={context} initialOwnOrders={ownOrders} balanceTokens={balanceTokens} initialTokenId={initialTokenId} />
+    {canDiscover && (
+      <section id="recover-orders" aria-labelledby="recover-orders-heading" class="mt-6 rounded-lg border border-gray-700 p-4">
+        <h2 id="recover-orders-heading" class="text-lg font-semibold text-gray-100">Find additional orders</h2>
+        <p class="mt-1 text-sm text-gray-300">
+          Search your local indexer for unconcluded orders that name an address from this account as their conclusion destination.
+          Results are read-only and do not establish control of an order.
+        </p>
+        <form method="get" action="/trading#recover-orders" class="mt-3">
+          <input type="hidden" name="account" value={scope} />
+          <input type="hidden" name="recover-orders" value="1" />
+          {initialTokenId && <input type="hidden" name="token" value={initialTokenId} />}
+          <button type="submit" class="min-h-11 rounded-md border border-gray-600 px-3 text-sm font-medium text-gray-100 hover:bg-gray-800">
+            {discovery ? 'Search again' : 'Search local indexer'}
+          </button>
+        </form>
+        {discovery?.status === 'stale' && <p role="status" class="mt-3 text-sm text-amber-300">The chain tip or wallet changed, or the indexer is still syncing. Wait for sync and search again.</p>}
+        {discovery?.status === 'unavailable' && <p role="status" class="mt-3 text-sm text-amber-300">Order search is unavailable. Check that the local indexer is running Core 1.5.3 or newer.</p>}
+        {discovery?.status === 'complete' && (discovery.orders.length === 0
+          ? <p role="status" class="mt-3 text-sm text-gray-300">No additional unconcluded orders found for the addresses checked.</p>
+          : <ul class="mt-3 divide-y divide-gray-700" aria-label="Additional orders">
+              {discovery.orders.map(order => (
+                <li class="space-y-1 py-3 text-sm text-gray-300">
+                  <div class="break-all font-mono text-gray-100">{order.id}</div>
+                  <div class="break-all">Conclusion address: <span class="font-mono">{order.destination}</span></div>
+                  <div class="break-all">Remaining give: {order.giveRemaining} · Remaining ask: {order.askRemaining}</div>
+                  {order.frozen && <div class="text-amber-300">Frozen</div>}
+                </li>
+              ))}
+            </ul>)}
+      </section>
+    )}
   </div>
 
   <!-- ── NFT Marketplace panel ──────────────────────────────────────────────── -->

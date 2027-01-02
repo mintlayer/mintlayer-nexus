@@ -297,8 +297,12 @@ pages, but some features detect the version and switch off gracefully:
 - Daemon images are pinned in `.env` (`ML_*_DAEMON_IMAGE`); the CI workflow builds them from the
   Mintlayer version set in `.github/workflows/mintlayer-daemons.yml`.
 
-> Upgrading from an indexer older than v1.4.1 requires a **full indexer resync** (storage format
-> change); the node and wallet daemons should be upgraded together.
+### Mintlayer Core 1.5.3 upgrade
+
+- Upgrade the node and wallet daemons together. The wallet now reconnects after a node outage without reopening the wallet. It does not replay interrupted requests; check the original transaction ID if a submission response was lost.
+- With the local 1.5.3 indexer and wallet synced, open **Trading → Find additional orders** for a specific account. This checks the account’s known receive and change addresses for unconcluded orders not already shown in My Orders. Results are read-only and never sent to the hosted Services API.
+- **Before starting the new scanner**, pause Watchtower if enabled, stop the old scanner and take a consistent backup of the local indexer database. Prefer rehearsing on a copy. Upgrade the scanner and API web server as a pair. Core 1.5.0–1.5.2 (schema 31) can upgrade to schema 32 using stored blocks and order history, without a full rescan. Schemas below 31 require a full indexer rescan. This does not require a node or wallet rescan.
+- **Rollback:** stop both new indexer daemons and restore the schema-31 backup before starting the old pair. The Nexus Rollback button switches images but does not restore the indexer database; do not use it on this upgrade until the database has been restored. An older scanner can drop a schema-32 database. See the [Core indexer upgrade instructions](https://github.com/mintlayer/mintlayer-core/blob/v1.5.3/api-server/README.md#database-schema-versions-and-upgrades).
 
 ---
 
